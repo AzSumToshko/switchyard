@@ -211,13 +211,15 @@ export class OfficeHelper {
 type Cell = string | number | boolean | null;
 
 /**
- * Functions that reach out of the workbook when Excel calculates them: to a web address
- * (WEBSERVICE, and FILTERXML over what it brings), to another program (RTD, DDE, the "program|topic"
- * form), or to code (CALL, REGISTER, EXEC). A name counts without its "(": MAP(A1,WEBSERVICE) calls
- * it too. Not a sheet of that name (Call!A1). Read with the formula's quoted strings emptied first.
- * The helper looks for the same list in a workbook it opens or recalculates (office.cs.txt).
+ * Functions that reach out of the workbook when Excel calculates them: to a web address or a file
+ * (WEBSERVICE, and FILTERXML over what it brings, IMAGE, IMPORTTEXT, IMPORTCSV, STOCKHISTORY), to
+ * Microsoft's services with the cells' text (COPILOT, PY, TRANSLATE, DETECTLANGUAGE), to another
+ * program (RTD, DDE, the "program|topic" form), or to code (CALL, REGISTER, EXEC, SQL.REQUEST). A
+ * name counts without its "(": MAP(A1,WEBSERVICE) calls it too. Not a sheet of that name (Call!A1).
+ * Read with the formula's quoted strings emptied first. The helper looks for the same list in a
+ * workbook it opens, recalculates, writes into or saves (office.cs.txt).
  */
-export const REACHING_FUNCTIONS = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE)\b(?!'?\s*!)|\|/i;
+export const REACHING_FUNCTIONS = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE|IMPORTTEXT|IMPORTCSV|STOCKHISTORY|COPILOT|PY|TRANSLATE|DETECTLANGUAGE|SQL\.REQUEST)\b(?!'?\s*!)|\|/i;
 /** A file on another computer, on a drive, or in another workbook, named in a formula. */
 const REACHING_FILES = /\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
 
@@ -341,7 +343,7 @@ export class Office {
           const why = reachingFormula(value);
           if (why) throw new ToolError(`${why} Nothing was written.`);
         }
-        const done = await this.helper.call("excel", "write_range", { ...target, values: args.values });
+        const done = await this.helper.call("excel", "write_range", { ...target, values: args.values, functions: REACHING_FUNCTIONS.source });
         return { text: `Wrote ${done.cells} cell${done.cells === 1 ? "" : "s"} at ${done.range} on ${done.sheet} of ${done.name}. Not saved yet (action save does that). Excel's undo does not cover it.` };
       }
       case "add_sheet": {
@@ -349,7 +351,7 @@ export class Office {
         return { text: `Added the sheet ${done.sheet} to ${done.name}, after the others. Not saved yet.` };
       }
       case "save": {
-        const done = await this.helper.call("excel", "save", { ...target, path: this.place(caller, args.path, [".xlsx", ".xlsm"]) });
+        const done = await this.helper.call("excel", "save", { ...target, path: this.place(caller, args.path, [".xlsx", ".xlsm"]), functions: REACHING_FUNCTIONS.source });
         return { text: `Saved ${done.name}: ${done.path}` };
       }
       case "recalc": {
