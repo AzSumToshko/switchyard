@@ -10,21 +10,14 @@ import { resolve } from "node:path";
 
 /** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
 const DRIVE_ANSWER_MS = 10_000;
-const driveAnswers = new Map<string, { local: boolean; at: number }>();
+const driveAnswers = new Map<string, { kind: number; at: number }>();
 /** GetDriveTypeW from kernel32, loaded the first time a drive is asked about; null where there is none. */
 let driveType: ((root: Buffer) => number) | null | undefined;
 
-/**
- * Whether a drive letter is one of this computer's own drives: not a network share mapped to the
- * letter (looking at a file there makes Windows sign in to that server, as a `\\server` path does)
- * and not a letter nothing is behind. Windows' answer (GetDriveTypeW) is quick, and is kept for a
- * few seconds per letter, since every file route asks.
- */
-export function localDrive(letter: string): boolean {
-  if (process.platform !== "win32") return true;
-  const key = letter.toUpperCase();
+/** Windows' kind of a drive letter (GetDriveTypeW): 0 unknown, 1 no root folder, 4 a network share. Kept a few seconds. */
+function kindOf(key: string): number {
   const known = driveAnswers.get(key);
-  if (known && Date.now() - known.at < DRIVE_ANSWER_MS) return known.local;
+  if (known && Date.now() - known.at < DRIVE_ANSWER_MS) return known.kind;
   if (driveType === undefined) {
     driveType = null;
     try {
@@ -36,11 +29,33 @@ export function localDrive(letter: string): boolean {
       driveType = null;
     }
   }
-  // 0 unknown, 1 no root folder, 4 a network share. Without Windows' answer nothing is taken.
-  const kind = driveType ? driveType(Buffer.from(`${key}:\\\0`, "utf16le")) : 0;
-  const local = /^[A-Z]$/.test(key) && ![0, 1, 4].includes(kind);
-  driveAnswers.set(key, { local, at: Date.now() });
-  return local;
+  // Without Windows' answer nothing is known (0).
+  const kind = driveType && /^[A-Z]$/.test(key) ? driveType(Buffer.from(`${key}:\\\0`, "utf16le")) : 0;
+  driveAnswers.set(key, { kind, at: Date.now() });
+  return kind;
+}
+
+/**
+ * Whether a drive letter is one of this computer's own drives: not a network share mapped to the
+ * letter (looking at a file there makes Windows sign in to that server, as a `\\server` path does)
+ * and not a letter nothing is behind. Windows' answer (GetDriveTypeW) is quick, and is kept for a
+ * few seconds per letter, since every file route asks.
+ */
+export function localDrive(letter: string): boolean {
+  if (process.platform !== "win32") return true;
+  const key = letter.toUpperCase();
+  return /^[A-Z]$/.test(key) && ![0, 1, 4].includes(kindOf(key));
+}
+
+/**
+ * Whether Windows says plainly that nothing is behind a drive letter (no root folder): no file can
+ * be found there, so a list of folders to search (PATH) may pass over it. A share mapped to the
+ * letter, or a letter Windows gives no answer about, is not this.
+ */
+export function emptyDrive(letter: string): boolean {
+  if (process.platform !== "win32") return false;
+  const key = letter.toUpperCase();
+  return /^[A-Z]$/.test(key) && kindOf(key) === 1;
 }
 
 /** How many links one path may pass through before it is taken as a loop (Windows' own limit is 63). */

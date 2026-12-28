@@ -9,7 +9,7 @@
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { remotePath } from "../gitops";
-import { reachesNetwork } from "../ide/netlink";
+import { emptyDrive, reachesNetwork } from "../ide/netlink";
 import type { Caller } from "./outputs";
 import type { CallFacts, ProgramRun, Scope } from "./tooldef";
 
@@ -210,6 +210,10 @@ export function findProgram(name: string, finder: Finder = {}): string | undefin
   for (const raw of path.split(delimiter)) {
     const folder = raw.trim().replace(/^"|"$/g, "");
     if (!folder || !isAbsolute(folder) || /^[\\/]{2}/.test(folder)) continue;
+    // A folder on a drive letter Windows says nothing is behind (a USB stick taken out, a tool's
+    // leftover entry) holds no program: it is passed over, as Windows passes over it. A share mapped
+    // to a letter is not this, and still ends the look below.
+    if (/^[A-Za-z]:/.test(folder) && emptyDrive(folder[0]!)) continue;
     // A PATH folder, or a file in it, that leads to a share is not looked into; which program the
     // name starts can then not be told. Each file is read as a link first, and followed only when it
     // stays here.
