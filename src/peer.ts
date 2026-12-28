@@ -208,5 +208,7 @@ export function ownerOnly(method: string, path: string): boolean {
   if (/^\/plans\/[^/]+\/(apply|discard|retry)$/.test(path)) return true;
   // Making a report again may photograph the work, which can start the project's dev server.
   if (/^\/tasks\/[^/]+\/report\/regenerate$/.test(path)) return true;
-  return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit|discard)$/.test(path);
+  // A commit message is written by the helper agent, which reads the task's diff with the
+  // freedom the user gave it: starting it is the app's, as committing is (0.23.2 review).
+  return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit|commit-message|discard)$/.test(path);
 }

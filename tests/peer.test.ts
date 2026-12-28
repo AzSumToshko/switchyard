@@ -8,7 +8,7 @@ describe("what only Switchyard's own programs may do", () => {
   test("changing the settings, answering for an agent, pairing a phone, applying work", () => {
     for (const path of ["/config", "/settings", "/settings/restore", "/budget", "/projects", "/schedules", "/stats/apply", "/setup/zed", "/remote/pair", "/remote/devices/forget", "/power/fix", "/power/sleep", "/toolchain/update", "/voice/command",
       "/voice/stop", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget",
-      "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup",
+      "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/tasks/t1/commit-message", "/coord/post", "/coord/clear", "/coord/setup",
       "/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer",
       // Throwing work away, clearing the record of it, and stopping the user's own sessions.
       "/tasks/t1/discard", "/plans/p1/apply", "/plans/p1/discard", "/leftovers/remove", "/leftovers/stop", "/clear", "/live/stop", "/live/stop-wait",
