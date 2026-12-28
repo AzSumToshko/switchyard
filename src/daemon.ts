@@ -1458,6 +1458,8 @@ function serve(): void {
    * worker on its own, everything else that holds the token together. The app is not counted.
    */
   const asking = new RateLimit(40, 10 * 60_000, 3);
+  // How often a caller other than the app may fill in the New Task form: once in ten seconds.
+  const drafting = new RateLimit(1, 10_000);
   /**
    * Who is calling: "full" with the daemon's own token (the apps, the command line, Zed's MCP
    * server), the task id for a worker's MCP server with its scoped token, or nobody.
@@ -1795,8 +1797,15 @@ function serve(): void {
           if (path === "/draft" && post) {
             // Any holder of the token may fill in the app's New Task form (an editor sends what is
             // selected there). The form then says so, and a task started from it unchanged is one
-            // from outside the app.
-            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd, ...((await fromApp()) ? {} : { byProgram: true }) } : null;
+            // from outside the app. Not more often than a person would: a program filling it again
+            // and again could swap the text under the user's hand.
+            const app = await fromApp();
+            if (!app) {
+              const done = drafting.take(who === "full" ? "program" : who.scope);
+              if (!done) return json({ error: "The New Task form was filled in a moment ago. Try again in a few seconds." }, 429);
+              done();
+            }
+            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd, ...(app ? {} : { byProgram: true }) } : null;
             return json({ ok: true });
           }
           if (path === "/draft/clear" && post) {

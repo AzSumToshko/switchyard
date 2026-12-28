@@ -91,6 +91,14 @@ describe("a program holding the token", () => {
     await call("POST", "/draft/clear");
   });
 
+  test("may fill it in once in ten seconds, not again and again (round 10)", async () => {
+    await call("POST", "/draft", { prompt: "FAKE say first draft", cwd: work });
+    const again = await call("POST", "/draft", { prompt: "FAKE say swapped", cwd: work });
+    expect(again.status).toBe(429);
+    expect((await call("GET", "/state")).data.draft?.prompt).not.toBe("FAKE say swapped");
+    await call("POST", "/draft/clear");
+  });
+
   test("may not take a picture of the screen, now or when a task finishes", async () => {
     const started = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: work, manager: "you" });
     const capture = await call("POST", `/tasks/${started.data.id}/capture`, { kind: "screen" });
