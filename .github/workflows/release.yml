@@ -44,10 +44,13 @@ on:
 
 permissions: {}
 
-# A dry run has a group of its own: started on a tag, it must never wait in a release's place or
-# push a waiting release out of the queue.
+# Every tag's release waits in one queue: two published side by side would each find itself the
+# highest version before the other is out, and the older one could end up marked latest. None is
+# cancelled once started. GitHub keeps one waiting run per group, so a third tag pushed while one
+# runs and one waits replaces the waiting one: push tags one at a time. A dry run has a group of its
+# own per branch or tag: it must never wait in a release's place or push a waiting release out.
 concurrency:
-  group: release-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.event_name == 'push' && 'release-push' || format('release-dry-run-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
