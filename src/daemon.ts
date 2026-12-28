@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, NOTIFY_TOKEN_STORED, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
 import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
 import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
@@ -586,6 +586,20 @@ export function withoutSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
+/**
+ * The settings as the app is sent them: a saved notification token only as NOTIFY_TOKEN_STORED,
+ * and notify_token_stored saying whether there is one. A settings page has no use for the value.
+ */
+export function configForApp(config: Config): Config {
+  return config.notify_token ? { ...config, notify_token: NOTIFY_TOKEN_STORED, notify_token_stored: true } : { ...config, notify_token_stored: false };
+}
+
+/** Settings the app sends back: NOTIFY_TOKEN_STORED keeps the saved token, "" removes it, anything else replaces it. */
+export function configFromApp(next: Config, saved: Config): Config {
+  const { notify_token_stored: _stored, ...rest } = next ?? ({} as Config);
+  return rest.notify_token === NOTIFY_TOKEN_STORED ? { ...rest, notify_token: saved.notify_token } : rest;
+}
+
 const REDACTING = Symbol("redacting");
 
 /**
@@ -681,8 +695,12 @@ function serve(): void {
    * Puts changed settings in force: the ones before are kept so the change can be taken back, and
    * what runs by them is told. `by` is who changed them, as the history shows it.
    */
-  const configure = (next: Config, by: string): Config => {
+  const forTheApp = configForApp;
+  const keptToken = (next: Config): Config => configFromApp(next, hub.getConfig());
+  const configure = (asked: Config, by: string): Config => {
     const before = hub.getConfig();
+    // The mark the app was sent for a saved notification token is never saved as the token.
+    const next = configFromApp(asked, before);
     const text = configText();
     config = saveConfig(next);
     configProblem = undefined;
@@ -1700,21 +1718,23 @@ function serve(): void {
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           // Anyone but the app gets the settings without what unlocks something: tokens, keys,
           // passwords, and the sign-in part of an address.
-          if (path === "/config" && !post) return json((await fromApp()) ? hub.getConfig() : withoutSecrets(hub.getConfig()));
+          // The app too gets the notification token only as a mark that one is saved: a settings page
+          // has no use for its value, and whatever reads the page's memory should not find it there.
+          if (path === "/config" && !post) return json((await fromApp()) ? forTheApp(hub.getConfig()) : withoutSecrets(hub.getConfig()));
           if (path === "/config" && post) {
             // Custom models are changed on their own (/custom-models/...), at once. A settings form
             // loaded before such a change would otherwise put back what it saw then.
             // What the form did change on one (its routing, in the Agents list) is kept.
-            let next = body;
+            let next = keptToken(body);
             if (body?.agents) {
               const models = { ...(hub.getConfig().custom_models ?? {}) };
               for (const [id, agent] of Object.entries(body.agents as Config["agents"])) {
                 if (agent?.custom !== id || !models[id]) continue;
                 models[id] = { ...models[id]!, enabled: agent.enabled, kinds: agent.kinds, never: agent.never, permissions: agent.permissions, options: agent.options ?? {} };
               }
-              next = withCustomModels({ ...body, custom_models: models });
+              next = withCustomModels({ ...next, custom_models: models });
             }
-            return json(configure(next, HERE));
+            return json(forTheApp(configure(next, HERE)));
           }
           // ---- settings by name, and what they were (src/settings.ts, src/settings-history.ts) ----
           if (path === "/settings" && !post) return json(settingsView(hub.getConfig(), hub.agents()));
@@ -1735,7 +1755,7 @@ function serve(): void {
             }
             putConfigText(text);
             // Pairing is not part of it: whether a phone may come in is decided now, not back then.
-            return json(configure({ ...read, remote: { ...read.remote, enabled: before.remote.enabled } }, "Taken back on this computer"));
+            return json(forTheApp(configure({ ...read, remote: { ...read.remote, enabled: before.remote.enabled } }, "Taken back on this computer")));
           }
           if (path === "/settings/storage" && !post) return json(await storage());
           // ---- end settings by name ----

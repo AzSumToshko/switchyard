@@ -1,6 +1,7 @@
 // What a program other than the app reads of the settings: everything, without what unlocks something.
 import { expect, test } from "bun:test";
-import { redactConsole, secretName, withoutSecrets } from "../src/daemon";
+import { NOTIFY_TOKEN_STORED, defaultConfig, type Config } from "../src/config";
+import { configForApp, configFromApp, redactConsole, secretName, withoutSecrets } from "../src/daemon";
 
 test("tokens, keys and passwords in addresses are hidden; the rest is kept", () => {
   const config = {
@@ -62,4 +63,19 @@ test("the daemon's log lines have their secrets taken out, whatever module write
   for (const secret of ["hunter2secret", "abcdefghijklmnop1234", "s3cr3t-value-123", "flagvalue-1234567", "Hunter2spread", "abcdefghijklmnopqrstu9"]) expect(text).not.toContain(secret);
   expect(written.at(-1)).toEqual([42, null]);
   expect(written).toHaveLength(7);
+});
+
+test("the app gets the notification token only as a mark that one is saved, and the mark sent back keeps it (round 10)", () => {
+  const saved = { ...defaultConfig(), notify_token: "tk_madeup_0123" } as Config;
+  const sent = configForApp(saved);
+  expect(JSON.stringify(sent)).not.toContain("tk_madeup_0123");
+  expect({ token: sent.notify_token, stored: sent.notify_token_stored }).toEqual({ token: NOTIFY_TOKEN_STORED, stored: true });
+  // Sent back unchanged: the saved token stays. Cleared: it goes. Typed anew: the new one.
+  expect(configFromApp(sent, saved).notify_token).toBe("tk_madeup_0123");
+  expect(configFromApp({ ...sent, notify_token: "" }, saved).notify_token).toBe("");
+  expect(configFromApp({ ...sent, notify_token: "tk_new_456" }, saved).notify_token).toBe("tk_new_456");
+  expect("notify_token_stored" in configFromApp(sent, saved)).toBe(false);
+  // Without a token there is nothing to keep.
+  const none = configForApp({ ...saved, notify_token: "" });
+  expect({ token: none.notify_token, stored: none.notify_token_stored }).toEqual({ token: "", stored: false });
 });

@@ -28,6 +28,9 @@ export interface AgentConfig {
   custom?: string;
 }
 
+/** What the app is sent in place of a saved notification token, and sends back to keep it. */
+export const NOTIFY_TOKEN_STORED = "[stored]";
+
 export interface Config {
   port: number;
   default_agent: string;
@@ -67,8 +70,13 @@ export interface Config {
   remote: RemoteConfig;
   /** ntfy-compatible URL that receives a push when a task finishes or needs approval. Empty = off. */
   notify_url: string;
-  /** Access token for the ntfy server, when it does not accept anonymous posts. */
+  /**
+   * Access token for the ntfy server, when it does not accept anonymous posts. The app is sent
+   * NOTIFY_TOKEN_STORED in its place, and sending that back keeps the saved one.
+   */
   notify_token: string;
+  /** In what the app is sent: whether a notification token is saved (its value never is). */
+  notify_token_stored?: boolean;
   /** The ssh name of the user's homelab, if any (src/toolbox/system/homelab.ts). */
   homelab_host?: string;
   /** The Wi-Fi network on which the homelab is found without Tailscale; "" when not set. */
