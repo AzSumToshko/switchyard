@@ -128,6 +128,8 @@ export interface Bind {
    * when that could not be read, and then the push is refused when it runs.
    */
   push?: PushBind | "unknown";
+  /** A restore from the Recycle Bin: the thing in the bin, where it is held, and where its note said it goes back to. */
+  restore?: { id: string; original: string; held: string };
   /** A pull request: the repository, and the branches from and into, as the user was asked about them. */
   pr?: { slug: string; head: string; base: string } | "unknown";
 }
