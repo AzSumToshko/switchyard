@@ -214,22 +214,124 @@ type Cell = string | number | boolean | null;
  * Functions that reach out of the workbook when Excel calculates them: to a web address or a file
  * (WEBSERVICE, and FILTERXML over what it brings, IMAGE, IMPORTTEXT, IMPORTCSV, STOCKHISTORY), to
  * Microsoft's services with the cells' text (COPILOT, PY, TRANSLATE, DETECTLANGUAGE), to another
- * program (RTD, DDE, the "program|topic" form), or to code (CALL, REGISTER, EXEC, SQL.REQUEST). A
- * name counts without its "(": MAP(A1,WEBSERVICE) calls it too. Not a sheet of that name (Call!A1).
- * Read with the formula's quoted strings emptied first. The helper looks for the same list in a
- * workbook it opens, recalculates, writes into or saves (office.cs.txt).
+ * program (RTD, DDE, and the "program|topic" form, found by its "|"), or to code (CALL, REGISTER,
+ * EXEC, SQL.REQUEST). The helper looks for the same list in a workbook it opens, recalculates,
+ * writes into or saves (office.cs.txt), read the same way (reachesOut).
  */
-export const REACHING_FUNCTIONS = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE|IMPORTTEXT|IMPORTCSV|STOCKHISTORY|COPILOT|PY|TRANSLATE|DETECTLANGUAGE|SQL\.REQUEST)\b(?!'?\s*!)|\|/i;
+export const REACHING_NAMES = ["WEBSERVICE", "FILTERXML", "RTD", "DDE", "DDEAUTO", "CALL", "REGISTER", "REGISTER.ID", "EXEC", "IMAGE", "IMPORTTEXT", "IMPORTCSV", "STOCKHISTORY", "COPILOT", "PY", "TRANSLATE", "DETECTLANGUAGE", "SQL.REQUEST"];
+
+/**
+ * Functions that never call what they are given, only read it as numbers or ranges: a name standing
+ * alone as their argument (=SUM(PY), where PY is the user's name for last year) is no function
+ * called. Any other function, the user's own LAMBDAs included, may call a function handed to it.
+ */
+export const PLAIN_FUNCTIONS = [
+  "SUM", "SUMSQ", "AVERAGE", "AVERAGEA", "MIN", "MINA", "MAX", "MAXA", "COUNT", "COUNTA", "COUNTBLANK", "PRODUCT", "MEDIAN", "ABS", "INT", "ROUND",
+  "ROUNDUP", "ROUNDDOWN", "SUMPRODUCT", "SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS", "AVERAGEIF", "AVERAGEIFS", "MINIFS", "MAXIFS", "STDEV", "STDEV.S",
+  "STDEV.P", "VAR", "VAR.S", "VAR.P", "ROWS", "COLUMNS", "LARGE", "SMALL", "NPV", "VLOOKUP", "HLOOKUP", "MATCH",
+];
+
+/** What the helper is given to look for: both lists, as it reads them. */
+export const REACHING_QUERY = { functions: REACHING_NAMES.join(","), plain: PLAIN_FUNCTIONS.join(",") };
+
+const REACHING_SET = new Set(REACHING_NAMES);
+const PLAIN_SET = new Set(PLAIN_FUNCTIONS);
+/**
+ * What ends a name in a formula: the spaces and line breaks Excel lets a formula hold, operators,
+ * quotes, brackets and separators. Anything else is part of a name, so a name is never read short.
+ */
+const FORMULA_SPACES = new Set([..." \t\r\n"]);
+const FORMULA_STOPS = new Set([...FORMULA_SPACES, ..."\"'[]{}()!,;:+-*/^&=<>%@#|~"]);
+
+type FormulaToken = { name: string } | { mark: string };
+
+/**
+ * Whether a formula calls a function of `names`, read as Excel reads it rather than by a pattern:
+ * strings ("..."), quoted sheet names ('Call log'!) and structured references (Sales[PY],
+ * Table1[@Call]) are passed over, each read once. A name of the list counts when it is called
+ * (WEBSERVICE(...), _xlfn.WEBSERVICE(...)) or when it stands alone as an argument, as a function
+ * handed on to be called (MAP(A1:A3,WEBSERVICE), LET(f,RTD,f(...))), except inside one of `plain`
+ * (=SUM(PY)). A name next to "!" or ":" is a sheet or a range (Call!A1, PY:PY), and one with "$"
+ * in it a cell (PY$1). A "|" outside a string is the "program|topic" form. A string, quote or
+ * bracket that never closes leaves the rest read as it is.
+ */
+export function reachesOut(formula: string, names: ReadonlySet<string> = REACHING_SET, plain: ReadonlySet<string> = PLAIN_SET): boolean {
+  const tokens: FormulaToken[] = [];
+  const length = formula.length;
+  // A kind of quote or bracket found not to close is read as plain text from then on, so no
+  // stretch is read twice.
+  const closing = new Set(['"', "'", "["]);
+  let at = 0;
+  while (at < length) {
+    const char = formula[at]!;
+    if (char === "|") return true;
+    if ((char === '"' || char === "'") && closing.has(char)) {
+      // Doubled, the quote stands for itself; a "|" inside a sheet's name is counted all the same.
+      let end = at + 1;
+      for (;;) {
+        end = formula.indexOf(char, end);
+        if (end < 0 || formula[end + 1] !== char) break;
+        end += 2;
+      }
+      if (end < 0) { closing.delete(char); at++; continue; }
+      if (char === "'" && formula.slice(at, end).includes("|")) return true;
+      tokens.push({ mark: char });
+      at = end + 1;
+      continue;
+    }
+    if (char === "[" && closing.has(char)) {
+      // Nested ([[#This Row],[Call]]), with "'" standing before a bracket that is part of a name.
+      let depth = 0;
+      let end = at;
+      for (; end < length; end++) {
+        const one = formula[end]!;
+        if (one === "'") end++;
+        else if (one === "|") return true;
+        else if (one === "[") depth++;
+        else if (one === "]" && --depth === 0) break;
+      }
+      if (end >= length) { closing.delete(char); at++; continue; }
+      tokens.push({ mark: "[" });
+      at = end + 1;
+      continue;
+    }
+    if (FORMULA_SPACES.has(char)) { at++; continue; }
+    if (FORMULA_STOPS.has(char)) { tokens.push({ mark: char }); at++; continue; }
+    let end = at + 1;
+    while (end < length && !FORMULA_STOPS.has(formula[end]!)) end++;
+    tokens.push({ name: formula.slice(at, end) });
+    at = end;
+  }
+  const calls: string[] = [];
+  const mark = (token: FormulaToken | undefined) => (token && "mark" in token ? token.mark : undefined);
+  const nameOf = (token: FormulaToken) => ("name" in token ? token.name.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.|_XLUDF\.)+/, "") : "");
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (mark(token) === "(") { calls.push(index > 0 ? nameOf(tokens[index - 1]!) : ""); continue; }
+    if (mark(token) === ")") { calls.pop(); continue; }
+    const name = nameOf(token);
+    if (!names.has(name)) continue;
+    const next = mark(tokens[index + 1]);
+    if (next === "(") return true;
+    // "@" before a name only asks for one value of it: the name is still the argument.
+    let back = index - 1;
+    while (back >= 0 && mark(tokens[back]) === "@") back--;
+    const before = back < 0 ? "" : mark(tokens[back]);
+    if (next === "!" || next === ":" || before === "!" || before === ":") continue;
+    const starts = back < 0 || before === "(" || before === "," || before === ";" || (back === 0 && /^[=+-]$/.test(before ?? ""));
+    const ends = next === undefined ? index + 1 >= tokens.length : next === "," || next === ";" || next === ")";
+    if (starts && ends && !plain.has(calls.at(-1) ?? "")) return true;
+  }
+  return false;
+}
+
 /** A file on another computer, on a drive, or in another workbook, named in a formula. */
 const REACHING_FILES = /\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
-
-/** A formula with its quoted strings emptied, as the helper's Unquoted does. */
-const unquoted = (formula: string) => formula.replace(/"(?:[^"]|"")*"/g, '""');
 
 /** Why a value may not be written into a cell, or undefined: a formula that reaches outside the workbook. */
 export function reachingFormula(value: Cell): string | undefined {
   if (typeof value !== "string" || !/^\s*[=+\-@]/.test(value)) return undefined;
-  return REACHING_FUNCTIONS.test(unquoted(value)) || REACHING_FILES.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
+  return reachesOut(value) || REACHING_FILES.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
 }
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
@@ -327,7 +429,7 @@ export class Office {
     switch (args.action) {
       case "list_open": return this.documents("Excel", await this.helper.call("excel", "list_open"));
       case "open": {
-        const done = await this.helper.call("excel", "open", { path: opening, functions: REACHING_FUNCTIONS.source }, 90_000);
+        const done = await this.helper.call("excel", "open", { path: opening, ...REACHING_QUERY }, 90_000);
         return { text: `${args.path ? "Opened" : "Made a new workbook,"} ${done.name} in ${done.started ? "Excel, which was started for it" : "the user's Excel"}${done.readOnly ? " (read-only)" : ""}. Sheets: ${done.sheets.map((sheet: any) => `${sheet.name}${sheet.used ? ` (${sheet.used})` : ""}`).join("; ")}.` };
       }
       case "read_range": {
@@ -343,7 +445,7 @@ export class Office {
           const why = reachingFormula(value);
           if (why) throw new ToolError(`${why} Nothing was written.`);
         }
-        const done = await this.helper.call("excel", "write_range", { ...target, values: args.values, functions: REACHING_FUNCTIONS.source });
+        const done = await this.helper.call("excel", "write_range", { ...target, values: args.values, ...REACHING_QUERY });
         return { text: `Wrote ${done.cells} cell${done.cells === 1 ? "" : "s"} at ${done.range} on ${done.sheet} of ${done.name}. Not saved yet (action save does that). Excel's undo does not cover it.` };
       }
       case "add_sheet": {
@@ -351,11 +453,11 @@ export class Office {
         return { text: `Added the sheet ${done.sheet} to ${done.name}, after the others. Not saved yet.` };
       }
       case "save": {
-        const done = await this.helper.call("excel", "save", { ...target, path: this.place(caller, args.path, [".xlsx", ".xlsm"]), functions: REACHING_FUNCTIONS.source });
+        const done = await this.helper.call("excel", "save", { ...target, path: this.place(caller, args.path, [".xlsx", ".xlsm"]), ...REACHING_QUERY });
         return { text: `Saved ${done.name}: ${done.path}` };
       }
       case "recalc": {
-        const done = await this.helper.call("excel", "recalc", { ...target, functions: REACHING_FUNCTIONS.source });
+        const done = await this.helper.call("excel", "recalc", { ...target, ...REACHING_QUERY });
         return { text: `Recalculated ${done.name}.` };
       }
     }
