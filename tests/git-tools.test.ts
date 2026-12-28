@@ -183,6 +183,71 @@ describe("what counts as a secret written into a change", () => {
     expect(inPatch("password: hunterabc", "src/app.ts")).toBe(false);
     expect(holdsSecret("password: hunterabc", ".netrc")).toBe(true);
   });
+
+  // Round 9: shapes the scan let through, and everyday files it refused.
+  test("a .netrc entry over several lines, a long flag, XML settings and .NET's appSettings are refused", () => {
+    for (const [text, file] of [
+      ["machine github.com\n  login ada\n  password hunter2", "setup.sh"], ["machine 10.0.0.1\npassword hunter22", "README.md"],
+      ["machine example.com password hunter22 login ada", "a.ts"], ["printf 'machine h.io\\nlogin u\\npassword hunter2\\n' > ~/.netrc", "a.sh"],
+      ["az acr login --registry-password Hunter2024x", "deploy.sh"], ["--db-password hunter2abc", "a.ts"],
+      ["<password>hunter2abc</password>", "settings.xml"], ['  <add key="DbPassword" value="hunter2abc" />', "web.config"],
+      ['<add key="ClearTextPassword" value="hunter2abc" />', "NuGet.config"],
+    ] as const) {
+      expect([text, holdsSecret(text, file)]).toEqual([text, true]);
+      expect([text, inPatch(text, file)]).toEqual([text, true]);
+    }
+  });
+
+  test("prose about passwords, encrypted values, types and commands that read a password pass", () => {
+    for (const [text, file] of [
+      ["The default password is required", "README.md"], ["machine learning needs a password manager", "notes.md"],
+      ["The default password is required", "a.ts"], ["machine learning needs a password manager", ""],
+      ["this machine needs a password reset", "docs/x.md"], ["Set a default password for new users.", "a.ts"],
+      ["password: ENC[AES256_GCM,data:Tr0ub4dor3x,iv:abc,tag:def,type:str]", "secrets.enc.yaml"],
+      ['"password": "ENC[AES256_GCM,data:Tr0ub4dor3x,type:str]"', "secrets.enc.json"],
+      ["password: !vault |", "group_vars/all.yml"], ["db_password: !vault |", "vars.yaml"],
+      ["password: env(DB_PASSWORD)", "config/packages/x.yml"], ["type Token = 'access' | 'refresh';", "a.ts"],
+      ["export type Secret = \"apiKey\" | \"password\";", "a.ts"], ["$password = Read-Host -AsSecureString", "a.ps1"],
+      ["$token = Get-Secret -Name Api", "a.ps1"], ["pg_dump --no-password --verbose shop", "a.sh"],
+      ["<password>${env.DB_PASSWORD}</password>", "settings.xml"],
+    ] as const) {
+      expect([text, file, holdsSecret(text, file)]).toEqual([text, file, false]);
+      if (file) expect([text, file, inPatch(text, file)]).toEqual([text, file, false]);
+    }
+    // A YAML tag is no value in YAML; elsewhere a value that starts with "!" is one.
+    expect(holdsSecret("DB_PASSWORD=!Hunter2024", ".env")).toBe(true);
+  });
+
+  test("every rule of the scan costs the length of what it reads, and a secret after a long near miss is still found", () => {
+    // Pieces of what the scan's rules look for, each repeated into a long text: on the line of a
+    // value the scan judges, and on the lines before one. A rule that read its input again from each
+    // place would take seconds here (0.23.2's connection-string rule took 11 s on 20000 ";").
+    const shapes = [
+      "eyJ-", "eyJaaaaaaaaa.eyJ-", ";", "\";", "your", "yourkey", "default ", "machine ", "machine a.b ", "machine a.b login u ", "password ", "default password ",
+      " -a", " -a ", "a.", " A", "A=", "a://", "type X = ", "ENC[", "!", "Read-", "@@ -1 ", "-----BEGIN ", "-----BEGIN A ", ")", "\\t", "login ",
+    ];
+    const size = 40_000;
+    const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+    const secret = 'const password = "Mad3upScan99";';
+    for (const shape of shapes) {
+      for (const [text, file] of [
+        [`${fill(shape)} token=abcdefgh\n${secret}`, "a.ts"], [`${fill(shape)}\n${secret}`, "a.ts"], [`${fill(shape)} password hunter22\n${secret}`, "a.md"],
+        [`${fill(shape)} ${secret}`, "a.ts"], [`${fill(shape)} password: Mad3upScan99`, "app.yml"], [`${"token=abcdefg ".repeat(3000)}${fill(shape)}\n${secret}`, "a.ts"],
+      ] as const) {
+        const started = performance.now();
+        const found = holdsSecret(text, file);
+        const inChange = inPatch(text, file);
+        const took = performance.now() - started;
+        expect([shape, text.slice(-40), found, inChange]).toEqual([shape, text.slice(-40), true, true]);
+        expect(took, JSON.stringify(shape)).toBeLessThan(500);
+      }
+      const started = performance.now();
+      placeholderValue(fill(shape));
+      literalSecret(fill(shape), fill(shape));
+      literalSecret(fill(shape), fill(shape), true);
+      expect(performance.now() - started, JSON.stringify(shape)).toBeLessThan(100);
+    }
+  }, 120_000);
 });
 
 describe("looking at the repository", () => {
