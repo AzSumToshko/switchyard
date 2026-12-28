@@ -27,8 +27,8 @@ const KINDS: Record<SecretKind, string> = { password: "Password", api_key: "API 
 function ValueField({ label, input, onFilled }: { label: string; input: RefObject<HTMLInputElement | null>; onFilled: (filled: boolean) => void }) {
   const id = useId();
   const [lines, setLines] = useState(false);
-  // The field's own button can show what is typed: no screen picture shows the window meanwhile,
-  // and the field is there only once the window is hidden from them.
+  // What is typed must not reach a screen picture: the field's own button that would show it is
+  // hidden by the stylesheet, and the field is there only once the window is hidden from them too.
   const shield = useScreenShield();
   const shown = shield === "hidden";
   // Nothing typed stays behind when the dialog goes away. Run again when the field appears.

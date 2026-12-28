@@ -97,6 +97,11 @@ export function PhoneSection() {
   const saved = loaded.config;
   const remote = doctor?.remote ?? {};
   const live = saved.remote.enabled && remote.url;
+  // The saved token is never put into the field, where the field's own button or a screen picture
+  // could show it: the field holds only what is typed now, and an empty field keeps the saved one.
+  const tokenKept = Boolean(saved.notify_token);
+  const tokenGone = tokenKept && !config.notify_token;
+  const tokenShown = config.notify_token && config.notify_token !== saved.notify_token ? config.notify_token : "";
   const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
   return (
     <Section id="phone" title="Phone" grow={false} text="Run your agents from the phone."
@@ -117,7 +122,9 @@ export function PhoneSection() {
             <label className="field"><span className="label">Topic address</span>
               <input value={config.notify_url ?? ""} placeholder="https://ntfy.example.com/my-topic" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_url = value; }); }} /></label>
             <label className="field short"><span className="label">Access token (optional)</span>
-              <input type="password" value={config.notify_token ?? ""} autoComplete="off" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value; }); }} /></label>
+              <input type="password" value={tokenShown} placeholder={tokenKept ? (tokenGone ? "Removed when you save" : "Saved; type a new one to replace it") : ""} autoComplete="off" spellCheck={false}
+                onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value || (saved.notify_token ?? ""); }); }} /></label>
+            {tokenKept && !tokenGone ? <button className="small" onClick={() => edit((d) => { d.config.notify_token = ""; })}>Remove token</button> : null}
             <button className="small" disabled={!saved.notify_url} title="Save first, then send a test" onClick={() => void attempt(() => bridge.post("/notify-test"), "Test sent")}>Send test</button>
           </div></div></div>
         <div className="set-row"><div className="text"><h2>See the screen from the phone</h2>

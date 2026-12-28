@@ -43,12 +43,13 @@ const MAX_TRUSTED = 400;
  * either kind (`\\server`, `//server`, `\/server`), the device forms (`\\?\UNC\`, `\\.\pipe\`) and
  * the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`). A local path in a device form
  * (`\\?\C:\`) and one relative to the current drive (`\work`) are refused with them: nothing here
- * is handed one. The drive must be this computer's own too (see `localDrive`), and no link or
- * junction on the way may lead to a share (`reachesNetwork`, which reads each link without
- * following it). Elsewhere than Windows (the tests may run there), an absolute path with one slash.
+ * is handed one, and so is a colon past the drive's (`C:\work\name:stream`, a stream of a file,
+ * whose opening follows a link at `name`). The drive must be this computer's own too (see
+ * `localDrive`), and no link or junction on the way may lead to a share (`reachesNetwork`, which
+ * reads each link without following it). Elsewhere than Windows (the tests may run there), an absolute path with one slash.
  * The same rule as `drive_path` in app/src/main.rs.
  */
-export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && localDrive(path[0]!) && !reachesNetwork(path) : /^\/(?![\\/])/.test(path));
+export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && !path.includes(":", 2) && localDrive(path[0]!) && !reachesNetwork(path) : /^\/(?![\\/])/.test(path));
 
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 

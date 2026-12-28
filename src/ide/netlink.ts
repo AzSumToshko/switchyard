@@ -5,7 +5,7 @@
 // off this computer ends the walk. The same rule as `reaches_network` in app/src/system.rs.
 //
 // Imports nothing of Switchyard's own: src/gitops.ts uses it, and the editor imports gitops.
-import { lstatSync, readlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync } from "node:fs";
 import { resolve } from "node:path";
 
 /** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
@@ -82,27 +82,53 @@ function target(link: string, root: string, before: string[]): { root: string; n
 }
 
 /**
+ * Whether `name` is plainly not in the folder `parent`, after reading it failed with `err`: only a
+ * part that is not there ends the walk with "stays on this computer". Anything else that stops the
+ * reading (no right to it, a name Windows reads differently from how it is spelled, such as one
+ * that ends in a dot or a space, which opening it drops) may hide a link, so it counts as leading
+ * off this computer. The folder is listed to be sure, by the name as Windows would open it.
+ */
+function missing(parent: string, name: string, err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+  let names: string[];
+  try {
+    names = readdirSync(parent.endsWith("\\") ? parent : `${parent}\\`);
+  } catch (listing) {
+    // A file is no folder: nothing is in it.
+    return (listing as NodeJS.ErrnoException | undefined)?.code === "ENOTDIR";
+  }
+  const opened = name.replace(/[. ]+$/, "").toUpperCase();
+  return !names.some((there) => there.toUpperCase() === opened || there.toUpperCase() === name.toUpperCase());
+}
+
+/**
  * True when the path, or a link or junction on the way to it, leads to another computer: a drive
  * that is not this computer's own, or a link whose target is a share. No link is followed to find
- * out; each is read where it is. A path whose rest is not there is judged by the part that is.
- * Elsewhere than Windows, false.
+ * out; each is read where it is. A path whose rest is not there is judged by the part that is;
+ * a part that cannot be read for any other reason counts as leading off it (`missing`). Elsewhere
+ * than Windows, false.
  */
 export function reachesNetwork(path: string): boolean {
   if (process.platform !== "win32") return false;
   const full = resolve(path);
   if (!/^[A-Za-z]:\\/.test(full) || !localDrive(full[0]!)) return true;
+  // A colon past the drive's names a stream of a file (`name:stream`): no such file is there to
+  // read, yet opening it follows a link at `name`.
+  if (full.includes(":", 2)) return true;
   let root = `${full[0]!.toUpperCase()}:\\`;
   let done: string[] = [];
   let rest = tidy(parts(full.slice(3)));
   let links = 0;
   while (rest.length) {
     const name = rest.shift()!;
+    if (name.includes(":")) return true;
     const here = root + [...done, name].join("\\");
     let link = false;
     try {
       link = lstatSync(here).isSymbolicLink();
-    } catch {
-      return false;
+    } catch (err) {
+      return !missing(root + done.join("\\"), name, err);
     }
     if (!link) {
       done.push(name);

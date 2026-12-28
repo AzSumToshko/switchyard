@@ -17,6 +17,11 @@ mod ffi {
         #[cfg(test)]
         pub fn GetLogicalDrives() -> u32;
     }
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn SetWindowDisplayAffinity(window: isize, affinity: u32) -> i32;
+        pub fn GetWindowDisplayAffinity(window: isize, affinity: *mut u32) -> i32;
+    }
     #[link(name = "shell32")]
     extern "system" {
         pub fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
@@ -25,6 +30,8 @@ mod ffi {
     pub const DRIVE_NO_ROOT_DIR: u32 = 1;
     pub const DRIVE_REMOTE: u32 = 4;
     pub const SW_SHOWNORMAL: i32 = 1;
+    pub const WDA_NONE: u32 = 0;
+    pub const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 }
 
 #[cfg(windows)]
@@ -132,16 +139,54 @@ fn link_target(link: &str, root: &str, before: &[String]) -> Option<(String, Vec
     Some((root.to_string(), names(link, before)))
 }
 
+/// Whether `name` is plainly not in the folder `parent`, after reading it failed with `err`: only a
+/// part that is not there ends the walk with "stays on this computer". Anything else that stops the
+/// reading (no right to it, a name Windows reads differently from how it is spelled) may hide a
+/// link, so it counts as leading off this computer. The folder is listed to be sure, by the name as
+/// Windows would open it (a dot or a space at its end dropped). The same rule as `missing` in
+/// src/ide/netlink.ts.
+fn missing(parent: &Path, name: &str, err: &std::io::Error) -> bool {
+    // 267: the directory name is invalid (a part on the way is a file).
+    if err.kind() != std::io::ErrorKind::NotFound && err.raw_os_error() != Some(267) {
+        return false;
+    }
+    let mut listed = parent.as_os_str().to_os_string();
+    if !listed.to_string_lossy().ends_with('\\') {
+        listed.push("\\");
+    }
+    let entries = match std::fs::read_dir(&listed) {
+        Ok(entries) => entries,
+        // A file is no folder: nothing is in it.
+        Err(_) => return std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.is_file()),
+    };
+    let opened = name.trim_end_matches(['.', ' ']).to_uppercase();
+    let spelled = name.to_uppercase();
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let there = entry.file_name().to_string_lossy().to_uppercase();
+        if there == opened || there == spelled {
+            return false;
+        }
+    }
+    true
+}
+
 /// True when the path, or a link or junction on the way to it, leads to another computer: a drive
 /// that is not this computer's own, or a link whose target is a share (`\\server\share`,
 /// `\\?\UNC\`, a mapped drive). Following such a link, even to see whether a folder is there, makes
 /// Windows sign in to that server with the user's account, so no link is followed to find out:
 /// each is read where it is (`symlink_metadata` and `read_link` open the link itself). A path whose
-/// rest is not there is judged by the part that is. The same rule as `reachesNetwork` in
+/// rest is not there is judged by the part that is; a part that cannot be read for any other
+/// reason counts as leading off it (`missing`). The same rule as `reachesNetwork` in
 /// src/ide/netlink.ts.
 pub fn reaches_network(path: &str) -> bool {
     let bytes = path.as_bytes();
     if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')) || !local_drive(path) {
+        return true;
+    }
+    // A colon past the drive's names a stream of a file (`name:stream`): no such file is there to
+    // read, yet opening it follows a link at `name`.
+    if path[2..].contains(':') {
         return true;
     }
     let mut root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
@@ -150,7 +195,13 @@ pub fn reaches_network(path: &str) -> bool {
     let mut links = 0;
     while let Some(name) = rest.pop_front() {
         let here = PathBuf::from(format!("{root}{}", done.iter().chain(std::iter::once(&name)).cloned().collect::<Vec<_>>().join("\\")));
-        let Ok(meta) = std::fs::symlink_metadata(&here) else { return false };
+        if name.contains(':') {
+            return true;
+        }
+        let meta = match std::fs::symlink_metadata(&here) {
+            Ok(meta) => meta,
+            Err(err) => return !missing(&PathBuf::from(format!("{root}{}", done.join("\\"))), &name, &err),
+        };
         if !meta.file_type().is_symlink() {
             done.push(name);
             continue;
@@ -168,6 +219,30 @@ pub fn reaches_network(path: &str) -> bool {
         done.clear();
     }
     false
+}
+
+/// Keeps a window (`handle`, its HWND) out of screen pictures and recordings, or lets it be seen
+/// again, and says whether Windows did it. Asked of Windows directly, and its answer read back:
+/// Windows before 10 version 2004 (and Server 2019) does not know how to leave a window out, and
+/// a page must not draw what it hides unless the window really is left out.
+pub fn exclude_from_capture(handle: isize, hidden: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let wanted = if hidden { ffi::WDA_EXCLUDEFROMCAPTURE } else { ffi::WDA_NONE };
+        let set = unsafe { ffi::SetWindowDisplayAffinity(handle, wanted) };
+        let mut now = u32::MAX;
+        let read = unsafe { ffi::GetWindowDisplayAffinity(handle, &mut now) };
+        if set != 0 && read != 0 && now == wanted {
+            Ok(())
+        } else {
+            Err(format!("Windows could not {} this window in screen pictures.", if hidden { "hide" } else { "show" }))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, hidden);
+        Err("Only Windows can keep a window out of screen pictures.".into())
+    }
 }
 
 /// Opens a folder in Explorer through the shell, as a double-click would. Handed to Explorer as
@@ -217,6 +292,13 @@ mod tests {
         assert!(!local_drive(""));
     }
 
+    /// Windows refusing (here: no such window) is an error the page sees, never a quiet success.
+    #[test]
+    fn a_window_windows_will_not_hide_is_an_error() {
+        assert!(exclude_from_capture(0, true).is_err());
+        assert!(exclude_from_capture(0, false).is_err());
+    }
+
     #[test]
     fn a_link_target_on_another_computer_is_told_by_its_spelling() {
         let before = vec!["work".to_string(), "x".to_string()];
@@ -257,14 +339,22 @@ mod tests {
         // A junction to a local folder that holds a link to a share.
         let made = std::process::Command::new(system_program("cmd.exe")).args(["/d", "/c", "mklink", "/J"]).arg(root.join("junction")).arg(root.join("real")).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        for name in ["unc", r"unc\x", "device-unc", r"real\deep", r"junction\deep\x", "relative-deep", r"loop-a\x"] {
+        // A folder whose list of names may not be read: what is in it cannot be told, so it is not taken.
+        std::fs::create_dir_all(root.join("denied")).unwrap();
+        let icacls = |change: &[&str]| std::process::Command::new(system_program("icacls.exe")).arg(root.join("denied")).args(change).output().unwrap().status.success();
+        assert!(icacls(&["/deny", "*S-1-1-0:(RD)"]));
+        // A stream after a link (reading it finds nothing, opening it follows the link), a name that
+        // ends in a dot or a space (opening it drops them), and a part in the folder that cannot be listed.
+        let tricks = ["unc:x", "unc::$DATA", "unc:x:$DATA", "relative-deep:x", r"unc.\x", r"unc \x", r"unc..\x", r"denied\x", r"denied\x\y"];
+        for name in ["unc", r"unc\x", "device-unc", r"real\deep", r"junction\deep\x", "relative-deep", r"loop-a\x"].into_iter().chain(tricks) {
             assert!(reaches_network(&at(name)), "{name}");
             assert!(!crate::drive_path(&at(name)), "{name}");
         }
-        for name in [r"relative\in.txt", r"junction\in.txt", "real"] {
+        for name in [r"relative\in.txt", r"junction\in.txt", "real", r"real\in.txt\x", r"real\not-there", "not-there"] {
             assert!(!reaches_network(&at(name)), "{name}");
             assert!(crate::drive_path(&at(name)), "{name}");
         }
+        icacls(&["/remove:d", "*S-1-1-0"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

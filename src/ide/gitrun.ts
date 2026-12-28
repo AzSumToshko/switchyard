@@ -11,11 +11,18 @@
 // a folder that is not trusted no git process is started at all: not to read the status, not to
 // ask where the repository begins, not to ask which files are ignored.
 //
+// In a trusted folder, what the editor only reads (the status, a diff, blame, the files git knows)
+// runs none of the repository's own filter drivers and no fsmonitor program (src/gitguard.ts): a
+// repository a user trusted to work in may still have been changed by an agent or a tool since,
+// and showing the changes should start nothing. The user's own commit, push and the like keep them,
+// as at the command line: staging a file without its clean filter would commit what it keeps out.
+//
 // Everything under src/ide/ that needs git goes through GitRunner (git.ts, files.ts, finder.ts).
 // Nothing else in this folder may start git; tests/ide-git-trust.test.ts reads the sources and
 // fails when another place does.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { commandOf, guardedEnv } from "../gitguard";
 import { commandLines, deleteUnlessOpen, descendants, killTree, listProcesses, processCwd, processStartTime } from "../procs";
 import { NotTrustedError, type Trust } from "./trust";
 import { IdeError, within, type Workspace } from "./workspace";
@@ -257,6 +264,23 @@ function shownFromMessage(path: string): string {
   return at < 0 ? path : path.replace(/\\/g, "/").slice(at).replace(/^\//, "");
 }
 
+/**
+ * The commands the user starts with a button (stage, unstage, discard, commit, switch, sync, stash),
+ * which keep the repository's filters and fsmonitor as git at the command line would. Everything
+ * else the editor runs only reads, with them emptied.
+ */
+const USERS_OWN = new Set(["add", "restore", "rm", "commit", "switch", "fetch", "pull", "push", "stash", "update-index"]);
+
+/**
+ * `env` with the repository's fsmonitor program turned off. gitguard does it only for a command
+ * that may pass files through filters, but reading a blob from the index (`git show :a.txt`) asks
+ * the fsmonitor too.
+ */
+function noFsmonitor(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const at = Number(env.GIT_CONFIG_COUNT) || 0;
+  return { ...env, [`GIT_CONFIG_KEY_${at}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${at}`]: "false", GIT_CONFIG_COUNT: String(at + 1) };
+}
+
 export interface RunOptions {
   env?: Record<string, string>;
   /** Text for git's standard input. */
@@ -288,16 +312,17 @@ export class GitRunner {
    * git runs: that folder, a folder inside it, or the top of the repository the folder is in.
    * This is the only call to Bun.spawn with git in src/ide/.
    */
-  private start(root: string, cwd: string, args: string[], options: RunOptions, stderr: "pipe" | "ignore") {
+  private async start(root: string, cwd: string, args: string[], options: RunOptions, stderr: "pipe" | "ignore") {
     this.require(root);
     if (!within(root, cwd) && !within(cwd, root)) throw new IdeError("That path is not inside an open folder.", 403);
-    return Bun.spawn(["git", "-C", cwd, ...args], {
-      stdout: "pipe", stderr, stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
-      // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
-      // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
-      // report as a change in git and the interface would answer by reading the status again.
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", ...options.env },
-    });
+    // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
+    // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
+    // report as a change in git and the interface would answer by reading the status again.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", ...options.env };
+    const guarded = USERS_OWN.has(commandOf(args) ?? "") ? env : await guardedEnv(cwd, args, noFsmonitor(env));
+    // The trust may have been taken back while the settings were read.
+    this.require(root);
+    return Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr, stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true, env: guarded });
   }
 
   /** Runs git and gives what it printed. A refusal for want of trust is thrown; git failing to start, or failing, is an answer with `ok` false. */
@@ -309,7 +334,7 @@ export class GitRunner {
     const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
     const before = gitDir ? locksIn(gitDir, kinds) : new Map<string, number>();
     const startedAt = Date.now();
-    const child = this.spawned(() => this.start(root, cwd, args, options, "pipe"));
+    const child = await this.spawned(() => this.start(root, cwd, args, options, "pipe"));
     if ("failed" in child) return { ok: false, out: "", err: child.failed };
     let timedOut = false;
     // The processes of the git that was stopped: they are not "another git" when the locks are looked at.
@@ -346,7 +371,7 @@ export class GitRunner {
 
   /** Runs git and gives what it printed byte for byte; null when git failed. */
   async bytes(root: string, cwd: string, args: string[]): Promise<Uint8Array | null> {
-    const child = this.spawned(() => this.start(root, cwd, args, {}, "ignore"));
+    const child = await this.spawned(() => this.start(root, cwd, args, {}, "ignore"));
     if ("failed" in child) return null;
     try {
       const [bytes, code] = await Promise.all([new Response(child.stdout).arrayBuffer(), child.exited]);
@@ -356,10 +381,13 @@ export class GitRunner {
     }
   }
 
-  /** A refusal goes on to the caller as it is; git that cannot be started (it is not installed) is a failure to report. */
-  private spawned<T>(start: () => T): T | { failed: string } {
+  /**
+   * A refusal goes on to the caller as it is; git that cannot be started (it is not installed), or
+   * a repository whose settings cannot be read to empty its filters (GitGuardError), is a failure to report.
+   */
+  private async spawned<T>(start: () => Promise<T>): Promise<T | { failed: string }> {
     try {
-      return start();
+      return await start();
     } catch (err) {
       if (err instanceof IdeError) throw err;
       return { failed: (err as Error).message };

@@ -168,8 +168,10 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   expect(needsOf(signDry).sort()).toEqual(needsOf(jobs.sign!).sort());
   for (const key of ["steps", "permissions", "outputs", "env"] as const) expect(signDry[key], key).toEqual(jobs.sign![key]);
   expect(read(".github/workflows/release.yml")).toContain("    steps: *sign-steps\n");
-  // A dry run started on a tag never shares a queue with that tag's release.
-  expect(read(".github/workflows/release.yml")).toContain("  group: release-${{ github.event_name }}-${{ github.ref }}\n");
+  // Tag pushes share one queue and none is cancelled, so two releases never decide "latest" side by
+  // side; a dry run, even one started on a tag, has a queue of its own per ref.
+  const { concurrency } = Bun.YAML.parse(read(".github/workflows/release.yml")) as { concurrency: unknown };
+  expect(concurrency).toEqual({ group: "${{ github.event_name == 'push' && 'release-push' || format('release-dry-run-{0}', github.ref) }}", "cancel-in-progress": false });
   // The sign job's dry-run steps: a throwaway Android key, certificate and update key, and the same bundle step.
   const sign = jobs.sign!;
   const dryRun = sign.steps.filter((step) => step.if === dry);

@@ -353,6 +353,8 @@ describe("a path on another computer is never looked at, wherever it is given", 
   test("by its spelling: canonical() and inside() answer without the file system", () => {
     for (const path of [...shares, "\\??\\C:\\Windows"]) expect([path, remotePath(path)]).toEqual([path, true]);
     for (const path of ["C:\\work\\a.txt", "c:/work/a.txt", "src\\a.ts", "\\work\\a.txt"]) expect([path, remotePath(path)]).toEqual([path, false]);
+    // A stream of a file: opening it follows a link at the name before the colon, which is not read first.
+    if (process.platform === "win32") for (const path of ["C:\\work\\link:x", "C:\\work\\link::$DATA", "c:/work/a.txt:s:$DATA"]) expect([path, remotePath(path)]).toEqual([path, true]);
     const seen = watch();
     try {
       for (const path of shares) {

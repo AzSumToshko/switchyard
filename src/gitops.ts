@@ -17,7 +17,8 @@ const scanner = () => import("./toolbox/git/scan");
 /**
  * A path that is not a plain path on a drive of this computer: a share on another computer
  * (\\host\share, //host/share, any mix of the two slashes), a device or long path (\\?\UNC\host,
- * \\.\pipe), an NT path (\??\), or anything else that does not come out as a drive letter. Looking
+ * \\.\pipe), an NT path (\??\), a stream of a file (`C:\work\name:stream`), or anything else that
+ * does not come out as a drive letter. Looking
  * at one on another computer, even whether it exists, connects to that computer and offers it the
  * user's Windows sign-in, so such a path is judged by how it is spelled and never looked at.
  */
@@ -25,7 +26,10 @@ export function remotePath(path: string): boolean {
   const text = String(path ?? "").trim();
   if (/^[\\/]{2}/.test(text) || /^[\\/]\?\?[\\/]/.test(text)) return true;
   if (process.platform !== "win32") return false;
-  return !/^[A-Za-z]:[\\/]/.test(resolve(text));
+  // A colon past the drive's names a stream of a file (`name:stream`); opening one follows a link
+  // at `name`, which no check that reads links without following them sees.
+  const full = resolve(text);
+  return !/^[A-Za-z]:[\\/]/.test(full) || full.includes(":", 2);
 }
 
 /**

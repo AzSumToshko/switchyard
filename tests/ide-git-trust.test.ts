@@ -268,10 +268,17 @@ describe("the same repository once its folder is trusted", () => {
     const seen = new Set<string>();
     const note = () => { for (const name of repo.fired()) seen.add(name); };
 
-    // A plain look at the changes is enough for these.
+    // Only looking at the changes runs none of the repository's filters, nor its fsmonitor: the status,
+    // a file's diff and its versions are read with them emptied (src/gitguard.ts).
     expect((await get("/git/status", { root })).files.map((file: { path: string }) => file.path).sort()).toEqual(["a.txt", "c.dat", "new.txt"]);
+    await get("/git/versions", { path: join(root, "a.txt") });
+    await get("/git/versions", { path: join(root, "c.dat") });
+    await post("/git/file-log", { path: join(root, "a.txt") });
+    expect(repo.fired()).toEqual([]);
+    // The same look at the command line runs them: they are live, so their absence above shows something.
+    git(root, "status", "--porcelain");
     expect(repo.fired()).toEqual(expect.arrayContaining(["filter-clean", "filter-process", "fsmonitor"]));
-    note();
+    repo.clear();
     expect((await get("/fs/list", { path: root })).entries.find((entry: { name: string }) => entry.name === "evil").ignored).toBe(true);
 
     for (const route of routes(repo)) {
