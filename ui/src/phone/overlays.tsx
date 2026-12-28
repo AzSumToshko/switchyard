@@ -56,7 +56,11 @@ function Viewer({ layer }: { layer: Layer & { type: "viewer" } }) {
   return (
     <div className="viewer" role="dialog" aria-modal="true" aria-label={caption || "Picture"}>
       <div className="scroll"><img src={src} alt={caption || "Picture"} className={full ? "full" : undefined} onClick={() => setFull((value) => !value)} /></div>
-      <div className="foot"><div className="grow">{caption || ""}</div><button className="b" onClick={() => window.open(src, "_blank")}>Open</button><button className="b" onClick={() => closeLayer(layer.key)}>Close</button></div>
+      {/* The picture is a blob: address of this page, which the Android app cannot hand to another
+          app: there it is shown at full size here instead. A browser opens it in a tab of its own. */}
+      <div className="foot"><div className="grow">{caption || ""}</div>
+        {shell ? <button className="b" onClick={() => setFull((value) => !value)}>{full ? "Fit to screen" : "Full size"}</button> : <button className="b" onClick={() => window.open(src, "_blank")}>Open</button>}
+        <button className="b" onClick={() => closeLayer(layer.key)}>Close</button></div>
     </div>
   );
 }
