@@ -131,7 +131,14 @@ export function eventPrompt(prompt: string, event: TriggerEvent): string {
  * sits between: any case, spaces or a line break inside the tag, other text before the ">".
  */
 export function neutralTags(text: string): string {
-  return text.replace(/<(\s*\/?\s*)event\s*-\s*data/gi, "<$1event_data");
+  // Characters that show nothing (zero-width spaces, soft hyphens, joiners, variation selectors,
+  // Hangul fillers) may sit anywhere in the tag: a model still reads </event\u200B-data> as the tag.
+  const blank = String.raw`[\s\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]`;
+  const gap = `${blank}*`;
+  const word = (letters: string) => [...letters].join(gap);
+  // Between the two words, a few of anything but letters and digits: "event-data", "event_data", "event – data".
+  const tag = new RegExp(`<(${gap}(?:/${gap})?)${word("event")}(?:${blank}|[^<>\\p{L}\\p{N}]){0,16}${word("data")}`, "giu");
+  return text.replace(tag, "<$1event_data");
 }
 
 /** Whether a request named the right secret, in a time that does not depend on how much of it was right. */
