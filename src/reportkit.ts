@@ -116,14 +116,6 @@ const TYPED_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`["']?\s
 const HEADER_SECRET = /((?<=[{,\s]|^)(["']?)([\w-]{1,128})\2\s*:\s*)("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/g;
 const HEADER_SECRET_NAME = /auth|token|key|secret|cookie|session/i;
 
-/** A JSON web token: header, claims and an optional signature, each in base64url. */
-const JWT = /(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
-
-/** An XML element named like a secret, and its text: <password>x</password>, <apiToken>x</apiToken>. */
-const XML_SECRET = /(<((?:[\w-]{1,30}:)?[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey)(?:[_-]?(?:value|text|plain|data|key)|\d{1,2})?)(?:\s[^<>\n]{0,200})?>)([^<>\s][^<>\n]{2,})(?=<\/\2>)/gi;
-/** A key named like a secret with its value beside it, as .NET's appSettings and NuGet.config keep them. */
-const XML_KEY_SECRET = /(\bkey\s*=\s*"[^"\n]{0,80}?(?:password|passwd|secret|token|api[_-]?key|apikey)[^"\n]{0,40}"\s+value\s*=\s*")([^"\n]{3,})"/gi;
-
 /** Redaction works on pieces about this long, so no input, however shaped, costs more than its length. */
 const REDACT_CHUNK = 64_000;
 const HIDDEN = "[redacted]";
@@ -503,6 +495,223 @@ export function netrcPasswordAt(text: string, at: number): boolean {
   return false;
 }
 
+/** A JSON web token's letters: base64url. */
+const JWT_CHAR = /[A-Za-z0-9_-]/;
+const JWT_ALNUM = /[A-Za-z0-9]/;
+
+/**
+ * A JSON web token, signed or not (an unsigned one ends in a bare dot and still carries its
+ * claims): "eyJ" and 8 or more letters, a dot, the same again, a dot and the signature. It may
+ * follow a dash or an underscore (token-eyJ..., a_eyJ...), not a letter or a digit.
+ *
+ * A scanner over runs of base64url letters: every "eyJ" in one run reaches the same dot at the
+ * run's end, so only the first that may start a token is tried, and each run is read once.
+ */
+function hideJwt(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  const run = (from: number) => {
+    let end = from;
+    while (end < text.length && JWT_CHAR.test(text[end]!)) end++;
+    return end;
+  };
+  for (let i = 0; i < text.length; ) {
+    if (!JWT_CHAR.test(text[i]!)) {
+      i++;
+      continue;
+    }
+    const end = run(i);
+    let start = -1;
+    if (text[end] === ".") {
+      for (let k = i; k + 11 <= end; k++) {
+        if (text.startsWith("eyJ", k) && (k === 0 || !JWT_ALNUM.test(text[k - 1]!))) {
+          start = k;
+          break;
+        }
+      }
+    }
+    const claims = end + 1;
+    const claimsEnd = start >= 0 && text.startsWith("eyJ", claims) ? run(claims) : -1;
+    if (claimsEnd - claims >= 11 && text[claimsEnd] === ".") {
+      const signatureEnd = run(claimsEnd + 1);
+      out.push(text.slice(copied, start), HIDDEN);
+      copied = signatureEnd;
+      i = signatureEnd;
+    } else i = end;
+  }
+  if (!out.length) return text;
+  out.push(text.slice(copied));
+  return out.join("");
+}
+
+/** The name of an XML element or of a .NET key that says it holds a secret. Asked of a name of at most 80 characters. */
+const XML_SECRET_NAME = /(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey)(?:[_-]?(?:value|text|plain|data|key)|\d{1,2})?$/i;
+const XML_SECRET_KEY = /password|passwd|passphrase|secret|token|api[_-]?key|apikey/i;
+const XML_NAME_CHAR = /[\w.:-]/;
+const XML_SPACE = /\s/;
+/** How far an element's opening tag is read for its attributes. */
+const XML_TAG_REACH = 2000;
+
+/**
+ * XML settings: an element named like a secret and its text (<password>x</password> in Maven,
+ * NuGet and Ant), as plain text over several lines or as CDATA; and a key named like a secret with
+ * its value beside it, in either order and either quotes, as .NET's appSettings and NuGet.config
+ * keep them (<add key="DbPassword" value="x" />).
+ *
+ * A scanner: each "<" is read up to its ">" or the next "<", and an element's text up to the next
+ * "<" (or a CDATA section's end), so the whole costs the length of the text.
+ */
+function hideXml(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  const hide = (from: number, to: number) => {
+    if (to <= from || text.slice(from, to) === HIDDEN) return;
+    out.push(text.slice(copied, from), HIDDEN);
+    copied = to;
+  };
+  // Once a CDATA section is known to have no end, none after it has either.
+  let cdataEnds = true;
+  for (let i = text.indexOf("<"); i >= 0; i = text.indexOf("<", i + 1)) {
+    if (i < copied) continue;
+    let at = i + 1;
+    while (at < text.length && at - i <= 81 && XML_NAME_CHAR.test(text[at]!)) at++;
+    const name = text.slice(i + 1, at);
+    if (!name || !/^[A-Za-z_]/.test(name) || at - i > 81) continue;
+    // The attributes, each a name, "=" and a quoted value.
+    const attributes: { name: string; from: number; to: number }[] = [];
+    let closed = false;
+    let selfClosing = false;
+    while (at < text.length && at - i < XML_TAG_REACH) {
+      while (at < text.length && XML_SPACE.test(text[at]!)) at++;
+      const c = text[at];
+      if (c === ">") {
+        closed = true;
+        at++;
+        break;
+      }
+      if (c === "/" && text[at + 1] === ">") {
+        closed = selfClosing = true;
+        at += 2;
+        break;
+      }
+      const nameFrom = at;
+      while (at < text.length && at - nameFrom < 80 && XML_NAME_CHAR.test(text[at]!)) at++;
+      if (at === nameFrom) break;
+      const attribute = text.slice(nameFrom, at);
+      while (at < text.length && XML_SPACE.test(text[at]!)) at++;
+      if (text[at] !== "=") continue;
+      at++;
+      while (at < text.length && XML_SPACE.test(text[at]!)) at++;
+      const quote = text[at];
+      if (quote !== '"' && quote !== "'") break;
+      let end = at + 1;
+      while (end < text.length && end - i < XML_TAG_REACH && text[end] !== quote && text[end] !== "<" && text[end] !== "\n") end++;
+      if (text[end] !== quote) break;
+      attributes.push({ name: attribute.toLowerCase(), from: at + 1, to: end });
+      at = end + 1;
+    }
+    // A key named like a secret: its value, before or after it.
+    const key = attributes.find((one) => one.name === "key");
+    const value = attributes.find((one) => one.name === "value");
+    if (key && value && key.to - key.from <= 120 && XML_SECRET_KEY.test(text.slice(key.from, key.to)) && value.to - value.from >= 3) hide(value.from, value.to);
+    if (!closed || selfClosing || name.length > 80 || !XML_SECRET_NAME.test(name)) continue;
+    // The element's text: up to the next "<", which must close it, or a CDATA section first.
+    const next = text.indexOf("<", at);
+    const before = text.slice(at, next < 0 ? text.length : next);
+    if (next >= 0 && !before.trim() && text.startsWith("<![CDATA[", next)) {
+      const inner = next + 9;
+      let end = cdataEnds ? text.indexOf("]]>", inner) : -1;
+      if (end < 0) {
+        cdataEnds = false;
+        end = text.indexOf("\n", inner);
+        if (end < 0) end = text.length;
+      }
+      hide(inner, end);
+      i = end;
+      continue;
+    }
+    if (next < 0 || text.slice(next, next + 2 + name.length).toLowerCase() !== `</${name.toLowerCase()}`) continue;
+    const after = text[next + 2 + name.length];
+    if (after !== ">" && !(after && XML_SPACE.test(after))) continue;
+    const lead = before.length - before.trimStart().length;
+    const trail = before.length - before.trimEnd().length;
+    if (before.trim().length >= 3) hide(at + lead, next - trail);
+    i = next;
+  }
+  if (!out.length) return text;
+  out.push(text.slice(copied));
+  return out.join("");
+}
+
+/** The last words of a flag's name that say it takes a secret: --token, --db-password, --registry_token. */
+const FLAG_SECRET_WORDS = new Set(["token", "password", "passwd", "passphrase", "secret", "apikey"]);
+/** Names that are only the secret's own word(s): their value may start with a dash. */
+const FLAG_SECRET_ALONE = new Set(["token", "password", "passwd", "passphrase", "secret", "apikey", "api-key", "auth-token", "access-token", "client-secret", "pass"]);
+const FLAG_NAME_CHAR = /[A-Za-z0-9_-]/;
+
+/**
+ * Command-line flags that take a secret: --token x, --password=x, and the same names after words of
+ * their own (--db-password x, --db_password x, --registry-token=x), and --pass x. Not a switch that
+ * turns one off (--no-password), a name that goes on past the secret's word (--password-file path,
+ * --pass-through), nor the next option after a long name. A value may follow a line continuation
+ * (a "\" or a "`" at the end of the line).
+ *
+ * A scanner: each flag's name is read once, from its first dash, and the scan goes on after it.
+ */
+function hideFlags(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  for (let i = text.indexOf("-"); i >= 0 && i < text.length; i = text.indexOf("-", i + 1)) {
+    if (i > 0 && FLAG_NAME_CHAR.test(text[i - 1]!)) continue;
+    const dashes = text[i + 1] === "-" ? 2 : 1;
+    let at = i + dashes;
+    if (!/[A-Za-z0-9]/.test(text[at] ?? "")) continue;
+    while (at < text.length && FLAG_NAME_CHAR.test(text[at]!)) at++;
+    const name = text.slice(i + dashes, at).toLowerCase();
+    i = at - 1;
+    const words = name.split(/[-_]+/).filter(Boolean);
+    const last = words.at(-1) ?? "";
+    const alone = FLAG_SECRET_ALONE.has(name.replace(/_/g, "-"));
+    const secret = words[0] !== "no" && (FLAG_SECRET_WORDS.has(last) || (last === "key" && words.at(-2) === "api") || (last === "pass" && dashes === 2));
+    if (!secret) continue;
+    // What parts the name from its value: "=", or spaces, perhaps over a line continuation.
+    let value = at;
+    if (text[value] === "=") value++;
+    else {
+      for (;;) {
+        const before = value;
+        while (text[value] === " " || text[value] === "\t") value++;
+        if ((text[value] === "\\" || text[value] === "`" || text[value] === "^") && (text[value + 1] === "\n" || (text[value + 1] === "\r" && text[value + 2] === "\n"))) {
+          value += text[value + 1] === "\r" ? 3 : 2;
+          continue;
+        }
+        if (value === before) break;
+      }
+      if (value === at) continue;
+    }
+    const c = text[value];
+    if (c === undefined || c === "\n" || c === "\r" || XML_SPACE.test(c) || text.startsWith(HIDDEN, value)) continue;
+    if (c === "-" && !alone) continue;
+    let end: number;
+    if (c === '"' || c === "'") {
+      end = value + 1;
+      while (end < text.length && text[end] !== c && text[end] !== "\n") end++;
+      end = text[end] === c ? end + 1 : end;
+    } else {
+      end = value;
+      while (end < text.length && !XML_SPACE.test(text[end]!)) end++;
+    }
+    // Two-pass encoding (x264 --pass 1) names a pass, not a password.
+    if (last === "pass" && /^\d{1,2}$/.test(text.slice(value, end))) continue;
+    out.push(text.slice(copied, value), HIDDEN);
+    copied = end;
+    i = end - 1;
+  }
+  if (!out.length) return text;
+  out.push(text.slice(copied));
+  return out.join("");
+}
+
 /** The rules that look at a line or so at a time, over one piece of text. */
 function redactPiece(text: string): string {
   return redactPieceAfterNetrc(hideNetrc(redactPieceBeforeNetrc(text)));
@@ -510,13 +719,8 @@ function redactPiece(text: string): string {
 
 function redactPieceBeforeNetrc(text: string): string {
   const hidden = HIDDEN;
-  return text
-    // Well-known token shapes, wherever they appear.
-    .replace(TOKEN_SHAPES, hidden)
-    // A JSON web token, signed or not: an unsigned one ends in a bare dot and still carries its claims.
-    // It starts only where a run of its letters starts: from inside a run ("eyJ-eyJ-..."), each try
-    // would read to the run's end again, and a long run would cost its length squared.
-    .replace(JWT, hidden)
+  // Well-known token shapes, wherever they appear, and JSON web tokens.
+  return hideJwt(text.replace(TOKEN_SHAPES, hidden))
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // The sign-in part of an address, up to the last "@" before the path, since a password may
@@ -550,7 +754,7 @@ function redactPieceBeforeNetrc(text: string): string {
 
 function redactPieceAfterNetrc(text: string): string {
   const hidden = HIDDEN;
-  return text
+  const settings = text
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., and names whose last
     // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK, BASIC_AUTH. AUTH and PWD count only
     // as a whole last part (GIT_AUTHOR_NAME and the shell's PWD hold none), and a name that says
@@ -563,17 +767,10 @@ function redactPieceAfterNetrc(text: string): string {
     // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
     // A type named before the value first (password: str = "x"): the type alone would pass for a declaration.
     .replace(TYPED_SECRET, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
-    .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`))
-    // Command-line flags: --token x, --password=x, and the same names after words of their own
-    // (--db-password x, --registry-token=x), but not a switch that turns one off (--no-password)
-    // and not the next option after it. Each word ends at its dash, so a long name is read once.
-    .replace(/((?<![\w-])--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
-    .replace(/((?<![\w-])--?(?!no-)(?:[a-z0-9]+-)+(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\]|-)("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
-    // XML settings: <password>x</password> (Maven, NuGet, Ant), and .NET's appSettings,
-    // <add key="DbPassword" value="x" />. The element's name and the key are short, so each is read
-    // a bounded way from its "<" or its key.
-    .replace(XML_SECRET, (all, open: string, _name: string, value: string) => (value === hidden ? all : `${open}${hidden}`))
-    .replace(XML_KEY_SECRET, (all, head: string, value: string) => (value === hidden ? all : `${head}${hidden}"`))
+    .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`));
+  // Command-line flags (--token x, --db_password x) and XML settings (<password>x</password>,
+  // <add key="DbPassword" value="x" />), each read by a scanner of its own.
+  return hideXml(hideFlags(settings))
     // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
     .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
