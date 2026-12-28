@@ -2076,6 +2076,10 @@ export class Hub {
     }
     // The turn something else asked for will not run now: the next one is asked for anew.
     task.restrainNext = undefined;
+    // So does what a pause kept for later, and whose it was: kept on an ended task, it would make
+    // the user's own Resume later carry a program's text, restrained (0.23.2 review).
+    task.resumePrompt = undefined;
+    task.resumeRestrained = undefined;
     task.paused = undefined;
     task.status = status;
     task.endedAt = Date.now();

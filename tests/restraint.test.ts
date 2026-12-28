@@ -238,6 +238,26 @@ describe("a message that did not come from the app", () => {
     expect(infos(task, "auto-approved: risky")).toBe(1);
   });
 
+  test("a paused task that is cancelled forgets the program's text it kept, and whose it was", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.hold(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say from program", "program");
+    await until("it to wait for a slot", () => task.status === "queued" && task);
+    hub.pause(task.id);
+    hub.hold(false);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
+    expect(task.resumeRestrained).toBe(true);
+    await hub.cancel(task.id);
+    await until("it to end", () => task.status === "cancelled" && task);
+    expect({ prompt: task.resumePrompt, restrained: task.resumeRestrained }).toEqual({ prompt: undefined, restrained: undefined });
+    // The user's own message later has the freedom the user gave.
+    hub.continuedInApp(task.id);
+    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
+  });
+
   test("an empty resume from outside the app is restrained and says who resumed it", async () => {
     // Waiting for a slot when it is paused, it keeps its brief to go on with.
     hub.hold(true);
