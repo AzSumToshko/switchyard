@@ -114,6 +114,13 @@ const MAX_LOG = 2_000_000;
 const list = (value: unknown): string[] => [...new Set((Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : []).map((entry) => String(entry).trim()).filter(Boolean))].slice(0, 50);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const text = (value: unknown, max: number) => String(value ?? "").trim().slice(0, max);
+/** How much of what an agent says a secret is for is shown and kept. */
+const MAX_PURPOSE = 300;
+/** Text cut to `max` characters, with an ellipsis when something was left out. */
+const cut = (value: unknown, max: number) => {
+  const whole = String(value ?? "").trim();
+  return whole.length > max ? `${whole.slice(0, max - 1).trimEnd()}…` : whole;
+};
 
 /** A name is also part of a Credential Manager target and of a mark in answers, so it stays simple. */
 export function checkName(value: unknown): string {
@@ -286,10 +293,14 @@ export class SecretsBroker implements SecretsService {
     let ask = this.box.asks.get(this.asking.get(key) ?? "");
     // A question nobody answered for a day is no longer shown, so it is asked anew.
     if (!ask || (ask.answer === undefined && Date.now() - ask.at > 80_000_000)) {
+      // Hidden before it is cut, so no piece of a secret is left too short to be known for one.
+      const purpose = cut(this.redact.clean(String(use.purpose ?? "").slice(0, 20_000)), MAX_PURPOSE);
       const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : use.way === "typed" ? `type it into ${use.where}` : "give it to a program";
       ask = this.box.asks.create(caller, {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
-        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", use.once ? "A web page sets its window's title, so check which site the browser shows." : "", "The agent does not see the value."].filter(Boolean).join("\n"),
+        // The warnings first, and what the agent says it is for after them, cut short: a long
+        // purpose would otherwise push them past where the detail is cut (src/toolbox/misc.ts).
+        detail: [!meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", use.once ? "A web page sets its window's title, so check which site the browser shows." : "", "The agent does not see the value.", purpose && `For: ${purpose}`].filter(Boolean).join("\n"),
         // A secret with no sites could go anywhere next time, and a browser's window could show any
         // site next time, so each such use is its own question.
         options: meta.hosts.length && !use.once ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
@@ -347,7 +358,7 @@ export class SecretsBroker implements SecretsService {
 
   private write(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string }, outcome: SecretUse["outcome"], reason?: string): void {
     const entry: SecretUse = {
-      at: Date.now(), secret: meta.name, outcome, way: use.way, where: use.where, purpose: this.redact.clean(text(use.purpose, 300)),
+      at: Date.now(), secret: meta.name, outcome, way: use.way, where: use.where, purpose: this.redact.clean(text(use.purpose, MAX_PURPOSE)),
       caller: caller.key, label: caller.label, agent: caller.client, taskId: caller.taskId, project: caller.cwd ?? caller.roots[0], reason,
     };
     try {

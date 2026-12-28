@@ -218,6 +218,25 @@ describe("Allow from the phone", () => {
     // Their neighbours stay plain text.
     for (const plain of ["\u1161", "\u3165", "\uffa1", "\ufe10", String.fromCodePoint(0xe01f0), "\u034e"]) expect(phoneMayAllow({ title: "Run", detail: `$ echo ${plain}` })).toBe(true);
   });
+
+  test("so do the format characters the 0.23.2 review found missing, and every other format character (round 10)", () => {
+    const codes = [0x17b4, 0x17b5, 0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f, 0x1bca0, 0x1bca1, 0x1bca2, 0x1bca3, 0x13430, 0x13438, 0x1343f,
+      0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x06dd, 0x070f, 0x08e2, 0x110bd, 0x110cd, 0xe0001, 0x2064];
+    for (const code of codes) {
+      const mark = String.fromCodePoint(code);
+      const name = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+      expect([name, HIDDEN_MARKS.test(`a${mark}b`), phoneMayAllow({ title: "Run", detail: `$ rm${mark} -rf build` })]).toEqual([name, true, false]);
+      expect(shownMarks(`a${mark}b`)).toBe(`a⟨${name}⟩b`);
+    }
+    // Every character Unicode calls a format character, whatever this list names.
+    for (let code = 0; code <= 0x10ffff; code++) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      const one = String.fromCodePoint(code);
+      if (/\p{Cf}/u.test(one)) expect([code.toString(16), HIDDEN_MARKS.test(one)]).toEqual([code.toString(16), true]);
+    }
+    // Letters, marks that show and ordinary spaces in a command stay plain.
+    for (const plain of ["\u17b6", "\u0606", "\u06de", "\u0710", "\u08e3", "\u2070", "\u00e9", "\u0301", " ", "\u00a0"]) expect(phoneMayAllow({ title: "Run", detail: `$ echo ${plain}` }), plain).toBe(true);
+  });
 });
 
 describe("a phone's pairing, held to its own page", () => {

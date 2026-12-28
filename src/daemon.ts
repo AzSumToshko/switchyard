@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, NOTIFY_TOKEN_STORED, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
 import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
 import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
@@ -39,7 +39,7 @@ import { Power, PowerError } from "./power";
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
-import { PhoneVoice } from "./phone-voice";
+import { PhoneVoice, continuesInApp } from "./phone-voice";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { VoiceError } from "./jarvis-voices";
@@ -586,6 +586,20 @@ export function withoutSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
+/**
+ * The settings as the app is sent them: a saved notification token only as NOTIFY_TOKEN_STORED,
+ * and notify_token_stored saying whether there is one. A settings page has no use for the value.
+ */
+export function configForApp(config: Config): Config {
+  return config.notify_token ? { ...config, notify_token: NOTIFY_TOKEN_STORED, notify_token_stored: true } : { ...config, notify_token_stored: false };
+}
+
+/** Settings the app sends back: NOTIFY_TOKEN_STORED keeps the saved token, "" removes it, anything else replaces it. */
+export function configFromApp(next: Config, saved: Config): Config {
+  const { notify_token_stored: _stored, ...rest } = next ?? ({} as Config);
+  return rest.notify_token === NOTIFY_TOKEN_STORED ? { ...rest, notify_token: saved.notify_token } : rest;
+}
+
 const REDACTING = Symbol("redacting");
 
 /**
@@ -681,8 +695,12 @@ function serve(): void {
    * Puts changed settings in force: the ones before are kept so the change can be taken back, and
    * what runs by them is told. `by` is who changed them, as the history shows it.
    */
-  const configure = (next: Config, by: string): Config => {
+  const forTheApp = configForApp;
+  const keptToken = (next: Config): Config => configFromApp(next, hub.getConfig());
+  const configure = (asked: Config, by: string): Config => {
     const before = hub.getConfig();
+    // The mark the app was sent for a saved notification token is never saved as the token.
+    const next = configFromApp(asked, before);
     const text = configText();
     config = saveConfig(next);
     configProblem = undefined;
@@ -1333,7 +1351,7 @@ function serve(): void {
       if (refused) return { status: 403, data: { error: refused } };
       // With the owner's proof: a call from inside this process is not trusted for being from it, since
       // an agent's http_request runs here too (see peer.ts).
-      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "x-switchyard-owner": ownerSecret.toString(), "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
+      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "x-switchyard-owner": ownerSecret.toString(), "content-type": "application/json", ...phoneVoice.callHeaders() }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
       return { status: res.status, data: await res.json().catch(() => ({})) };
     },
     // The phone shows the answer to its own command; nothing pops up on the computer for it.
@@ -1440,6 +1458,8 @@ function serve(): void {
    * worker on its own, everything else that holds the token together. The app is not counted.
    */
   const asking = new RateLimit(40, 10 * 60_000, 3);
+  // How often a caller other than the app may fill in the New Task form: once in ten seconds.
+  const drafting = new RateLimit(1, 10_000);
   /**
    * Who is calling: "full" with the daemon's own token (the apps, the command line, Zed's MCP
    * server), the task id for a worker's MCP server with its scoped token, or nobody.
@@ -1700,21 +1720,23 @@ function serve(): void {
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           // Anyone but the app gets the settings without what unlocks something: tokens, keys,
           // passwords, and the sign-in part of an address.
-          if (path === "/config" && !post) return json((await fromApp()) ? hub.getConfig() : withoutSecrets(hub.getConfig()));
+          // The app too gets the notification token only as a mark that one is saved: a settings page
+          // has no use for its value, and whatever reads the page's memory should not find it there.
+          if (path === "/config" && !post) return json((await fromApp()) ? forTheApp(hub.getConfig()) : withoutSecrets(hub.getConfig()));
           if (path === "/config" && post) {
             // Custom models are changed on their own (/custom-models/...), at once. A settings form
             // loaded before such a change would otherwise put back what it saw then.
             // What the form did change on one (its routing, in the Agents list) is kept.
-            let next = body;
+            let next = keptToken(body);
             if (body?.agents) {
               const models = { ...(hub.getConfig().custom_models ?? {}) };
               for (const [id, agent] of Object.entries(body.agents as Config["agents"])) {
                 if (agent?.custom !== id || !models[id]) continue;
                 models[id] = { ...models[id]!, enabled: agent.enabled, kinds: agent.kinds, never: agent.never, permissions: agent.permissions, options: agent.options ?? {} };
               }
-              next = withCustomModels({ ...body, custom_models: models });
+              next = withCustomModels({ ...next, custom_models: models });
             }
-            return json(configure(next, HERE));
+            return json(forTheApp(configure(next, HERE)));
           }
           // ---- settings by name, and what they were (src/settings.ts, src/settings-history.ts) ----
           if (path === "/settings" && !post) return json(settingsView(hub.getConfig(), hub.agents()));
@@ -1735,7 +1757,7 @@ function serve(): void {
             }
             putConfigText(text);
             // Pairing is not part of it: whether a phone may come in is decided now, not back then.
-            return json(configure({ ...read, remote: { ...read.remote, enabled: before.remote.enabled } }, "Taken back on this computer"));
+            return json(forTheApp(configure({ ...read, remote: { ...read.remote, enabled: before.remote.enabled } }, "Taken back on this computer")));
           }
           if (path === "/settings/storage" && !post) return json(await storage());
           // ---- end settings by name ----
@@ -1775,8 +1797,15 @@ function serve(): void {
           if (path === "/draft" && post) {
             // Any holder of the token may fill in the app's New Task form (an editor sends what is
             // selected there). The form then says so, and a task started from it unchanged is one
-            // from outside the app.
-            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd, ...((await fromApp()) ? {} : { byProgram: true }) } : null;
+            // from outside the app. Not more often than a person would: a program filling it again
+            // and again could swap the text under the user's hand.
+            const app = await fromApp();
+            if (!app) {
+              const done = drafting.take(who === "full" ? "program" : who.scope);
+              if (!done) return json({ error: "The New Task form was filled in a moment ago. Try again in a few seconds." }, 429);
+              done();
+            }
+            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd, ...(app ? {} : { byProgram: true }) } : null;
             return json({ ok: true });
           }
           if (path === "/draft/clear" && post) {
@@ -2097,6 +2126,14 @@ function serve(): void {
              * without what only the app may give (Hub.restrain), as a rerun does.
              */
             const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
+            /**
+             * The user, in the app, goes on with the task: a turn set aside for a program is the user's
+             * now. Not when the assistant does it for a phone's command (her calls show the app's proof):
+             * the phone's own routes keep that turn as it was, and so does she for them.
+             */
+            const continued = (from: string | undefined) => {
+              if (continuesInApp(from, req.headers)) hub.continuedInApp(id);
+            };
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -2109,7 +2146,7 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.send(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "cancel") return json(await hub.cancel(id));
@@ -2120,13 +2157,13 @@ function serve(): void {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
               // Also without a message: going on is a turn the caller asked for.
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.unpause(id, message, from, by));
             }
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.interrupt(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
@@ -2144,7 +2181,7 @@ function serve(): void {
             }
             if (post && action === "resume") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.resume(id, false, from, by));
             }
             if (post && action === "apply") return json(await hub.apply(id));

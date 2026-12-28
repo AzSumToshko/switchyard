@@ -259,6 +259,19 @@ describe("the user's rules", () => {
     expect(await failure(broker.authorize(caller("a"), "open", { way: "http", purpose: "x", url: new URL("https://api.example.com/") }))).toMatch(/not yet said/);
   });
 
+  test("a long purpose is cut, and the warnings come before it (round 10)", async () => {
+    const { broker, asks } = brokerWith(memory(), 20);
+    broker.set({ name: "open", value: "open-value-1", ask: true });
+    expect(await failure(broker.resolveForEnv(caller("a"), "open", `deploy ${"and more ".repeat(5000)}`))).toMatch(/not yet said/);
+    const detail = asks.open()[0]!.detail!;
+    expect(detail.startsWith("It has no sites set")).toBe(true);
+    expect(detail).toContain("The agent does not see the value.");
+    const purpose = detail.split("\n").find((line) => line.startsWith("For: "))!;
+    expect(purpose.length).toBeLessThanOrEqual(305);
+    expect(purpose.endsWith("…")).toBe(true);
+    expect(detail.length).toBeLessThan(600);
+  });
+
   test("a new secret asks before each use until the user says otherwise; one kept to sites goes there unasked only when they said so", async () => {
     const { broker, asks } = brokerWith(memory(), 20);
     expect(broker.set({ name: "fresh", value: "fresh-value-1", hosts: ["api.example.com"] }).ask).toBe(true);

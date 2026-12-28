@@ -212,3 +212,23 @@ describe("the New Task form filled in from the app", () => {
     await finished(own.id);
   });
 });
+
+// Also not coordination: the app's own settings, through the same daemon.
+describe("the notification token, in the app's settings (round 10)", () => {
+  test("is sent only as a mark that one is saved, and the settings saved back with the mark keep it", async () => {
+    const config = await call("GET", "/config");
+    expect(config.notify_token_stored).toBe(false);
+    const saved = await call("POST", "/config", { ...config, notify_token: "tk_madeup_e2e_0123" });
+    expect(saved.notify_token).toBe("[stored]");
+    expect(saved.notify_token_stored).toBe(true);
+    const again = await call("GET", "/config");
+    expect(JSON.stringify(again)).not.toContain("tk_madeup_e2e_0123");
+    // Another setting changed, the token left as the page got it.
+    await call("POST", "/config", { ...again, idle_minutes: again.idle_minutes + 1 });
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toContain('notify_token = "tk_madeup_e2e_0123"');
+    // Removed.
+    await call("POST", "/config", { ...(await call("GET", "/config")), notify_token: "" });
+    expect((await call("GET", "/config")).notify_token_stored).toBe(false);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).not.toContain("tk_madeup_e2e_0123");
+  });
+});

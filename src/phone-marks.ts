@@ -3,16 +3,28 @@
 // the characters that would make a request read otherwise than it runs.
 
 /**
- * Characters that change how text reads without showing themselves: bidirectional controls, which
- * can make a command display in another order than it runs, zero-width ones, and control characters
- * other than a tab or a line break. Also those that show as nothing or as a blank: the combining
- * grapheme joiner, the Hangul fillers, the blank Braille pattern (U+2800), the musical formatting
- * marks (U+1D173 to U+1D17A, written as their two halves), and the variation selectors (U+FE00 to
- * U+FE0F and U+E0100 to U+E01EF, the latter written as their two halves). Words that hold one are
- * never shown as whole.
+ * Characters that show as nothing or as a blank, wherever text from outside is shown or read:
+ * every format character (\p{Cf}: bidirectional controls, which can make a command display in
+ * another order than it runs, zero-width ones, the soft hyphen, tags), with those named again
+ * whose class an older Unicode table may not know (the Arabic number signs U+0600 to U+0605,
+ * U+06DD, U+070F, U+08E2, the deprecated U+206A to U+206F, the Egyptian hieroglyph controls
+ * U+13430 to U+1343F, the shorthand format controls U+1BCA0 to U+1BCA3, the musical formatting
+ * marks U+1D173 to U+1D17A); and others that show nothing: the combining grapheme joiner, the
+ * Hangul fillers, the Khmer inherent vowels U+17B4 and U+17B5, the Mongolian and other variation
+ * selectors, the line and paragraph separators, and the blank Braille pattern (U+2800).
+ *
+ * One list for the phone (HIDDEN_MARKS below) and for the tags around a trigger's data
+ * (src/toolbox/extras/triggers.ts), so the two cannot drift apart. A character class's inside,
+ * for a pattern with the "u" flag.
  */
-export const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2069\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udc7f\udd00-\uddef]|\ud834[\udd73-\udd7a]/;
-const EVERY_MARK = new RegExp(HIDDEN_MARKS.source, "g");
+export const UNSEEN_MARKS = String.raw`\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2028\u2029\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\uffa0\u0600-\u0605\u06dd\u070f\u08e2\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}`;
+
+/**
+ * Characters that change how text reads without showing themselves: those above, and control
+ * characters other than a tab or a line break. Words that hold one are never shown as whole.
+ */
+export const HIDDEN_MARKS = new RegExp(String.raw`[\u0000-\u0008\u000b-\u001f\u007f-\u009f` + UNSEEN_MARKS + "]", "u");
+const EVERY_MARK = new RegExp(HIDDEN_MARKS.source, "gu");
 
 /** The text with each hidden character written out as its code (⟨U+202E⟩), so it reads in the order it runs. */
 export function shownMarks(text: string): string {

@@ -280,15 +280,22 @@ describe("the phone page over the network", () => {
     }
   });
 
-  test("the MagicDNS name is read from Tailscale's own answer, whatever its ending, and only as one DNS name", () => {
-    const read = (name: unknown) => readTailscaleName(JSON.stringify({ Self: { DNSName: name } }));
+  test("the MagicDNS name is read from Tailscale's own answer, only under the tailnet's suffix, and only as one DNS name", () => {
+    const read = (name: unknown, suffix: unknown = typeof name === "string" ? name.replace(/^[^.]*\./, "").replace(/\.$/, "") : "ts.net") => readTailscaleName(JSON.stringify({ Self: { DNSName: name }, CurrentTailnet: { MagicDNSSuffix: suffix } }));
     expect(read("MyPC.tail1234.ts.net.")).toBe("mypc.tail1234.ts.net");
-    // A Headscale server's base domain (0.23.2 review).
-    expect(read("mypc.user.vpn.example.com.")).toBe("mypc.user.vpn.example.com");
-    expect(read("my-pc.hs")).toBe("my-pc.hs");
+    expect(read("MyPC.tail1234.ts.net.", "tail1234.ts.net")).toBe("mypc.tail1234.ts.net");
+    // A Headscale server's base domain (0.23.2 review), when Tailscale reports it as the suffix.
+    expect(read("mypc.user.vpn.example.com.", "vpn.example.com")).toBe("mypc.user.vpn.example.com");
+    expect(read("my-pc.hs", "hs")).toBe("my-pc.hs");
+    // Round 10: a name with another ending than the tailnet's, or with no suffix said, is not taken.
+    for (const [name, suffix] of [["mypc.example.com", "tail1234.ts.net"], ["mypc.tail1234.ts.net", ""], ["mypc.tail1234.ts.net", null], ["mypc.evil-ts.net", "ts.net"],
+      ["mypc.tail1234.ts.net", "tail9999.ts.net"], ["tail1234.ts.net", "tail1234.ts.net"], ["mypc.tail1234.ts.net", "-x.ts.net"], ["mypc.tail1234.ts.net", 42]] as const) {
+      expect(read(name, suffix), `${name} ${String(suffix)}`).toBeUndefined();
+    }
+    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "mypc.tail1234.ts.net." } }))).toBeUndefined();
     for (const bad of ["", "mypc", "mypc.", ".ts.net", "a..b.com", "-pc.example.com", "pc-.example.com", "pc.example.com,evil.com", "pc example.com", "pc.example.com:80", "100.64.0.1",
       "*.example.com", "pc/x.example.com", `${"a".repeat(64)}.example.com`, `${"a.".repeat(130)}com`, "p\u00e9c.example.com", 42, null]) {
-      expect(read(bad), JSON.stringify(bad)).toBeUndefined();
+      expect(read(bad, "example.com"), JSON.stringify(bad)).toBeUndefined();
     }
     expect(readTailscaleName(JSON.stringify({ Self: {} }))).toBeUndefined();
     expect(readTailscaleName("not json")).toBeUndefined();

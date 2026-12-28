@@ -5,12 +5,13 @@ import "./home";
 import { describe, expect, test } from "bun:test";
 import { ensureHome, loadConfig } from "../src/config";
 import { Jarvis, type BrainReply } from "../src/jarvis";
-import { PhoneVoice, PhoneVoiceGone } from "../src/phone-voice";
+import { FOR_PHONE_HEADER, PhoneVoice, PhoneVoiceGone } from "../src/phone-voice";
 
 ensureHome();
 const KNOWN = "C:\\work\\shop";
 function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise<Partial<BrainReply>>; voice?: object } = {}) {
   const calls: string[] = [];
+  const headers: Record<string, string>[] = [];
   const notes: string[] = [];
   const prompts: string[] = [];
   const spoken: string[] = [];
@@ -22,7 +23,10 @@ function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise
       const refused = phone.refuses(method, path, body);
       if (refused) return { status: 403, data: { error: refused } };
       await Bun.sleep(1);
-      if (method === "POST") calls.push(path);
+      if (method === "POST") {
+        calls.push(path);
+        headers.push(phone.callHeaders());
+      }
       if (path === "/projects") return { status: 200, data: [{ name: "Shop", path: KNOWN }, { name: "Private", path: "C:\\private" }] };
       return { status: 200, data: path === "/state" ? state : path === "/tasks/t1" ? state.tasks[0] : { id: "t9" } };
     },
@@ -38,7 +42,7 @@ function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise
   (jarvis as any).supervisor = { running: true, restarts: 0, send: (command: any) => { spoken.push(command.cmd); return true; } };
   const phone: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => cwd === KNOWN, answers: () => undefined });
   const tell = async (text: string) => { await phone.command(text).settled; return phone.view().exchanges.at(-1)!; };
-  return { jarvis, phone, tell, calls, notes, prompts, spoken, voice };
+  return { jarvis, phone, tell, calls, headers, notes, prompts, spoken, voice };
 }
 
 describe("the assistant from a phone", () => {
@@ -166,6 +170,18 @@ describe("the assistant from a phone", () => {
     await expect(phone.confirm(true)).rejects.toBeInstanceOf(PhoneVoiceGone);
     expect(() => phone.command("stop everything")).toThrow(/waiting for an answer at the computer/);
     expect([calls, jarvis.pending !== undefined]).toEqual([[], true]);
+  });
+
+  test("her calls for a phone are marked, so going on with a task does not take back a program's restrained turn (round 10)", async () => {
+    const { phone, jarvis, tell, calls, headers } = setup({ voice: { confirm_tasks: false }, brain: () => ({ say: "Done.", action: "message_task", task_id: "t1", message: "continue" }) });
+    await tell("tell the export to continue");
+    expect(calls).toEqual(["/tasks/t1/message"]);
+    expect(headers).toEqual([{ [FOR_PHONE_HEADER]: "1" }]);
+    // The same at the computer carries nothing: it is the user's, in the app.
+    await jarvis.command("tell the export to continue", "en", true);
+    expect(calls).toEqual(["/tasks/t1/message", "/tasks/t1/message"]);
+    expect(headers.at(-1)).toEqual({});
+    expect(phone.callHeaders()).toEqual({});
   });
 
   test("the rules end with the phone's command: the computer's own is not held to them", async () => {
