@@ -9,6 +9,7 @@ import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:f
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { runCheck } from "../../checks";
+import { UNSEEN_MARKS } from "../../phone-marks";
 import { processNames, windowTitles } from "./winlist";
 
 /** A file that appears in a folder, or changes there. */
@@ -129,8 +130,9 @@ export function eventPrompt(prompt: string, event: TriggerEvent): string {
 /**
  * Characters that show nothing (zero-width spaces, soft hyphens, joiners, variation selectors,
  * Hangul fillers, the blank Braille pattern): a model still reads </event\u200B-data> as the tag.
+ * The phone's list (src/phone-marks.ts), so the two cannot drift apart.
  */
-const UNSEEN = /^[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]$/u;
+const UNSEEN = new RegExp(`^[${UNSEEN_MARKS}]$`, "u");
 const SPACE = /^\s$/u;
 const WORDLIKE = /[\p{L}\p{N}]/u;
 /** How many marks other than spaces may join "event" to "data": "event-data", "event_data", "event – data". */
