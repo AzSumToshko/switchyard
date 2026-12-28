@@ -67,8 +67,13 @@ test("a release builds from the lock files alone: no cache is restored and nothi
 test("the signing keys reach only the sign job, in the release environment, which signs files it has checked", () => {
   const release = read(".github/workflows/release.yml");
   const [test, build, sign, publish] = ["test", "build", "sign", "publish"].map((name) => job(release, name));
-  // The release environment for a tag; a dry run has none, and so no key.
-  expect(sign).toContain("    environment: ${{ github.event_name == 'push' && 'release' || '' }}\n");
+  // The release environment for a tag, named plainly; the dry run's sign job has none, and so no key.
+  expect(sign).toContain("    if: github.event_name == 'push'\n");
+  expect(sign).toContain("    environment: release\n");
+  const dry = job(release, "sign-dry-run");
+  expect(dry).toContain("    if: github.event_name == 'workflow_dispatch'\n");
+  expect(dry).not.toContain("environment");
+  expect(dry).not.toMatch(/secrets\./);
   // The keys are named in the sign job alone; publish has only its own token.
   for (const other of [test!, build!]) expect(other).not.toMatch(/secrets\./);
   expect(publish!.match(/secrets\.[A-Z_]+/g) ?? []).toEqual(["secrets.GITHUB_TOKEN"]);
@@ -154,6 +159,17 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   }
   const publish = jobs.publish!;
   expect(publish.if).toBe(tag);
+  // The dry run signs in a job of its own with the sign job's very steps, permissions, outputs and
+  // variables (YAML aliases), and no environment.
+  expect(jobs.sign!.if).toBe(tag);
+  const signDry = jobs["sign-dry-run"]!;
+  expect(signDry.if).toBe(dry);
+  expect(signDry.environment).toBeUndefined();
+  expect(needsOf(signDry).sort()).toEqual(needsOf(jobs.sign!).sort());
+  for (const key of ["steps", "permissions", "outputs", "env"] as const) expect(signDry[key], key).toEqual(jobs.sign![key]);
+  expect(read(".github/workflows/release.yml")).toContain("    steps: *sign-steps\n");
+  // A dry run started on a tag never shares a queue with that tag's release.
+  expect(read(".github/workflows/release.yml")).toContain("  group: release-${{ github.event_name }}-${{ github.ref }}\n");
   // The sign job's dry-run steps: a throwaway Android key, certificate and update key, and the same bundle step.
   const sign = jobs.sign!;
   const dryRun = sign.steps.filter((step) => step.if === dry);
@@ -266,8 +282,8 @@ test("files go from job to job only as this run's artifacts, named by the attemp
       }
     }
   }
-  expect(uploads.sort()).toEqual(["build", "sign", "tauri-cli"]);
-  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli"]);
+  expect(uploads.sort()).toEqual(["build", "sign", "sign-dry-run", "tauri-cli"]);
+  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli", "sign-dry-run <- build", "sign-dry-run <- tauri-cli"]);
 });
 
 test("the signatures are checked against the project's own certificate, named once", () => {

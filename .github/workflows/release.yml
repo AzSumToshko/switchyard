@@ -31,10 +31,12 @@ name: Release
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 #
 # A dry run (Actions, Release, Run workflow, on any branch) goes through the same jobs and steps,
-# so a broken sign job shows before a tag is pushed. It signs with a certificate, an Android key
-# and an update key made in the job and thrown away; it uses no secret and no environment, skips
-# the checks that only a tag can pass, and publishes nothing (the publish job does not run, and no
-# job that runs can write to the repository). What it built stays a day as the run's artifacts.
+# so a broken sign job shows before a tag is pushed. Its sign job is sign-dry-run, which runs the
+# sign job's own steps (a YAML alias of them) without the release environment. It signs with a
+# certificate, an Android key and an update key made in the job and thrown away; it uses no secret
+# and no environment, skips the checks that only a tag can pass, and publishes nothing (the publish
+# job does not run, and no job that runs can write to the repository). What it built stays a day
+# as the run's artifacts.
 on:
   push:
     tags: ["v*"]
@@ -42,8 +44,10 @@ on:
 
 permissions: {}
 
+# A dry run has a group of its own: started on a tag, it must never wait in a release's place or
+# push a waiting release out of the queue.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -205,26 +209,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # A tag's sign job. The dry run's is sign-dry-run, below, with the same steps and no environment.
   sign:
     needs: [build, tauri-cli]
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 30
     # The signing keys are secrets of this environment alone, which only a v* tag may use, and
-    # only after the owner approves. A dry run has no environment, and so no key.
-    environment: ${{ github.event_name == 'push' && 'release' || '' }}
-    permissions:
+    # only after the owner approves. Named plainly: what an empty name does is not documented.
+    environment: release
+    permissions: &sign-permissions
       contents: read
-    env:
+    env: &sign-env
       # The code-signing certificate releases are signed with: the project's own, self-signed
       # (CN=Switchyard, O=Switchyard (self-signed)). Named in this one place in the workflow, and as
       # bundle.windows.certificateThumbprint in app/tauri.conf.json, where the bundler reads it (a
       # test keeps the two equal). Signing through SignPath Foundation will replace it.
       CODE_SIGNING_THUMBPRINT: 8FBD897C426950A02F65232DB0A6BB9124A67CEE
-    outputs:
+    outputs: &sign-outputs
       artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
       daemon: ${{ steps.hashes.outputs.daemon }}
-    steps:
+    # The dry run runs these same steps (sign-dry-run). A step for a tag alone, or for a dry run
+    # alone, says so in its `if`.
+    steps: &sign-steps
       # For the app's configuration, icons, installer hooks and the files the installer carries.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -425,6 +433,19 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 1
+
+  # The dry run's sign job: the sign job's steps, permissions and outputs (YAML aliases, so the two
+  # cannot drift apart), with no environment and so no key. The steps that use a key run only for
+  # a tag; the dry run's own steps make throwaway keys.
+  sign-dry-run:
+    needs: [build, tauri-cli]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions: *sign-permissions
+    env: *sign-env
+    outputs: *sign-outputs
+    steps: *sign-steps
 
   publish:
     needs: sign
