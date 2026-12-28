@@ -370,6 +370,12 @@ $results | ConvertTo-Json -Compress
   expect(results.windows).toStartWith("refused: powershell.exe is signed by another certificate");
   expect(results.wrongThumbprint).toStartWith("refused: signed.ps1 is signed by another certificate");
   expect(results.notAThumbprint).toStartWith("refused: The expected thumbprint is not a SHA-1 thumbprint");
+  // UnknownError is taken only when Windows' own verdict is that the root alone is untrusted: a
+  // broken timestamp countersignature is UnknownError too (TRUST_E_COUNTER_SIGNER, 0x80096003),
+  // which a signature made here without a timestamp cannot show, so the rule is checked as written.
+  const script = read("tools/check-signed.ps1");
+  expect(script).toContain("$CERT_E_UNTRUSTEDROOT = 0x800B0109");
+  expect(script).toContain('if ($signature.Status -ne "UnknownError" -or $verdict -ne $CERT_E_UNTRUSTEDROOT) {');
 }, 60_000);
 
 /** The publish job's own lines that decide whether this release is the latest, run with a `gh` that lists `released`. */
