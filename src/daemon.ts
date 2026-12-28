@@ -2152,8 +2152,10 @@ function serve(): void {
             if (post && action === "start") {
               // A task the app scheduled that may act unasked runs with the freedom the user gave it
               // for its time; starting it early is the user's to decide, in the app or on the phone.
+              // Judged on the task and its agent's settings: one that asks but whose options act
+              // unasked (a mode that bypasses prompts) counts too.
               const waiting = hub.get(id);
-              if (waiting && hub.allowsUnasked(waiting) && !waiting.restrainNext && !(waiting.resumePrompt && waiting.resumeRestrained) && !(await fromApp())) {
+              if (waiting && hub.actsUnaskedAsSet(waiting) && !waiting.restrainNext && !(waiting.resumePrompt && waiting.resumeRestrained) && !(await fromApp())) {
                 return json({ error: "This task may act without asking, so only the Switchyard app may start it early. Start it there, or on your phone." }, 403);
               }
               return json(hub.startNow(id));

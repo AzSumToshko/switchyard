@@ -110,6 +110,8 @@ function service(files: { cursor?: object } = {}) {
     getConfig: () => ({ agents: { claude: agent("Claude"), codex: agent("Codex"), cursor: agent("Cursor"), qwen: { ...agent("Qwen"), custom: "qwen" } }, custom_models: { qwen: { api: "anthropic", harness: "auto" } } }),
     get: (id: string) => tasks.get(id), list: () => [...tasks.values()],
     pause: (id: string) => (tasks.get(id).status = "paused"), unpause: (id: string) => (tasks.get(id).status = "running"),
+    // As Hub's: a task started outside the app, or in a turn a program asked for, is not let act unasked.
+    allowsUnasked: (task: any) => !task.outside && !task.narrow && (task.permissions ?? "allow") === "allow",
   };
   const toolbox = new Toolbox(hub, { notify: () => {}, log: () => {} });
   const actions = new ActionLog(join(dir, "actions"));
@@ -747,6 +749,10 @@ describe("standing answers and what a question shows", () => {
     // What runs programs as its own shell would: it may go ahead.
     expect(await ask(policy, toolbox, free, "proc_start", { command: "npm test" })).toEqual({ allow: true });
     expect(await ask(policy, toolbox, toolbox.caller({ scope: "careful" }), "proc_start", { command: "npm test" })).toMatchObject({ allow: false });
+    // Not in a turn something other than the app asked for, nor in a task started outside it.
+    tasks.set("narrowed", { id: "narrowed", title: "Narrowed", agent: "claude", status: "running", narrow: true, cwd: repo(), log: [] });
+    tasks.set("outsider", { id: "outsider", title: "Outsider", agent: "claude", status: "running", outside: true, cwd: repo(), log: [] });
+    for (const scope of ["narrowed", "outsider"]) expect(await ask(policy, toolbox, toolbox.caller({ scope }), "proc_start", { command: "npm test" }), scope).toMatchObject({ allow: false });
     // Reaching outside, changing the computer, acting as the user: still asked, "allow" or not.
     expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
     expect(await ask(policy, toolbox, free, "outlook", { action: "send", to: "a@b.c" })).toMatchObject({ allow: false });
