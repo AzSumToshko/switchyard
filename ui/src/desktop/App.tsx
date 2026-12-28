@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { ListState } from "../components/basics";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Icon } from "../components/icons";
-import { closeDialogs, dialogOpen, OverlayHost } from "../components/overlay";
+import { closeDialogs, dialogOpen, OverlayHost, toast } from "../components/overlay";
 import { bridge } from "../lib/bridge";
 import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
@@ -28,19 +28,44 @@ import { TasksPage } from "./tasks/TasksPage";
 import { offerUpdate } from "./update-offer";
 import { UsagePage } from "./usage/UsagePage";
 
+type Draft = NonNullable<DaemonState["draft"]>;
 /** The last draft sent from an editor that was opened as a new task, so it is not opened twice. */
 let lastDraft: string | null = null;
+/** A draft a program sent while a dialog was open, and the timer that opens it once none is. */
+let waitingDraft: Draft | null = null;
+let draftTimer: ReturnType<typeof setInterval> | undefined;
+
+function openDraft(draft: Draft): void {
+  void bridge.post("/draft/clear");
+  setView("tasks");
+  openNewTask({ prompt: draft.prompt, cwd: draft.cwd, byProgram: draft.byProgram });
+}
 
 function onState(next: DaemonState): void {
   applyState(next);
   if (next.setup) void openSetup();
   if (next.draft && next.draft.id !== lastDraft) {
-    // Sent from the editor: whatever dialog is open gives way to the new task.
     lastDraft = next.draft.id;
-    void bridge.post("/draft/clear");
-    closeDialogs();
-    setView("tasks");
-    openNewTask({ prompt: next.draft.prompt, cwd: next.draft.cwd, byProgram: next.draft.byProgram });
+    if (!next.draft.byProgram) {
+      // Sent from the user's own editor: whatever dialog is open gives way to the new task.
+      closeDialogs();
+      openDraft(next.draft);
+    } else if (!dialogOpen()) {
+      openDraft(next.draft);
+    } else {
+      // Any program holding the token may send one, at any moment: it must not close what the
+      // user is in the middle of, so it waits until the dialogs are closed.
+      waitingDraft = next.draft;
+      toast("A program filled in a new task. It opens when you close this.");
+      clearInterval(draftTimer);
+      draftTimer = setInterval(() => {
+        if (dialogOpen() || !waitingDraft) return;
+        clearInterval(draftTimer);
+        const ready = waitingDraft;
+        waitingDraft = null;
+        openDraft(ready);
+      }, 400);
+    }
   }
 }
 
