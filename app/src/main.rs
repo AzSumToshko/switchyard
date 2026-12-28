@@ -921,12 +921,38 @@ async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), S
     window.set_zoom(f64::from(percent.clamp(50, 200)) / 100.0).map_err(|err| err.to_string())
 }
 
+/// For each window, the number of the last `window_protect` call applied to it. The page numbers
+/// its calls in the order it makes them, and they need not arrive in that order: an "off" that came
+/// late after a newer "on" would leave a pairing code on screen pictures. A call older than the
+/// last one applied is dropped. A page that loads starts again from nothing (`on_page_load`).
+#[derive(Default)]
+struct Shields(Mutex<HashMap<String, u64>>);
+
+/// Whether the call numbered `seq` for the window `label` is newer than the last one applied; if
+/// it is, it becomes the last.
+fn shield_turn(last: &mut HashMap<String, u64>, label: &str, seq: u64) -> bool {
+    match last.get(label) {
+        Some(&applied) if applied >= seq => false,
+        _ => {
+            last.insert(label.to_string(), seq);
+            true
+        }
+    }
+}
+
 /// Keeps the calling window out of screen pictures and recordings while `on` (Windows'
 /// WDA_EXCLUDEFROMCAPTURE), or lets it be seen again. The page turns it on while it shows something
-/// no agent may read off the screen: a pairing code, a secret shown in full. Only ever the window
-/// that asks, so no page can hide another window, or make it visible.
+/// no agent may read off the screen: a pairing code, a secret shown in full. The page counts what
+/// wants the window hidden and asks only when the count leaves or reaches nought, numbering each
+/// call (`seq`); a call older than the last one applied is dropped. Only ever the window that asks, so
+/// no page can hide another window, or make it visible. Not async, so calls do not run side by
+/// side, and the lock is held while the window is changed, so they are applied in their order.
 #[tauri::command]
-async fn window_protect(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+fn window_protect(window: tauri::WebviewWindow, shields: tauri::State<'_, Shields>, on: bool, seq: u64) -> Result<(), String> {
+    let mut last = shields.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if !shield_turn(&mut last, window.label(), seq) {
+        return Ok(());
+    }
     window.set_content_protected(on).map_err(|err| err.to_string())
 }
 
@@ -1458,6 +1484,17 @@ fn main() {
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
         .manage(feeds::WindowFeeds::default())
+        .manage(Shields::default())
+        // A page that loads (again) has nothing on screen that wants its window hidden, and numbers
+        // its shield calls from 1: what the page before it asked for is forgotten.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                let shields = webview.app_handle().state::<Shields>();
+                let mut last = shields.0.lock().unwrap_or_else(PoisonError::into_inner);
+                last.remove(webview.label());
+                let _ = webview.window().set_content_protected(false);
+            }
+        })
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
@@ -1466,6 +1503,7 @@ fn main() {
             // A window that is gone is told nothing more; one opened again hands in a new feed.
             if let WindowEvent::Destroyed = event {
                 window.app_handle().state::<feeds::WindowFeeds>().forget(window.label());
+                window.app_handle().state::<Shields>().0.lock().unwrap_or_else(PoisonError::into_inner).remove(window.label());
             }
             if window.label() == "main" {
                 on_main_window_event(window, event);
@@ -1541,6 +1579,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shield_calls_older_than_the_last_applied_are_dropped() {
+        let mut last = HashMap::new();
+        assert!(shield_turn(&mut last, "main", 1));
+        // "off" (2) arrives after "on" (3): it is dropped, and the window stays hidden.
+        assert!(shield_turn(&mut last, "main", 3));
+        assert!(!shield_turn(&mut last, "main", 2));
+        assert!(!shield_turn(&mut last, "main", 3));
+        assert!(shield_turn(&mut last, "main", 4));
+        // Each window has its own numbers.
+        assert!(shield_turn(&mut last, "terminal", 1));
+        // A page loaded again starts from 1.
+        last.remove("main");
+        assert!(shield_turn(&mut last, "main", 1));
+    }
 
     #[test]
     fn the_main_window_reaches_everything_as_the_owner() {

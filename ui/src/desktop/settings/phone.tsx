@@ -11,7 +11,7 @@ import { SettingRow } from "./controls";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
 import { WakeRows } from "./power";
-import { useScreenShield } from "./shield";
+import { shieldWait, useScreenShield } from "./shield";
 
 interface Device { id: string; name: string; app?: boolean; createdAt: number; lastSeen: number }
 interface Pairing { code: string; url: string; expiresAt: number }
@@ -63,15 +63,16 @@ function DeviceList() {
 
 function PairDialog({ pairing, close, done }: { pairing: Pairing; close: () => void; done: () => void }) {
   const now = useNow();
-  // Anyone holding the code within its time can pair a phone: no screen picture shows it.
-  useScreenShield();
+  // Anyone holding the code within its time can pair a phone: no screen picture shows it, so it is
+  // drawn only once the window is hidden from them.
+  const shield = useScreenShield();
   const base = pairing.url.split("/pair")[0];
   return (
     <>
       <div className="dialog-head"><h1 className="grow" id="dialog-title">Pair a phone</h1><IconButton icon="x" label="Close (Esc)" onClick={close} /></div>
       <div className="dialog-body">
         <p className="muted">On a phone that is on your tailnet, open this address and type the code. The page also offers the Android app, which asks for the same address when it first starts.</p>
-        <div className="pair-box"><div className="mono selectable">{base}</div><div className="pair-code num selectable">{pairing.code}</div></div>
+        <div className="pair-box"><div className="mono selectable">{base}</div>{shield === "hidden" ? <div className="pair-code num selectable">{pairing.code}</div> : <div className="muted">{shieldWait(shield)}</div>}</div>
         <p className="note"><span className="num">{pairing.expiresAt > now ? `Valid for ${formatSpan(pairing.expiresAt - now)}, for one phone.` : "This code has expired. Close and make a new one."}</span> Screen pictures and recordings leave this window out while the code is shown.</p>
       </div>
       <div className="dialog-foot">
