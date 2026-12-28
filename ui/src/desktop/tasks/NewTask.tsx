@@ -12,6 +12,8 @@ import { setView } from "../navigate";
 import { app, select, useApp } from "../state";
 
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
+/** How long a program's draft cannot be started after it appears: a key or click meant for what was there before must not start it. */
+const PROGRAM_DRAFT_HOLD_MS = 1500;
 
 // ---------------- templates ----------------
 
@@ -75,11 +77,18 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: Prefil
   const prompt = useRef<HTMLTextAreaElement>(null);
   const starting = useRef(false);
   const fromEditor = typeof prefill?.prompt === "string" && prefill.prompt !== "";
+  // Any program holding the token may fill the form in, at any moment. Its draft does not take the
+  // keyboard (what the user was typing would land in it), cannot be started in its first moments,
+  // and stays a task from outside the app, which asks before it acts, until the user says it is
+  // theirs with the button beside it, whatever they type into it.
+  const byProgram = prefill?.byProgram === true;
+  const [outside, setOutside] = useState(byProgram);
+  const [shownAt] = useState(() => Date.now());
 
   useEffect(() => {
     bridge.get<Profile[]>("/projects").then((list) => { setProfiles(list); refresh(); }).catch(() => {});
     const field = prompt.current;
-    if (!field) return;
+    if (!field || byProgram) return;
     field.focus();
     if (fromEditor) {
       // Sent from the editor: the context is in place and the cursor goes above it for the instruction.
@@ -144,6 +153,7 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: Prefil
     const text = (field?.value ?? "").trim();
     const targets = [...new Set(folders.map((f) => f.trim()).filter(Boolean))];
     if (starting.current) return;
+    if (byProgram && Date.now() - shownAt < PROGRAM_DRAFT_HOLD_MS) return;
     if (!text) return field?.focus();
     if (!targets.length) return toast("Choose the folder the agent should work in.", "error");
     const first: AgentInfo | undefined = app.get().agents.find((a) => a.id === form.agent);
@@ -151,10 +161,8 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: Prefil
     if ((form.compare && !rival) || (form.loop && !reviewer)) return toast("There is no second agent available for that.", "error");
     starting.current = true;
     const chosenOptions = Object.keys(options.current).length ? options.current : undefined;
-    // A program filled the form in: started as it is, the task is one from outside the app, which asks before it acts.
-    const unchanged = prefill?.byProgram === true && text === (prefill.prompt ?? "").replace(/\r\n?/g, "\n").trim();
     const base = { prompt: text, manager: "you", kind: form.kind || undefined, options: chosenOptions,
-      permissions: form.permissions || undefined, capture: form.capture || undefined, screenOnFinish: form.screen || undefined, outside: unchanged || undefined };
+      permissions: form.permissions || undefined, capture: form.capture || undefined, screenOnFinish: form.screen || undefined, outside: outside || undefined };
     const group = `g${Date.now().toString(36)}`;
     const requests: CreateTaskRequest[] = form.compare
       ? [form.agent, rival].map((agent) => ({ ...base, cwd: targets[0]!, agent, isolate: true, compareId: group, options: agent === form.agent ? base.options : undefined }))
@@ -198,9 +206,14 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: Prefil
       <div className="dialog-body">
         <div className="field">
           <span className="label">Task</span>
-          <textarea ref={prompt} className="prompt" autoFocus aria-label="Task" defaultValue={fromEditor ? prefill?.prompt : ""} style={fromEditor ? { minHeight: "190px" } : undefined}
+          <textarea ref={prompt} className="prompt" autoFocus={!byProgram} aria-label="Task" defaultValue={fromEditor ? prefill?.prompt : ""} style={fromEditor ? { minHeight: "190px" } : undefined}
             placeholder="What should be done? The agent starts with no other context: say what you want, which files matter, and what done looks like." />
-          {fromEditor && prefill?.byProgram ? <span className="help">Filled in by a program. Read it before you start.</span> : null}
+          {outside ? (
+            <div className="row margin-top-6px">
+              <span className="help grow">Filled in by a program. Read it before you start: it runs as a task from outside the app, which asks before it acts.</span>
+              <button className="small" onClick={() => setOutside(false)}>It's mine now</button>
+            </div>
+          ) : null}
           <div className="templates">
             <span className="label">Start from</span>
             {BUILT_IN_TEMPLATES.map((template) => <button key={template.name} className="template" onClick={() => useTemplate(template)}>{template.name}</button>)}
