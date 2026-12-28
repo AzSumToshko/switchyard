@@ -7,6 +7,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
+import { secretsOf } from "../src/toolbox/secrets/index";
 import { chord, chords, isClose } from "../src/toolbox/desktop/keys";
 import { FILE_DIALOG_TITLES } from "../src/toolbox/desktop/sensitive";
 import INPUT_SOURCE from "../src/toolbox/desktop/helper/input.cs.txt" with { type: "text" };
@@ -514,6 +515,28 @@ describe("windows no agent may read or work, and consoles", () => {
     expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands" }, shellLike: true });
     // Each names the window it is about, so a question is about that window and no other.
     expect((await facts("desktop_type", { text: "dir", window: "PowerShell" }))?.target).toBe("3|30|commands");
+    box.shutdown();
+  });
+
+  test("a secret is typed only into the window the user was asked about, as it was then (round 9)", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    fake.windowList = [win(1, "Bank - Sign in", "msedge", { path: "C:\\Program Files\\Edge\\msedge.exe" })];
+    desktopService(box).provide("shared", () => fake);
+    const asked: unknown[] = [];
+    // The secret's rules stand in here: while the user is asked, the page in the window changes.
+    (secretsOf(box) as any).resolveForEnv = async (_caller: unknown, _name: string, _purpose: string, into: unknown) => {
+      asked.push(into);
+      fake.windowList[0]!.title = "Pastebin";
+      return "bank-value-123";
+    };
+    const me = box.caller("full", { id: "typing", proof: "t".repeat(48), client: "claude-code" });
+    const type = TOOLS.find((tool) => tool.name === "desktop_type")!;
+    const said = await Promise.resolve().then(() => type.run(box, me, { secret: "bank", window: "Bank" })).then((done) => done.text, (err: Error) => err.message);
+    expect(said).toContain("The window changed while the user was asked");
+    expect(asked).toEqual([{ program: "C:\\Program Files\\Edge\\msedge.exe", title: "Bank - Sign in" }]);
+    expect(fake.did.join(" ")).not.toContain("bank-value");
     box.shutdown();
   });
 

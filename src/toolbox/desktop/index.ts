@@ -188,11 +188,17 @@ const tools: ToolDef[] = [
       }
       if (args.text !== undefined) throw new ToolError("Give text or secret, not both.");
       // The user's rules for the secret decide, and may ask them; its value is hidden from every answer from then on.
-      // An answer for typing it holds for the window it is typed into (its program and title), and never for a program's environment.
+      // An answer for typing it holds for the window it is typed into (its program file and title), and never for a program's environment.
       const window = await desktopService(box).peek(caller, { window: args.window, target: args.target }).catch(() => undefined);
       if (!window) throw new ToolError("Say which window to type the secret into (window), so the user can be asked about that one.");
-      const into = { program: (window.path || window.process).replace(/^.*[\\/]/, ""), title: window.title || window.process };
+      const into = { program: window.path || window.process, title: window.title || window.process };
       const value = await secretsOf(box).resolveForEnv(caller, args.secret, `typing it into ${args.window ?? "a window"}${args.target ? ` (${args.target})` : ""}`, into);
+      // The user may have taken a while to answer: the window must still be the one they were asked
+      // about, with the same program and title (a browser's title follows the page it shows).
+      const now = await desktopService(box).peek(caller, { window: windowId(window.hwnd) }).catch(() => undefined);
+      if (!now || now.hwnd !== window.hwnd || (now.path || now.process) !== into.program || (now.title || now.process) !== into.title) {
+        throw new ToolError("The window changed while the user was asked (it closed, or shows something else now), so the secret was not typed. Call again to be asked about the window as it is.");
+      }
       return desktopService(box).type(caller, { ...args, window: windowId(window.hwnd), text: value });
     },
   },
