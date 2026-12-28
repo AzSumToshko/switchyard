@@ -89,7 +89,7 @@ test("the signing keys reach only the sign job, in the release environment, whic
   expect(sign).toMatch(/EXPECTED: \$\{\{ needs\.build\.outputs\.hashes \}\}[\s\S]*sha256sum -c --strict/);
   expect(sign!.indexOf("needs.build.outputs.hashes")).toBeLessThan(sign!.indexOf("Sign the Android app"));
   expect(publish).toMatch(/needs: sign\n/);
-  expect(publish).toMatch(/EXPECTED: \$\{\{ needs\.sign\.outputs\.hashes \}\}[\s\S]*sha256sum -c --strict/);
+  expect(publish).toMatch(/SIGNED_HASHES: \$\{\{ needs\.sign\.outputs\.hashes \}\}[\s\S]*EXPECTED: \$\{\{ env\.SIGNED_HASHES \}\}[\s\S]*sha256sum -c --strict/);
   expect(publish!.indexOf("needs.sign.outputs.hashes")).toBeLessThan(publish!.indexOf("gh release"));
   // A new password on the update key goes to the same environment, not to the repository's own secrets.
   const protect = read("tools/protect-update-key.ts");
@@ -99,6 +99,8 @@ test("the signing keys reach only the sign job, in the release environment, whic
 
 type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; shell?: string; with?: Record<string, unknown>; env?: Record<string, string> };
 type Job = { needs?: string | string[]; if?: string; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
+/** A step's value with the job's own variables put in (${{ env.X }}), as GitHub reads it. */
+const withJobEnv = (job: Job, value: unknown) => String(value).replace(/^\$\{\{ env\.([A-Z_]+) \}\}$/, (_, name: string) => job.env?.[name] ?? "");
 const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { on: Record<string, unknown>; jobs: Record<string, Job> };
 const needsOf = (job: Job) => [job.needs ?? []].flat();
 /** Where in a job's steps the first step that names a secret is. */
@@ -159,6 +161,24 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   }
   const publish = jobs.publish!;
   expect(publish.if).toBe(tag);
+  // Round 10: the dry run publishes in a job of its own with the publish job's very steps, after
+  // sign-dry-run, and reads only: it checks the signed files and writes latest.json, SHA256SUMS and
+  // the provenance's list, while the steps that attest, write a release or use a secret are a tag's.
+  const publishDry = jobs["publish-dry-run"]!;
+  expect(publishDry.if).toBe(dry);
+  expect(needsOf(publishDry)).toEqual(["sign-dry-run"]);
+  expect(publishDry.permissions).toEqual({ contents: "read" });
+  expect(publishDry.environment).toBeUndefined();
+  expect(publishDry.steps).toEqual(publish.steps);
+  expect(read(".github/workflows/release.yml")).toContain("    steps: *publish-steps\n");
+  expect(publishDry.env).toEqual(Object.fromEntries(Object.entries(publish.env!).map(([name, value]) => [name, value.replace("needs.sign.", "needs.sign-dry-run.")])));
+  expect(Object.keys(publish.env!).sort()).toEqual(["SIGNED_ARTIFACT", "SIGNED_DAEMON", "SIGNED_HASHES"]);
+  const runsDry = publishDry.steps.filter((step) => step.if !== tag);
+  for (const step of runsDry) {
+    expect(JSON.stringify(step), step.name).not.toMatch(/secrets\.|gh release|gh api|attest|upload-artifact|git push/);
+  }
+  expect(runsDry.map((step) => step.name ?? step.uses?.split("@")[0])).toEqual(["actions/checkout", "actions/download-artifact", "The files are the ones the sign job signed", "Write latest.json", "Write SHA256SUMS", "What the provenance is for"]);
+  expect(publish.steps.filter((step) => step.if === tag).map((step) => step.name ?? step.uses?.split("@")[0])).toEqual(["actions/attest-build-provenance", "Make the release"]);
   // The dry run signs in a job of its own with the sign job's very steps, permissions, outputs and
   // variables (YAML aliases), and no environment.
   expect(jobs.sign!.if).toBe(tag);
@@ -202,7 +222,7 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
   expect(attest.with).toEqual({ "subject-checksums": "${{ runner.temp }}/provenance.txt" });
   const subjects = publish.steps.find((step) => step.name === "What the provenance is for")!;
-  expect(subjects.env?.DAEMON).toBe("${{ needs.sign.outputs.daemon }}");
+  expect(withJobEnv(publish, subjects.env?.DAEMON)).toBe("${{ needs.sign.outputs.daemon }}");
   expect(subjects.run).toContain("sha256sum -b -- *-setup.exe Switchyard.apk");
   expect(jobs.sign!.outputs?.daemon).toBe("${{ steps.hashes.outputs.daemon }}");
   // The daemon's SHA-256 is that of the one the installer carries, which the signature check read.
@@ -277,7 +297,7 @@ test("files go from job to job only as this run's artifacts, named by the attemp
         expect(step.uses).toBe("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
         // This run's artifact of a job it needs, by its exact name; never another run's, never by pattern.
         expect(Object.keys(step.with ?? {}).sort()).toEqual(["name", "path"]);
-        const from = /^\$\{\{ needs\.([a-z-]+)\.outputs\.artifact \}\}$/.exec(String(step.with?.name))?.[1];
+        const from = /^\$\{\{ needs\.([a-z-]+)\.outputs\.artifact \}\}$/.exec(withJobEnv(job, step.with?.name))?.[1];
         expect(from, name).toBeString();
         expect(needsOf(job), name).toContain(from!);
         downloads.push(`${name} <- ${from}`);
@@ -285,7 +305,7 @@ test("files go from job to job only as this run's artifacts, named by the attemp
     }
   }
   expect(uploads.sort()).toEqual(["build", "sign", "sign-dry-run", "tauri-cli"]);
-  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli", "sign-dry-run <- build", "sign-dry-run <- tauri-cli"]);
+  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "publish-dry-run <- sign-dry-run", "sign <- build", "sign <- tauri-cli", "sign-dry-run <- build", "sign-dry-run <- tauri-cli"]);
 });
 
 test("the signatures are checked against the project's own certificate, named once", () => {

@@ -172,7 +172,10 @@ mistake in one is fixed with a new version.
 To try the release without one, run a dry run: Actions, Release, Run workflow, on any branch
 (or `gh workflow run release.yml --ref dev`). It runs the same jobs with throwaway keys made in
 the job: no secret, no environment, no approval, and nothing is published. Its sign job is
-`sign-dry-run`, which runs the sign job's own steps. It waits in a queue of its own, so it never
+`sign-dry-run`, which runs the sign job's own steps, and its publish job is `publish-dry-run`,
+which runs the publish job's own steps up to writing `latest.json`, `SHA256SUMS` and the list of
+what the provenance is for, with only the right to read: it records no provenance and makes no
+release. It waits in a queue of its own, so it never
 holds up a release. What it built is kept a day as the run's artifacts. Run one after changing the workflow, the Tauri command line or
 anything the sign job uses.
 

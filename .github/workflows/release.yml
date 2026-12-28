@@ -34,9 +34,11 @@ name: Release
 # so a broken sign job shows before a tag is pushed. Its sign job is sign-dry-run, which runs the
 # sign job's own steps (a YAML alias of them) without the release environment. It signs with a
 # certificate, an Android key and an update key made in the job and thrown away; it uses no secret
-# and no environment, skips the checks that only a tag can pass, and publishes nothing (the publish
-# job does not run, and no job that runs can write to the repository). What it built stays a day
-# as the run's artifacts.
+# and no environment, skips the checks that only a tag can pass, and publishes nothing. Its publish
+# job is publish-dry-run, which runs the publish job's own steps (a YAML alias of them) with only
+# the right to read: it checks the signed files, writes latest.json, SHA256SUMS and the list of
+# what the provenance is for, and skips recording the provenance and making the release. No job
+# that runs can write to the repository. What it built stays a day as the run's artifacts.
 on:
   push:
     tags: ["v*"]
@@ -452,9 +454,9 @@ jobs:
     outputs: *sign-outputs
     steps: *sign-steps
 
+  # A tag's publish job. The dry run's is publish-dry-run, below, with the same steps.
   publish:
     needs: sign
-    # A dry run publishes nothing.
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 20
@@ -463,20 +465,28 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    steps:
+    # What the sign job handed on, named once here so that the dry run's job, whose signing job is
+    # another, runs these very steps.
+    env:
+      SIGNED_ARTIFACT: ${{ needs.sign.outputs.artifact }}
+      SIGNED_HASHES: ${{ needs.sign.outputs.hashes }}
+      SIGNED_DAEMON: ${{ needs.sign.outputs.daemon }}
+    # The dry run runs these same steps (publish-dry-run). Recording the provenance and making the
+    # release are for a tag alone, and say so in their `if`.
+    steps: &publish-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       # The signed files of the sign attempt that its outputs name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.sign.outputs.artifact }}
+          name: ${{ env.SIGNED_ARTIFACT }}
           path: release
       # Before anything is uploaded: exactly the files the sign job signed, unchanged.
       - name: The files are the ones the sign job signed
         shell: bash
         env:
-          EXPECTED: ${{ needs.sign.outputs.hashes }}
+          EXPECTED: ${{ env.SIGNED_HASHES }}
         run: |
           [ -n "$EXPECTED" ] || { echo "The sign job gave no SHA-256 values."; exit 1; }
           echo "$EXPECTED" | base64 -d > "$RUNNER_TEMP/expected.txt"
@@ -528,19 +538,21 @@ jobs:
       - name: What the provenance is for
         shell: bash
         env:
-          DAEMON: ${{ needs.sign.outputs.daemon }}
+          DAEMON: ${{ env.SIGNED_DAEMON }}
         run: |
           [[ "$DAEMON" =~ ^[0-9a-f]{64}$ ]] || { echo "The sign job gave no SHA-256 for the daemon."; exit 1; }
           (cd release && sha256sum -b -- *-setup.exe Switchyard.apk) > "$RUNNER_TEMP/provenance.txt"
           echo "$DAEMON *switchyardd.exe" >> "$RUNNER_TEMP/provenance.txt"
           cat "$RUNNER_TEMP/provenance.txt"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push'
         with:
           subject-checksums: ${{ runner.temp }}/provenance.txt
       # This version's section of the changelog (notes.md, from the latest.json step) is the release
       # page. The repository is public, so GitHub's own "Source code" archives of the tag are this
       # version's complete source, as the GPL asks.
       - name: Make the release
+        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -567,3 +579,21 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md "--latest=$latest"
           fi
+
+  # The dry run's publish job: the publish job's steps (a YAML alias, so the two cannot drift apart)
+  # on what sign-dry-run signed, with only the right to read. It checks the signed files and writes
+  # latest.json, SHA256SUMS and the provenance's list, so a mistake there shows before a tag is
+  # pushed; the steps that record the provenance and make the release run only for a tag. It names
+  # no secret and uploads nothing: what it wrote is thrown away with the runner.
+  publish-dry-run:
+    needs: sign-dry-run
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SIGNED_ARTIFACT: ${{ needs.sign-dry-run.outputs.artifact }}
+      SIGNED_HASHES: ${{ needs.sign-dry-run.outputs.hashes }}
+      SIGNED_DAEMON: ${{ needs.sign-dry-run.outputs.daemon }}
+    steps: *publish-steps
