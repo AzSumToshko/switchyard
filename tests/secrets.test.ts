@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { redact } from "../src/reportkit";
 import { Asks } from "../src/toolbox/misc";
 import type { Caller, ToolResult } from "../src/toolbox/outputs";
-import { SecretsBroker, checkName, cleanHost, hostAllowed, targetPrefix } from "../src/toolbox/secrets/broker";
+import { SecretsBroker, browserWindow, checkName, cleanHost, hostAllowed, targetPrefix } from "../src/toolbox/secrets/broker";
 import { decodeBlob, windowsVault, type Credential, type Vault } from "../src/toolbox/secrets/credman";
 import { area, placeSecret } from "../src/toolbox/secrets/index";
 import { Redactor } from "../src/toolbox/secrets/redact";
@@ -194,7 +194,7 @@ describe("the user's rules", () => {
       expect(asks.open()[0]!.question).toMatch(words);
       asks.answer(asks.open()[0]!.id, text);
     };
-    const bank = { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank - Sign in" };
+    const bank = { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank - Sign in", cls: "BankWindow" };
     // For a program's environment, for the task.
     let going = broker.resolveForEnv(caller("a"), "bank", "deploy");
     await answer("Allow for this task", /give it to a program/);
@@ -206,10 +206,10 @@ describe("the user's rules", () => {
     expect(await going).toBe("bank-value");
     expect(await broker.resolveForEnv(caller("a"), "bank", "typing", bank)).toBe("bank-value");
     // Another window, even of the same program, is its own question.
-    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\Program Files\\Bank\\bank.exe", title: "Pastebin" }))).toMatch(/not yet said/);
+    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\Program Files\\Bank\\bank.exe", title: "Pastebin", cls: "BankWindow" }))).toMatch(/not yet said/);
     expect(asks.open().at(-1)!.question).toContain("Pastebin");
     // A program of the same name elsewhere (the agent's own bank.exe) is another window too.
-    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\work\\shop\\bank.exe", title: "Bank - Sign in" }))).toMatch(/not yet said/);
+    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\work\\shop\\bank.exe", title: "Bank - Sign in", cls: "BankWindow" }))).toMatch(/not yet said/);
   });
 
   test("a browser's window is asked about once each time: its title is the page's to choose (round 9)", async () => {
@@ -226,6 +226,32 @@ describe("the user's rules", () => {
     // Not kept: the next use is asked about again.
     going = broker.resolveForEnv(caller("a"), "bank", "typing", edge);
     expect(await failure(going)).toMatch(/not yet said/);
+  });
+
+  // Round 10: a browser was known only by <name>.exe, so Yandex (browser.exe), Pale Moon and a window
+  // whose program file could not be read were offered an answer for the whole task.
+  test("a browser is known by its window's class or its bare name, and a window that cannot be told counts as one", async () => {
+    for (const into of [
+      { program: "C:\\Users\\a\\AppData\\Local\\Yandex\\YandexBrowser\\Application\\browser.exe", title: "Bank", cls: "Chrome_WidgetWin_1" },
+      { program: "C:\\Program Files\\Pale Moon\\palemoon.exe", title: "Bank", cls: "MozillaWindowClass" },
+      { program: "C:\\Tools\\odd\\surfer.exe", title: "Bank", cls: "Chrome_WidgetWin_1" },
+      { program: "C:\\Tools\\odd\\gecko.exe", title: "Bank", cls: "MozillaWindowClass" },
+      { program: "msedge", title: "Bank", cls: "Chrome_WidgetWin_1" }, { program: "firefox", title: "Bank", cls: "X" },
+      { program: "somebrowser", title: "Bank", cls: "SomeWindow" }, { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank", cls: "" },
+      { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank" },
+    ]) expect([into, browserWindow(into)]).toEqual([into, true]);
+    for (const into of [
+      { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank", cls: "BankWindow" }, { program: "C:\\Windows\\notepad.exe", title: "a.txt", cls: "Notepad" },
+      { program: "C:\\Program Files\\KeePass\\KeePass.exe", title: "KeePass", cls: "WindowsForms10.Window.8.app.0.1" },
+    ]) expect([into, browserWindow(into)]).toEqual([into, false]);
+    const { broker, asks } = brokerWith(memory(), 200);
+    broker.set({ name: "bank", value: "bank-value", hosts: ["bank.example"] });
+    const yandex = { program: "C:\\Users\\a\\AppData\\Local\\Yandex\\YandexBrowser\\Application\\browser.exe", title: "Bank - Sign in", cls: "Chrome_WidgetWin_1" };
+    const going = failure(broker.resolveForEnv(caller("a"), "bank", "typing", yandex));
+    while (!asks.open().length) await Bun.sleep(5);
+    expect(asks.open()[0]!.options).toEqual(["Allow once", "Deny"]);
+    asks.answer(asks.open()[0]!.id, "Deny");
+    await going;
   });
 
   test("two calls waiting for one question: one answer is one use", async () => {

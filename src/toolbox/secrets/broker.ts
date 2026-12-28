@@ -63,14 +63,31 @@ export interface SecretUse {
 
 export type SecretWay = "page" | "http" | "env" | "typed";
 
-/** Where a secret is typed: the window, by its program file (its whole path) and title, or the site a browser shows. */
-export interface TypedInto { program: string; title: string; site?: string }
+/**
+ * Where a secret is typed: the window, by its program file (its whole path) and title, or the site a
+ * browser shows. `cls` is the window's class, which says what drew it (a browser's, whatever the
+ * program file is called).
+ */
+export interface TypedInto { program: string; title: string; site?: string; cls?: string }
 
 /**
  * Web browsers: the title of one of their windows is the page's to choose, so it does not say which
  * site a secret would be typed into, and no answer for typing into one holds for more than one use.
+ * Known by the program's name (with or without its path and .exe), or by the class of window the
+ * engines draw (Chromium's, which Yandex's browser.exe and every Electron program use, Gecko's, which
+ * Pale Moon uses, and Internet Explorer's).
  */
-const BROWSERS = /(?:^|[\\/])(?:msedge|chrome|chromium|firefox|brave|opera|vivaldi|iexplore|arc|waterfox|librewolf|thorium|floorp|zen)\.exe$/i;
+const BROWSERS = /(?:^|[\\/])(?:msedge|chrome|chromium|firefox|brave|opera|vivaldi|iexplore|arc|waterfox|librewolf|thorium|floorp|zen|browser|palemoon|basilisk|seamonkey|maxthon|slimjet|iron|yandex)(?:\.exe)?$/i;
+const BROWSER_CLASSES = /^(?:Chrome_WidgetWin_\d{1,3}|MozillaWindowClass|MozillaDialogClass|IEFrame)$/;
+
+/**
+ * Whether a window may be a web browser's. One whose class or program file could not be read is
+ * taken for one: what it shows cannot be told, so an answer for it holds for one use too.
+ */
+export function browserWindow(into: TypedInto): boolean {
+  if (BROWSERS.test(into.program.trim()) || BROWSER_CLASSES.test(into.cls ?? "")) return true;
+  return !into.cls || !/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(into.program);
+}
 
 /** An agent asked the user to add a secret. */
 export interface SecretRequest {
@@ -259,7 +276,7 @@ export class SecretsBroker implements SecretsService {
     // A program (or a window typed into) can send what it is given anywhere, and a secret with no
     // hosts may go to any address: neither is kept anywhere by a list, so the user decides each time.
     const unbound = use.way === "env" || use.way === "typed" || !meta.hosts.length;
-    const once = use.way === "typed" && Boolean(use.into && !use.into.site && BROWSERS.test(use.into.program));
+    const once = use.way === "typed" && Boolean(use.into && !use.into.site && browserWindow(use.into));
     if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where, once }, refuse);
     if (this.box.frozen) refuse("The user stopped all agents while this was waiting. Nothing was used.");
     // The user may have changed or deleted it while the question was open.
