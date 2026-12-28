@@ -249,6 +249,8 @@ input, textarea, select {
 }
 textarea { height: auto; padding: 6px 8px; resize: none; display: block; }
 input::placeholder, textarea::placeholder { color: var(--text-3); }
+/* WebView2's eye button would show a password field's value to anyone looking, or to a screen picture. */
+input::-ms-reveal, input::-ms-clear { display: none; }
 input:hover:not(:disabled, :focus), textarea:hover:not(:disabled, :focus), select:hover:not(:disabled, :focus) { border-color: color-mix(in srgb, var(--text) 50%, var(--control)); }
 input:focus, textarea:focus, select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
 input:disabled, textarea:disabled, select:disabled { color: var(--text-3); background-color: var(--surface-2); border-color: var(--line-strong); cursor: default; }
