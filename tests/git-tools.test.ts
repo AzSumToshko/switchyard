@@ -150,6 +150,39 @@ describe("what counts as a secret written into a change", () => {
     expect(placeholderValue("your-token-here")).toBe(true);
     expect(lineLeaks("const token = process.env.TOKEN;", "const token = [redacted]")).toBe(false);
   });
+
+  // 0.23.2 let these through: an unquoted value counted only after an upper-case name or at 16
+  // characters of letters and digits. Each list holds for a patch and for a message alike.
+  const PRIVATE_KEY = ["-----BEGIN OPENSSH ", "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH ", "PRIVATE KEY-----"].join("");
+  const REFUSED = [
+    "spring.datasource.password=Winter2026!", "password: Tr0ub4dor&3x", "client_secret: Gx7~pQ2.rT9-sV4_uW6", "token: q8Zt-2kLm_9xYv",
+    '    "DefaultConnection": "Server=db;Database=shop;User Id=sa;Password=P@ssw0rd123;"',
+    '  "Db": "Server=db;Password=P@ssw0rd123;TrustServerCertificate=true"', "Server=db;Uid=sa;Pwd=correcthorse;",
+    "machine example.com login ada password s3cretpw", "Deploy with --password Hunter2024 for now", "deploy --password hunter for now",
+    "Ran mysql -u root -pS3cretPw shop", "api_key=s3cr3tvalue", "DB_PASSWORD=hunter2hunter", "SECRET_KEY=django-insecure-a1b2", 'password: "hunter2"',
+    "password = Winter2026", "export const API_KEY = 'abc123def456';", `const key = "${FAKE_TOKEN}";`, "aws = AKIAABCDEFGHIJKLMNOP", PRIVATE_KEY,
+  ];
+  const PASSED = [
+    "const token = process.env.TOKEN;", "password = getPassword()", "apiKey: config.apiKey,", "let secret = await vault.read('x')", "token: string;",
+    'password: ""', "password: <your-password>", "password: ${DB_PASSWORD}", "const API_KEY = process.env.API_KEY;", "password = userPassword",
+    "token: token,", "const secret = os.environ['SECRET']", "password: process.env.DB_PASSWORD!", "token_ttl: 3600", "password=$PASSWORD",
+  ];
+  const inPatch = (line: string, file = "a.ts") => secretsInPatch(`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,0 +1 @@\n+${line.split("\n").join("\n+")}\n`).length > 0;
+
+  test("config-file secrets are refused, in a change and in a message", () => {
+    for (const line of REFUSED) expect([line, inPatch(line), holdsSecret(line)]).toEqual([line, true, true]);
+  });
+
+  test("references to a secret pass, in a change and in a message", () => {
+    for (const line of PASSED) expect([line, inPatch(line), holdsSecret(line)]).toEqual([line, false, false]);
+  });
+
+  test("in a settings file a bare word is the value itself; in code it is a name", () => {
+    expect(inPatch("password: hunterabc", "config/app.yml")).toBe(true);
+    expect(inPatch("db.password=hunterabc", "app.properties")).toBe(true);
+    expect(inPatch("password: hunterabc", "src/app.ts")).toBe(false);
+    expect(holdsSecret("password: hunterabc", ".netrc")).toBe(true);
+  });
 });
 
 describe("looking at the repository", () => {

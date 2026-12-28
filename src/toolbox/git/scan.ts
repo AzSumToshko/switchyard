@@ -60,25 +60,26 @@ export function secretsInPatch(patch: string): SecretHit[] {
   }
   for (const [name, entry] of files) {
     if (!entry.text.length) continue;
-    const found = secretLines(entry.text, entry.lines);
+    const found = secretLines(entry.text, entry.lines, name);
     if (found.length) hits.push({ file: name, lines: found });
   }
   return hits;
 }
 
 /** Of some lines (numbered by `numbers`), those holding a secret written into them (lineLeaks). */
-function secretLines(text: string[], numbers: number[]): number[] {
+function secretLines(text: string[], numbers: number[], file: string): number[] {
   const whole = text.join("\n");
   // redact() reads a few MB at most: a longer text is taken in parts, each line in one of them.
   if (whole.length > 1_000_000) {
     const found: number[] = [];
-    for (let at = 0; at < text.length; at += 2000) found.push(...secretLines(text.slice(at, at + 2000), numbers.slice(at, at + 2000)));
+    for (let at = 0; at < text.length; at += 2000) found.push(...secretLines(text.slice(at, at + 2000), numbers.slice(at, at + 2000), file));
     return found;
   }
   const hidden = redact(whole);
   if (hidden === whole) return [];
   const after = hidden.split("\n");
-  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!) ? [numbers[at]!] : []));
+  const settings = settingsFile(file);
+  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!, settings) ? [numbers[at]!] : []));
   // A private key spans lines: the file is named from its first changed line on.
   const first = text.findIndex((line, at) => after[at] !== line);
   return [numbers[Math.max(first, 0)]!];
@@ -106,14 +107,46 @@ export function placeholderValue(value: string): boolean {
 }
 
 /**
- * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
- * is a secret written down: a token of a known shape; a quoted literal of 8 characters or more; an
- * unquoted value of 16 or more, letters and digits, with no punctuation of code; a value of an
- * environment-style setting (DB_PASSWORD=...); a password in an address. Not an identifier, a
- * member chain (process.env.X, os.environ['X'], ENV["X"]), a call, await or new, a template made
- * only of ${...}, a type, or a placeholder.
+ * Files that are settings rather than code: a value in one is written as it is, never a reference
+ * to something in a program, so a bare word there counts as written down.
  */
-export function literalSecret(value: string, before = ""): boolean {
+const SETTINGS_FILE = /(?:^|[\\/])(?:\.env(?:\.[\w.-]*)?|[\w.-]*\.env|\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|[^\\/]*\.(?:ya?ml|properties|ini|cfg|conf|config|toml|json|jsonc|json5|xml|tfvars|env|cnf|plist))$/i;
+
+export function settingsFile(file: string): boolean {
+  return SETTINGS_FILE.test(file);
+}
+
+/**
+ * What stands before a value that says the value is written there as it is: a command-line flag
+ * (--password x, mysql -px), a .netrc's password, a connection string's Password= or Pwd=, a
+ * setting in the environment's style (DB_PASSWORD=), a dotted setting (spring.datasource.password=).
+ */
+const WRITTEN_HERE = [
+  /(?:^|\s)-{1,2}[A-Za-z][\w-]*(?:=|\s+)?["']?$/,
+  /(?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s"':]+:$/,
+  /\b(?:machine\s+\S+|default)\b[\s\S]*\b(?:password|passwd)[ \t]+$/,
+  /[;"'](?:[^;"'\n]*;)*\s*(?:password|pwd)\s*=\s*$/i,
+  /(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/,
+  /^\s*[\w-]+(?:\.[\w-]+)+\s*[=:]\s*$/,
+];
+
+/** A name as code writes it, standing for a value kept elsewhere: letters, with a number of one or two digits at most at its end (token, apiKey2). */
+const CODE_NAME = /^[A-Za-z_$][A-Za-z_$]*\d{0,2}!?$/;
+/** A chain of members, as code reads a value from where it is kept: process.env.TOKEN, config.apiKey, self.password. */
+const MEMBER_CHAIN = /^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+!?$/;
+
+/**
+ * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
+ * is a secret written down. A token of a known shape and a password in an address count; so does
+ * any other value of six characters or more, quoted or not. Not one: code that says where the value
+ * comes from (a name, a member chain such as process.env.X or os.environ['X'], a call, await or
+ * new, a template made only of ${...}), a type, a number shorter than eight digits, a path, an
+ * address, or a placeholder.
+ *
+ * A bare name such as `password = userPassword` is taken for code; in a settings file (`settings`),
+ * after a command-line flag, in .netrc or a connection string, it is the value itself.
+ */
+export function literalSecret(value: string, before = "", settings = false): boolean {
   const text = value.trim();
   if (TOKEN_SHAPE.test(text)) return true;
   // The password of an address (scheme://user:password@host): redact() hid only the password.
@@ -124,16 +157,26 @@ export function literalSecret(value: string, before = ""): boolean {
     // A template is judged by what it says besides the values put into it.
     const said = quoted[1] === "`" ? inner.replace(/\$\{[^}]*\}/g, "") : inner;
     if (quoted[1] === "`" && said !== inner) return said.trim().length >= 8 && !placeholderValue(said) && !/\s/.test(said.trim());
-    return inner.length >= 8 && !placeholderValue(inner);
+    return inner.length >= 6 && !placeholderValue(inner);
   }
   // A header's scheme (Bearer, Basic, token) stands before the value itself.
   const bare = text.replace(/^(?:bearer|basic|token)\s+/i, "").replace(/[;,)\]}]+$/, "");
-  if (!bare || /^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
-  // A call, an index, a member chain or a reference: code that says where the value comes from.
-  if (/[()[\]{}]|\.[A-Za-z_$]/.test(bare) || placeholderValue(bare)) return false;
-  // A setting in the environment's style (DB_PASSWORD=..., API_TOKEN: ...): its value as written.
-  if (/(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/.test(before)) return bare.length >= 8 && !/\s/.test(bare);
-  return bare.length >= 16 && /[A-Za-z]/.test(bare) && /\d/.test(bare) && !/[\s<>,;:'"`=!&|?]/.test(bare);
+  if (bare.length < 6 || placeholderValue(bare)) return false;
+  // Values put together from others: ${X}, #{x}, {{ x }}, %(x)s.
+  if (/\$\{|#\{|\{\{|%\(/.test(bare)) return false;
+  // A number: a port, a size, a time. A long one may be a PIN or a key.
+  if (/^[\d.,_:+-]+$/.test(bare)) return bare.replace(/\D/g, "").length >= 8;
+  // A path or an address without a password in it.
+  if (/^(?:~|\.{1,2})?[\\/][^\s:]*$|^[A-Za-z]:[\\/]|^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(bare)) return false;
+  if (/^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
+  // A settings file holds no code: whatever is left is the value itself.
+  if (settings) return true;
+  // A call or an index: what comes before the bracket is a name or a chain of them.
+  if (/^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)*\s*[([{<]/.test(bare) || /^[([{]/.test(bare)) return false;
+  if (MEMBER_CHAIN.test(bare)) return false;
+  if (WRITTEN_HERE.some((rule) => rule.test(before))) return true;
+  // A name alone, or a query's parameter (@password, :password).
+  return !(CODE_NAME.test(bare) || /^[@:][A-Za-z_]\w*$/.test(bare));
 }
 
 /**
@@ -141,7 +184,7 @@ export function literalSecret(value: string, before = ""): boolean {
  * hidden is taken from the line as written and judged (literalSecret). A part that cannot be lined
  * up with the line counts, as does a private key or a secret the user stored.
  */
-export function lineLeaks(line: string, hidden: string): boolean {
+export function lineLeaks(line: string, hidden: string, settings = false): boolean {
   if (hidden === line) return false;
   const parts = hidden.split(MARKS);
   if (!line.startsWith(parts[0]!)) return true;
@@ -160,20 +203,21 @@ export function lineLeaks(line: string, hidden: string): boolean {
       if (end < 0) return true;
     }
     if (mark !== "[redacted]") return true;
-    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)))) return true;
+    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)), settings)) return true;
     at = end + next.length;
   }
   return false;
 }
 
-/** Whether a text (a message, a file's bytes read as text) holds a secret written into it. */
-export function holdsSecret(text: string): boolean {
+/** Whether a text (a message, a file's bytes read as text) holds a secret written into it. `file` names the file it is, when it is one. */
+export function holdsSecret(text: string, file = ""): boolean {
+  const settings = settingsFile(file);
   const hidden = redact(text);
   if (hidden === text) return false;
   const before = text.split("\n");
   const after = hidden.split("\n");
   if (after.length !== before.length) return true;
-  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!));
+  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!, settings));
 }
 
 /** Pictures, sounds, films and fonts: binary files whose kind says they hold no settings. */
@@ -228,11 +272,11 @@ const binary = (bytes: Uint8Array) => bytes.subarray(0, 8000).includes(0);
 const lines = (text: string) => text.replace(/\r\n/g, "\n").split("\n");
 
 /** Whether bytes that are not text hold something that looks like a secret, read a part at a time as single bytes. */
-function bytesHoldSecret(bytes: Uint8Array): boolean {
+function bytesHoldSecret(bytes: Uint8Array, file: string): boolean {
   const text = new TextDecoder("latin1").decode(bytes);
   for (let at = 0; at < text.length; at += 60_000) {
     const part = text.slice(Math.max(at - 4000, 0), at + 60_000);
-    if (holdsSecret(part)) return true;
+    if (holdsSecret(part, file)) return true;
   }
   return false;
 }
@@ -324,13 +368,13 @@ function lookThrough(scan: Scan, change: BlobChange, after: Uint8Array, befores:
       if (left > 0) had.set(line, left - 1);
       else { kept.push(line); numbers.push(at + 1); }
     });
-    return kept.length ? secretLines(kept, numbers) : [];
+    return kept.length ? secretLines(kept, numbers, change.file) : [];
   };
   if (text !== undefined) {
     const found = added(text, (bytes) => utf16Text(bytes) ?? new TextDecoder("latin1").decode(bytes));
     if (found.length) scan.hits.push({ file: change.file, lines: found, commit: change.commit });
     // Bytes taken for UTF-16 may still hold plain text elsewhere.
-    else if (isBinary && bytesHoldSecret(after)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
+    else if (isBinary && bytesHoldSecret(after, change.file)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
     return;
   }
   if (!isBinary) {
@@ -339,7 +383,7 @@ function lookThrough(scan: Scan, change: BlobChange, after: Uint8Array, befores:
     if (found.length) scan.hits.push({ file: change.file, lines: found, commit: change.commit });
     return;
   }
-  if (bytesHoldSecret(after)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
+  if (bytesHoldSecret(after, change.file)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
   else if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit });
 }
 
