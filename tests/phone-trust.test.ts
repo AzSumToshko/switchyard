@@ -10,7 +10,7 @@ import { defaultConfig, ensureHome, loadConfig } from "../src/config";
 import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
 import { Jarvis, type BrainReply } from "../src/jarvis";
-import { phoneMayAllow, shownMarks } from "../src/phone-marks";
+import { HIDDEN_MARKS, phoneMayAllow, shownMarks } from "../src/phone-marks";
 import { PhoneVoice } from "../src/phone-voice";
 import { Remote, fromThisComputer, notAPhone, type RemoteSources } from "../src/remote";
 
@@ -387,5 +387,14 @@ describe("every way a phone answers a request (0.23.2 review)", () => {
     await say({ action: "answer", ask_id: "secret", message: "Allow once" }, "allow the secret once");
     await say({ action: "approve", task_id: "t1" }, "allow the build");
     expect(posted).toEqual(['/tools/asks/answer {"id":"secret","answer":"Allow once"}', '/tasks/t1/permission {"optionId":"once","askId":"p1"}']);
+  });
+
+  test("the marks that show as a blank are hidden ones: the Braille blank and the musical formatting marks", () => {
+    for (const code of [0x2800, 0x1d173, 0x1d177, 0x1d17a]) {
+      const mark = String.fromCodePoint(code);
+      expect([code, HIDDEN_MARKS.test(`a${mark}b`), phoneMayAllow({ title: "Run", detail: `$ rm${mark} -rf build` })]).toEqual([code, true, false]);
+      expect(shownMarks(`a${mark}b`)).toBe(`a⟨U+${code.toString(16).toUpperCase()}⟩b`);
+    }
+    for (const plain of ["\u2801", String.fromCodePoint(0x1d172), String.fromCodePoint(0x1d17b), "\u{1D11E}"]) expect(phoneMayAllow({ title: "Run", detail: `$ echo ${plain}` }), plain).toBe(true);
   });
 });

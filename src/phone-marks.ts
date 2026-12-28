@@ -6,10 +6,12 @@
  * Characters that change how text reads without showing themselves: bidirectional controls, which
  * can make a command display in another order than it runs, zero-width ones, and control characters
  * other than a tab or a line break. Also those that show as nothing or as a blank: the combining
- * grapheme joiner, the Hangul fillers, and the variation selectors (U+FE00 to U+FE0F and U+E0100 to
- * U+E01EF, the latter written as their two halves). Words that hold one are never shown as whole.
+ * grapheme joiner, the Hangul fillers, the blank Braille pattern (U+2800), the musical formatting
+ * marks (U+1D173 to U+1D17A, written as their two halves), and the variation selectors (U+FE00 to
+ * U+FE0F and U+E0100 to U+E01EF, the latter written as their two halves). Words that hold one are
+ * never shown as whole.
  */
-export const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udc7f\udd00-\uddef]/;
+export const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2069\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udc7f\udd00-\uddef]|\ud834[\udd73-\udd7a]/;
 const EVERY_MARK = new RegExp(HIDDEN_MARKS.source, "g");
 
 /** The text with each hidden character written out as its code (⟨U+202E⟩), so it reads in the order it runs. */
