@@ -2,8 +2,8 @@
 
 ## 0.23.2
 
-A seventh review of 0.23.1 looked again for every way around what Switchyard promises; this
-release closes what it found. Phones pair again once (see below).
+A seventh and an eighth review looked again for every way around what Switchyard promises; this
+release closes what they found. Phones pair again once (see below).
 
 ### Asking before acting
 - A message from a program that waits for a free slot, or is paused, still asks before it acts when
@@ -23,15 +23,24 @@ release closes what it found. Phones pair again once (see below).
   refused. Excel formulas that reach the network or run programs are refused.
 - The agent's own browser opens files only inside the project, however it is led there.
 - Agents can't read Switchyard's own window, and it hides the phone's pairing code and secret
-  fields from screen pictures.
+  fields from screen pictures before showing them.
+- Answers are bound to what they were given for: a push to its branch, addresses, commit and tags;
+  a pull request to its repository and branches; a Recycle Bin restore to its file and place; an
+  Outlook send to its recipients, text and attachments (shown in the question).
+- Excel workbooks open with links and calculation held, and are refused before calculating when a
+  formula reaches the network or runs programs.
+- A program can't start a task early that you scheduled to act without asking, or make a commit
+  message with a helper agent, and a form it fills in no longer closes your open dialogs.
 
 ### Git
 - Switchyard's own git work (isolated copies, reports, cleanup) never runs filter programs a
   repository sets up.
 - The secret check before a commit or push can't be switched off by git settings, checks every
   address a push goes to, and pushes exactly the commit it checked. Pushing tags is asked about each
-  time. Fewer false alarms: code that only names a secret (process.env.TOKEN) is not refused.
-- Commits from the commit dialog and from the phone are checked for secrets too.
+  time. Fewer false alarms: code that only names a secret (process.env.TOKEN) is not refused,
+  while passwords in settings files, connection strings and command lines still are.
+- Commits from the commit dialog and from the phone are checked for secrets too, before anything
+  is committed. Deleting a secret file and committing ordinary binaries (PDFs, archives) are fine.
 - A repository whose top folder is outside the project is refused, and branches such as trunk,
   stable and release/* are treated as shared.
 
@@ -45,11 +54,15 @@ release closes what it found. Phones pair again once (see below).
   instead of answering it.
 - The screen picture from the phone goes through the same password-window check, answers reach the
   phone with keys hidden, and the widget's Continue asks first.
+- Turning off "Ask me before it acts" on the phone never approves a request the phone couldn't show
+  whole, and isn't offered for work started outside the app. The phone server answers only devices
+  on your tailnet, never this computer or a virtual machine on it.
 
 ### Safer starts and folders
-- Folders must be on a local drive: mapped network drives are refused like network paths, and
-  routes that only look at a folder check that first.
-- Redaction knows Docker's and npm's stored logins, .netrc passwords and auth headers in JSON.
+- Folders must be on a local drive: mapped network drives and links that lead to a share are
+  refused like network paths, and routes that only look at a folder check that first.
+- Redaction knows Docker's and npm's stored logins, .netrc passwords and auth headers in JSON and
+  Python, and every rule is timed against hostile input so no text can stall the service.
 - The app starts system programs from the Windows folder by full path, opens folders without
   going through Explorer's command line, and accepts only updates whose signature names their
   version.
@@ -59,6 +72,8 @@ release closes what it found. Phones pair again once (see below).
   GitHub's build provenance (`gh attestation verify`).
 - A dry run (`gh workflow run release.yml --ref dev`) builds and signs with throwaway keys and
   publishes nothing.
+- The signature check accepts a self-signed certificate only for that reason, so a damaged
+  timestamp or a changed file fails the release.
 
 ## 0.23.1
 
