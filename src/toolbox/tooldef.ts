@@ -106,6 +106,9 @@ export interface ProgramRun {
   user?: string;
 }
 
+/** Where a push goes and what it sends (Bind.push). */
+export interface PushBind { branch: string; remote: string; target: string; urls: string[]; head: string; tags: Record<string, string> }
+
 /** What a call was judged on (CallFacts.bind). */
 export interface Bind {
   program?: ProgramRun;
@@ -119,8 +122,16 @@ export interface Bind {
   tab?: { id: string; origin: string; active: boolean };
   /** A draft sent by its id: its recipients, subject and attached files as the user was shown them. */
   mail?: string;
-  /** A push: the commit of the branch, and each tag's object, as the user was asked about them. */
-  push?: { head: string; tags: Record<string, string> };
+  /**
+   * A push: where it goes (the branch, the remote and its addresses, the branch there) and what it
+   * sends (the commit of the branch, each tag's object), as the user was asked about them; "unknown"
+   * when that could not be read, and then the push is refused when it runs.
+   */
+  push?: PushBind | "unknown";
+  /** A restore from the Recycle Bin: the thing in the bin, where it is held, and where its note said it goes back to. */
+  restore?: { id: string; original: string; held: string };
+  /** A pull request: the repository, and the branches from and into, as the user was asked about them. */
+  pr?: { slug: string; head: string; base: string } | "unknown";
 }
 
 /**

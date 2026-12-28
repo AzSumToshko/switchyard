@@ -433,7 +433,8 @@ describe("a path on another computer is never looked at, wherever it is given", 
 
   test("the Office helper switches macros off before it opens any file, in Excel and in Word", () => {
     const source = String(OFFICE_SOURCE);
-    for (const [open, app] of [["app.Workbooks.Open(path)", "Excel"], ["app.Documents.Open(path)", "Word"]] as const) {
+    // Excel's open also leaves links to other workbooks alone (UpdateLinks 0).
+    for (const [open, app] of [["app.Workbooks.Open(path, 0)", "Excel"], ["app.Documents.Open(path)", "Word"]] as const) {
       const at = source.indexOf(open);
       expect([app, at]).not.toEqual([app, -1]);
       expect(source.indexOf(open, at + 1)).toBe(-1);

@@ -81,7 +81,7 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   if (scan.hits.length) {
     throw new ToolError(`Refused: what is staged looks like it holds a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was committed. Keep the value out of the repository (an environment variable, or Switchyard's secret store), stage the files again, and commit.`);
   }
-  if (scan.unreadable.length) throw new ToolError(`Refused: ${unreadableList(scan)} ${scan.unreadable.length === 1 ? "is a binary file" : "are binary files"} that cannot be looked through for secrets (not a picture, sound, film or font). Nothing was committed. Leave ${scan.unreadable.length === 1 ? "it" : "them"} out (git_unstage), or ask the user to commit ${scan.unreadable.length === 1 ? "it" : "them"}.`);
+  if (scan.unreadable.length) throw new ToolError(`Refused: what is staged holds files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was committed. Leave ${scan.unreadable.length === 1 ? "it" : "them"} out (git_unstage), or ask the user to commit ${scan.unreadable.length === 1 ? "it" : "them"}.`);
   // The repository's hooks run, as they would for the user; the message travels on standard input.
   const ran = await git(repo.cwd, ["commit", "-q", "--cleanup=strip", "-F", "-"], { input: `${message}\n`, timeoutMs: 300_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "The commit failed");
@@ -90,14 +90,15 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   if (afterHooks.hits.length || afterHooks.unreadable.length || afterHooks.tooLarge) {
     const root = !(await git(repo.cwd, ["rev-parse", "--verify", "-q", "HEAD~1"], { reading: true, timeoutMs: 10_000 })).ok;
     const undone = await git(repo.cwd, root ? ["update-ref", "-d", "HEAD"] : ["reset", "-q", "--soft", "HEAD~1"], { timeoutMs: 60_000 });
-    const what = afterHooks.hits.length ? `looks like it holds a secret in ${whereFound(afterHooks)}` : afterHooks.tooLarge ? "is too large to look through for secrets" : `has binary files that cannot be looked through for secrets: ${unreadableList(afterHooks)}`;
+    const what = afterHooks.hits.length ? `looks like it holds a secret in ${whereFound(afterHooks)}` : afterHooks.tooLarge ? "is too large to look through for secrets" : `has files that cannot be looked through for secrets: ${unreadableList(afterHooks)}`;
     throw new ToolError(`Refused: the repository's hooks changed what was committed, and the commit ${what}. ${undone.ok ? "The commit was taken back; its changes are staged, as the hooks left them." : "Taking it back failed: ask the user to look at the last commit before anything is pushed."}`);
   }
   const made = await gitMust(repo.cwd, ["log", "-1", "--format=%h%x1f%s", "--shortstat"], "Git could not read the commit", { reading: true });
   const [first, ...rest] = made.trim().split("\n");
   const [hash, subject] = first!.split("\x1f");
   const branch = await currentBranch(repo.cwd);
-  return { text: answer(`Committed ${hash} on ${branch ?? "a detached HEAD"}: ${cutLine(subject ?? "", 120)}${rest.join(" ").trim() ? ` (${rest.join(" ").trim()})` : ""}.`, 4000) };
+  const binaries = scan.binaries?.length ? `\nBinary files, not read as text: ${unreadableList(scan, scan.binaries)}.` : "";
+  return { text: answer(`Committed ${hash} on ${branch ?? "a detached HEAD"}: ${cutLine(subject ?? "", 120)}${rest.join(" ").trim() ? ` (${rest.join(" ").trim()})` : ""}.${binaries}`, 4000) };
 }
 
 // ---------------- switching and branches ----------------

@@ -17,7 +17,7 @@ import { ancestors, below, matchProcs, parseNetstat, planKill, refusal, type Pro
 import { decode } from "../src/toolbox/system/ps";
 import { taskResult } from "../src/toolbox/system/services";
 import { parseShow, parseWinget, settled } from "../src/toolbox/system/software";
-import { parseNote, restoreRefusal, untouchable } from "../src/toolbox/system/trash";
+import { parseNote, restoreMoved, restoreRefusal, untouchable } from "../src/toolbox/system/trash";
 import { useHomelab } from "../src/toolbox/system/homelab";
 // The homelab as the settings would give it.
 useHomelab(() => ({ host: "home", wifi: "HomeNet_5GHz" }));
@@ -320,6 +320,12 @@ describe("files", () => {
     const startup = join(homedir(), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "run.cmd");
     for (const path of ["\\\\server\\share\\a.txt", "//server/share/a.txt", startup, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.lnk"]) expect([path, restoreRefusal(path)]).toEqual([path, expect.any(String)]);
     for (const path of [join(homedir(), "Documents", "old.txt"), "D:\\stuff\\a.zip"]) expect(restoreRefusal(path)).toBeUndefined();
+    // The answer is for the place the note named when the user was asked.
+    const asked = { id: "CABC123", original: "D:\\stuff\\a.zip", held: "D:\\$Recycle.Bin\\S-1\\$RABC123.zip" };
+    expect(restoreMoved(asked, { ...asked })).toBeUndefined();
+    expect(restoreMoved(undefined, { ...asked, original: "C:\\elsewhere.zip" })).toBeUndefined();
+    expect(restoreMoved(asked, { ...asked, original: "C:\\Users\\x\\AppData\\evil.zip" })).toContain("now says this goes back to");
+    expect(restoreMoved(asked, { ...asked, id: "COTHER1" })).toContain("no longer holds");
   });
 });
 

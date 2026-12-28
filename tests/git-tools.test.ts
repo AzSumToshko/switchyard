@@ -150,6 +150,39 @@ describe("what counts as a secret written into a change", () => {
     expect(placeholderValue("your-token-here")).toBe(true);
     expect(lineLeaks("const token = process.env.TOKEN;", "const token = [redacted]")).toBe(false);
   });
+
+  // 0.23.2 let these through: an unquoted value counted only after an upper-case name or at 16
+  // characters of letters and digits. Each list holds for a patch and for a message alike.
+  const PRIVATE_KEY = ["-----BEGIN OPENSSH ", "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH ", "PRIVATE KEY-----"].join("");
+  const REFUSED = [
+    "spring.datasource.password=Winter2026!", "password: Tr0ub4dor&3x", "client_secret: Gx7~pQ2.rT9-sV4_uW6", "token: q8Zt-2kLm_9xYv",
+    '    "DefaultConnection": "Server=db;Database=shop;User Id=sa;Password=P@ssw0rd123;"',
+    '  "Db": "Server=db;Password=P@ssw0rd123;TrustServerCertificate=true"', "Server=db;Uid=sa;Pwd=correcthorse;",
+    "machine example.com login ada password s3cretpw", "Deploy with --password Hunter2024 for now", "deploy --password hunter for now",
+    "Ran mysql -u root -pS3cretPw shop", "api_key=s3cr3tvalue", "DB_PASSWORD=hunter2hunter", "SECRET_KEY=django-insecure-a1b2", 'password: "hunter2"',
+    "password = Winter2026", "export const API_KEY = 'abc123def456';", `const key = "${FAKE_TOKEN}";`, "aws = AKIAABCDEFGHIJKLMNOP", PRIVATE_KEY,
+  ];
+  const PASSED = [
+    "const token = process.env.TOKEN;", "password = getPassword()", "apiKey: config.apiKey,", "let secret = await vault.read('x')", "token: string;",
+    'password: ""', "password: <your-password>", "password: ${DB_PASSWORD}", "const API_KEY = process.env.API_KEY;", "password = userPassword",
+    "token: token,", "const secret = os.environ['SECRET']", "password: process.env.DB_PASSWORD!", "token_ttl: 3600", "password=$PASSWORD",
+  ];
+  const inPatch = (line: string, file = "a.ts") => secretsInPatch(`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,0 +1 @@\n+${line.split("\n").join("\n+")}\n`).length > 0;
+
+  test("config-file secrets are refused, in a change and in a message", () => {
+    for (const line of REFUSED) expect([line, inPatch(line), holdsSecret(line)]).toEqual([line, true, true]);
+  });
+
+  test("references to a secret pass, in a change and in a message", () => {
+    for (const line of PASSED) expect([line, inPatch(line), holdsSecret(line)]).toEqual([line, false, false]);
+  });
+
+  test("in a settings file a bare word is the value itself; in code it is a name", () => {
+    expect(inPatch("password: hunterabc", "config/app.yml")).toBe(true);
+    expect(inPatch("db.password=hunterabc", "app.properties")).toBe(true);
+    expect(inPatch("password: hunterabc", "src/app.ts")).toBe(false);
+    expect(holdsSecret("password: hunterabc", ".netrc")).toBe(true);
+  });
 });
 
 describe("looking at the repository", () => {
@@ -297,7 +330,7 @@ describe("changing the repository here", () => {
     expect(await r.fail("git_commit", { message: `Use ${FAKE_TOKEN}` })).toContain("message looks like it holds a secret");
   });
 
-  test("commit: files git counts as binary are looked through too, and unknown binary files are refused", async () => {
+  test("commit: files git counts as binary are looked through too, and other binary files are named", async () => {
     const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
     // PowerShell's own UTF-16 with a byte-order mark: git shows only "Binary files differ".
     writeFileSync(join(r.work, "deploy.ps1"), utf16(`Write-Host "deploy"\r\n$token = "${FAKE_TOKEN}"\r\n`));
@@ -317,11 +350,12 @@ describe("changing the repository here", () => {
     said = await r.fail("git_commit", { message: "Settings" });
     expect(said).toContain("app.cfg (line 2)");
     sh(r.work, "rm", "-q", "--cached", "app.cfg");
-    // A binary file of no known kind cannot be read for secrets; a picture can go in.
+    // A binary file of no known kind cannot be read for secrets: it goes in, and the answer names it. A picture is not named.
     writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 3, 0, 255, 7, 9, 0, 0, 13]));
     sh(r.work, "add", "blob.dat");
-    expect(await r.fail("git_commit", { message: "Data" })).toContain("blob.dat is a binary file that cannot be looked through for secrets");
-    sh(r.work, "rm", "-q", "--cached", "blob.dat");
+    const data = await r.call("git_commit", { message: "Data" });
+    expect(data.isError).toBeFalsy();
+    expect(data.text).toContain("Binary files, not read as text: blob.dat");
     writeFileSync(join(r.work, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
     sh(r.work, "add", "logo.png");
     const made = await r.call("git_commit", { message: "Logo" });
@@ -492,12 +526,19 @@ describe("pushing and pulling", () => {
     expect(said).toContain("Nothing was pushed");
     expect(said).not.toContain(FAKE_TOKEN);
     expect(sh(r.bare, "branch", "--list", "feature/leak")).toBe("");
-    // A binary file of no known kind in an outgoing commit is refused too.
+    // A binary file whose name says it holds secrets is refused; any other binary file is named.
     sh(r.work, "switch", "-q", "-c", "feature/data", "dev");
+    writeFileSync(join(r.work, "keys.p12"), Buffer.from([0, 1, 2, 0, 255]));
+    sh(r.work, "add", "keys.p12");
+    sh(r.work, "commit", "-q", "-m", "Keys");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain("cannot be looked through for secrets: keys.p12 (a binary file whose name says it holds secrets)");
+    sh(r.work, "switch", "-q", "-c", "feature/blob", "dev");
     writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 0, 255]));
     sh(r.work, "add", "blob.dat");
     sh(r.work, "commit", "-q", "-m", "Data");
-    expect(await r.fail("git_push", { set_upstream: true })).toContain("binary files that cannot be looked through for secrets: blob.dat");
+    const pushed = await r.call("git_push", { set_upstream: true });
+    expect(pushed.isError).toBeFalsy();
+    expect(pushed.text).toContain("Binary files, not read as text: blob.dat");
   }, 30_000);
 
   test("the destination is where git really pushes: a pushurl or an ssh alias on GitHub has its rules read", async () => {
@@ -561,7 +602,8 @@ describe("pushing and pulling", () => {
     const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
     const asked = sh(r.work, "rev-parse", "HEAD");
     expect(facts.about).toContain(`The branch is at ${asked.slice(0, 12)}`);
-    expect(facts.bind).toEqual({ push: { head: asked, tags: {} } });
+    expect(facts.bind).toEqual({ push: { branch: "feature/bound", remote: "origin", target: "feature/bound", urls: [r.bare.replace(/\\/g, "/")], head: asked, tags: {} } });
+    expect(facts.about).toContain(`origin is ${r.bare.replace(/\\/g, "/")}`);
     expect(JSON.parse(facts.target!)).toMatchObject({ branch: "feature/bound", target: "feature/bound", head: asked });
     expect(facts.always).toBeUndefined();
     // The branch moved after the question: not what was allowed.
@@ -580,6 +622,29 @@ describe("pushing and pulling", () => {
     const tagged = (await tool("git_push").facts!(box, r.caller, { tags: ["v2"] }))!;
     expect(tagged.always).toBe(true);
     expect(tagged.about).toContain("tags: v2");
+  }, 30_000);
+
+  test("a push goes where the user was asked about: a changed address is refused", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/where");
+    commitOne(r, "w1.ts");
+    const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    // The remote is pointed elsewhere after the question.
+    const elsewhere = join(r.dir, "elsewhere.git");
+    sh(r.dir, "init", "-q", "--bare", "-b", "dev", elsewhere);
+    sh(r.work, "remote", "set-url", "--push", "origin", elsewhere);
+    const sent = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(sent.text).toContain("where the push goes changed");
+    expect(sh(elsewhere, "branch", "--list")).toBe("");
+  }, 30_000);
+
+  test("a push whose facts cannot be read is asked about on its own and refused", async () => {
+    // A tag that does not exist: what the push sends cannot be read.
+    const facts = (await tool("git_push").facts!(box, r.caller, { tags: ["nope"] }))!;
+    expect(facts).toMatchObject({ always: true, target: "unknown", bind: { push: "unknown" } });
+    sh(r.work, "tag", "nope");
+    const ran = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { tags: ["nope"], [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(ran.text).toContain("could not be read when the user was asked");
   }, 30_000);
 
   test("release, trunk and stable branches count as shared where the rules cannot be read", async () => {
@@ -714,6 +779,12 @@ describe("GitHub through gh", () => {
     expect(calls().at(-1)).toEqual({ args: ["pr", "create", "-R", "acme/shop", "--base=dev", "--head=feature/z", "--title=Add z", "--body-file", "-"], stdin: "Adds z." });
     const facts = await tool("gh_pr_create").facts!(box, r.caller, { title: "Add z" });
     expect(facts?.about).toBe('Open a pull request in acme/shop from feature/z into dev: "Add z"');
+    expect(facts?.bind).toEqual({ pr: { slug: "acme/shop", head: "feature/z", base: "dev" } });
+    // Asked about one base, run against another: refused, and gh is not called.
+    const before = calls().length;
+    const other = await Promise.resolve().then(() => tool("gh_pr_create").run(box, r.caller, { title: "Add z", base: "uat", [JUDGED]: facts!.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(other.text).toContain("not where the user was asked about");
+    expect(calls()).toHaveLength(before);
   }, 30_000);
 
   test("gh not signed in is said plainly", async () => {

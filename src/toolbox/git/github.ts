@@ -6,6 +6,7 @@
 // says it is data, and what goes out is refused when it looks like it holds a secret.
 import { redact } from "../../reportkit";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { judged, type CallFacts } from "../tooldef";
 import { answer, charsOf, clean, currentBranch, cutLine, gh, ghFailure, ghJson, git, GITHUB_DATA, repoOf, slugOf, upstreamOf, type Repo } from "./run";
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
@@ -278,11 +279,28 @@ export async function prPlan(caller: Caller, args: { folder?: string; repo?: str
   return { repo, slug, head: upstream.branch, base, title: String(args.title ?? "") };
 }
 
+/**
+ * What the user is asked about a pull request: the repository and the branches, bound so the call
+ * opens it exactly there. When they cannot be read, it is asked about on its own and refused.
+ */
+export async function prFacts(caller: Caller, args: { folder?: string; repo?: string; base?: string; title?: string }): Promise<CallFacts> {
+  try {
+    const plan = await prPlan(caller, args);
+    const pr = { slug: plan.slug, head: plan.head, base: plan.base };
+    return { about: cutLine(`Open a pull request in ${plan.slug} from ${plan.head} into ${plan.base}: "${cutLine(String(args.title ?? ""), 120)}"`, 300), target: JSON.stringify(pr), bind: { pr } };
+  } catch (err) {
+    return { always: true, target: "unknown", about: `A pull request whose repository or branches could not be read (${cutLine(clean((err as Error).message), 200)}).`, bind: { pr: "unknown" } };
+  }
+}
+
 export async function ghPrCreate(caller: Caller, args: { folder?: string; repo?: string; title: string; body?: string; base?: string; draft?: boolean }): Promise<ToolResult> {
   const title = outgoing(args.title, "title", 250);
   if (!title || /[\r\n]/.test(title)) throw new ToolError("Give a title: one line.");
   const body = outgoing(args.body ?? "", "body", 60_000);
   const plan = await prPlan(caller, args);
+  const asked = judged(args)?.pr;
+  if (asked === "unknown") throw new ToolError("Refused: the repository and branches of this pull request could not be read when the user was asked. Nothing was opened; try again.");
+  if (asked && (asked.slug !== plan.slug || asked.head !== plan.head || asked.base !== plan.base)) throw new ToolError(`Refused: the pull request now goes to ${plan.slug}, from ${plan.head} into ${plan.base}, not where the user was asked about. Nothing was opened; try again to be asked about it as it is now.`);
   const ran = await gh(plan.repo.cwd, ["pr", "create", "-R", plan.slug, `--base=${plan.base}`, `--head=${plan.head}`, `--title=${title}`, "--body-file", "-", ...(args.draft ? ["--draft"] : [])], { input: body, signal: caller.signal, timeoutMs: 90_000 });
   if (!ran.ok) {
     if (/already exists/i.test(ran.err)) throw new ToolError(`A pull request from ${plan.head} into ${plan.base} is open already: ${cutLine(redact(ran.err), 300)}`);

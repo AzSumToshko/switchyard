@@ -15,7 +15,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { filterGuard, GitGuardError, touchesFiles } from "../../gitguard";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
 import { killTree } from "../../procs";
-import { redact, redactCut, secretFile } from "../../reportkit";
+import { redact, redactCut } from "../../reportkit";
 import { inside } from "../../shots";
 import { projectPath, ToolError, type Caller } from "../outputs";
 import { program } from "../system/ps";
@@ -131,6 +131,8 @@ export interface GitOptions {
   signal?: AbortSignal;
   /** It only reads: git may not take its lock on the index to refresh it. */
   reading?: boolean;
+  /** An index file of its own (GIT_INDEX_FILE) instead of the repository's. */
+  index?: string;
 }
 
 /**
@@ -139,7 +141,7 @@ export interface GitOptions {
  * not there before it started, and never while another git works in the same repository.
  */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
-  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}) };
+  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}), ...(options.index ? { GIT_INDEX_FILE: options.index } : {}) };
   if (options.reading && touchesFiles(args)) Object.assign(env, await readGuard(cwd, env));
   const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
   const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
@@ -275,16 +277,7 @@ export async function untrackedCount(cwd: string): Promise<number> {
 
 // ---------------- what looks like a secret ----------------
 
-/** A template of settings, meant to be shared: its name is not a reason to refuse it (its text is still read). */
-const TEMPLATE = /(?:^|[\\/])(?:\.env\.(?:example|sample|template|dist|defaults)|example\.env|sample\.env)$/i;
-/** Names the user asked for besides reportkit's: anything beginning with .env or credentials. */
-const MORE_SECRET_NAMES = /(?:^|[\\/])(?:\.env[^\\/]*|credentials[^\\/]*)$/i;
-
-/** Whether a file's name says it holds secrets: .env files, keys and certificates, credentials. */
-export function secretLookingFile(path: string): boolean {
-  if (TEMPLATE.test(path)) return false;
-  return secretFile(path) || MORE_SECRET_NAMES.test(path);
-}
+export { secretLookingFile } from "./secretnames";
 
 /** One line, no longer than `max`. */
 export const cutLine = (text: string, max: number) => {

@@ -13,7 +13,7 @@ import { canonical, remotePath } from "../../gitops";
 import { inside } from "../../shots";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { folderScope, placed } from "../scopes";
-import type { CallFacts } from "../tooldef";
+import { judged, type Bind, type CallFacts } from "../tooldef";
 import { ago, bytes, clamp, count, limited, table } from "./format";
 import { list, type Shell } from "./ps";
 
@@ -285,7 +285,18 @@ export async function restoreFacts(shell: Shell, caller: Caller, args: { id?: st
   } catch {
     return placed(folderScope(caller, args.path));
   }
-  return { ...placed(folderScope(caller, entry.original)), about: `It puts back ${entry.original}.`, target: entry.id };
+  return { ...placed(folderScope(caller, entry.original)), about: `It puts back ${entry.original}.`, target: entry.id, bind: { restore: { id: entry.id, original: entry.original, held: entry.held } } };
+}
+
+/**
+ * Why a restore may not go ahead as the user was asked about it, or undefined: the bin's note, which
+ * anything running as the user can rewrite, now names another place, or another thing is meant.
+ */
+export function restoreMoved(asked: Bind["restore"], entry: Pick<Trashed, "id" | "original" | "held">): string | undefined {
+  if (!asked) return undefined;
+  if (asked.id.toLowerCase() !== entry.id.toLowerCase() || asked.held.toLowerCase() !== entry.held.toLowerCase()) return "The Recycle Bin no longer holds what the user was asked about. Nothing was restored.";
+  if (asked.original !== entry.original) return `The Recycle Bin now says this goes back to ${entry.original}, not ${asked.original} as the user was asked. Nothing was restored.`;
+  return undefined;
 }
 
 /** The thing in the bin a restore names: by its id, or the newest one deleted from a path. */
@@ -304,10 +315,20 @@ async function binEntry(shell: Shell, caller: Caller, args: { id?: string; path?
 
 export async function trashRestore(shell: Shell, caller: Caller, args: { id?: string; path?: string }): Promise<ToolResult> {
   const entry = await binEntry(shell, caller, args);
+  const moved = restoreMoved(judged(args)?.restore, entry);
+  if (moved) throw new ToolError(moved);
   const refused = restoreRefusal(entry.original);
   if (refused) throw new ToolError(`${refused} Nothing was restored.`);
   if (lstatSync(entry.original, { throwIfNoEntry: false })) throw new ToolError(`There is something at ${entry.original} again; move that away first. Nothing was restored.`);
   mkdirSync(dirname(entry.original), { recursive: true });
+  // The note read once more, just before the move: it may have been rewritten in the meantime.
+  let now: ReturnType<typeof parseNote>;
+  try {
+    now = parseNote(readFileSync(entry.note));
+  } catch {
+    now = undefined;
+  }
+  if (now?.original !== entry.original) throw new ToolError("The Recycle Bin's note for it changed while it was being restored. Nothing was restored.");
   try {
     renameSync(entry.held, entry.original);
   } catch (err) {

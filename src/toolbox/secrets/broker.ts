@@ -267,8 +267,9 @@ export class SecretsBroker implements SecretsService {
     // allowed it: that answer is this one too. Asking again would put the same question twice.
     if (caller.approved) return;
     // A standing answer the tool's question got, which named this secret, holds for it in the calls it
-    // covers; not for a secret with no sites, whose every use is its own question.
-    if (meta.hosts.length && caller.approvedSecrets?.some((one) => bare(one) === meta.name.toLowerCase())) return;
+    // covers; not for a secret with no sites, whose every use is its own question, and not for typing
+    // one, whose answer holds for one window (the key above) and a standing answer is for any.
+    if (meta.hosts.length && use.way !== "typed" && caller.approvedSecrets?.some((one) => bare(one) === meta.name.toLowerCase())) return;
     const half = this.halves.get(key);
     if (half) this.halves.delete(key);
     if (half && half.part === use.part && Date.now() < half.until) return;

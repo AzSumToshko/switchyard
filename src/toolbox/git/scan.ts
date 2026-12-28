@@ -1,10 +1,12 @@
 // Looking through what a commit or a push would send for what looks like a secret: the lines a
 // change adds, as text, and the files git counts as binary, which a patch shows only as "Binary
 // files differ". A file in UTF-16 (PowerShell and Visual Studio write such files) is read as the
-// text it is, whatever git makes of it; any other binary file is looked through byte by byte, and
-// one that is not a picture, a sound, a film or a font is refused, since nothing can say what it
-// holds. A file kept by Git LFS is committed as a small pointer, so the file it points to is read
-// from the repository's LFS store instead, by the same rules, and refused when it is not there.
+// text it is, whatever git makes of it; any other binary file is looked through byte by byte. One
+// whose name says it holds secrets (a key store, a certificate, a password database) is refused,
+// since nothing can say what it holds; any other that is not a picture, a sound, a film or a font is
+// named, so the answer says it was not read as text. A file kept by Git LFS is committed as a small
+// pointer, so the file it points to is read from the repository's LFS store instead, by the same
+// rules, and refused when it is not there.
 //
 // A merge is read as git's combined diff (--cc): what it holds that none of its parents has. Its
 // parents are either sent with it, and read one by one, or already on the remote. Commit messages
@@ -13,10 +15,21 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { redact } from "../../reportkit";
 import { git, gitFailure, pushUrls } from "./run";
+import { secretLookingFile } from "./secretnames";
 
 export interface SecretHit { file: string; lines: number[]; commit?: string; /** Found in the commit's (or tag's) message, not in a file. */ message?: boolean }
 export interface Unreadable { file: string; commit?: string; /** Kept by Git LFS, and its file is not on this computer. */ missing?: boolean }
-export interface Scan { hits: SecretHit[]; unreadable: Unreadable[]; tooLarge?: boolean }
+/**
+ * `unreadable`: refused, binary files whose names say they hold secrets and LFS files that are not
+ * here. `binaries`: other binary files that could not be read as text, named only.
+ */
+export interface Scan { hits: SecretHit[]; unreadable: Unreadable[]; binaries?: Unreadable[]; tooLarge?: boolean }
+
+/** A binary file that cannot be read as text: refused when its name says it holds secrets, else named. */
+function cannotRead(scan: Scan, item: Unreadable): void {
+  if (secretLookingFile(item.file)) scan.unreadable.push(item);
+  else (scan.binaries ??= []).push(item);
+}
 
 /**
  * The files and line numbers of a patch (git diff -U0) whose added lines hold something that looks
@@ -60,25 +73,26 @@ export function secretsInPatch(patch: string): SecretHit[] {
   }
   for (const [name, entry] of files) {
     if (!entry.text.length) continue;
-    const found = secretLines(entry.text, entry.lines);
+    const found = secretLines(entry.text, entry.lines, name);
     if (found.length) hits.push({ file: name, lines: found });
   }
   return hits;
 }
 
 /** Of some lines (numbered by `numbers`), those holding a secret written into them (lineLeaks). */
-function secretLines(text: string[], numbers: number[]): number[] {
+function secretLines(text: string[], numbers: number[], file: string): number[] {
   const whole = text.join("\n");
   // redact() reads a few MB at most: a longer text is taken in parts, each line in one of them.
   if (whole.length > 1_000_000) {
     const found: number[] = [];
-    for (let at = 0; at < text.length; at += 2000) found.push(...secretLines(text.slice(at, at + 2000), numbers.slice(at, at + 2000)));
+    for (let at = 0; at < text.length; at += 2000) found.push(...secretLines(text.slice(at, at + 2000), numbers.slice(at, at + 2000), file));
     return found;
   }
   const hidden = redact(whole);
   if (hidden === whole) return [];
   const after = hidden.split("\n");
-  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!) ? [numbers[at]!] : []));
+  const settings = settingsFile(file);
+  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!, settings) ? [numbers[at]!] : []));
   // A private key spans lines: the file is named from its first changed line on.
   const first = text.findIndex((line, at) => after[at] !== line);
   return [numbers[Math.max(first, 0)]!];
@@ -106,14 +120,46 @@ export function placeholderValue(value: string): boolean {
 }
 
 /**
- * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
- * is a secret written down: a token of a known shape; a quoted literal of 8 characters or more; an
- * unquoted value of 16 or more, letters and digits, with no punctuation of code; a value of an
- * environment-style setting (DB_PASSWORD=...); a password in an address. Not an identifier, a
- * member chain (process.env.X, os.environ['X'], ENV["X"]), a call, await or new, a template made
- * only of ${...}, a type, or a placeholder.
+ * Files that are settings rather than code: a value in one is written as it is, never a reference
+ * to something in a program, so a bare word there counts as written down.
  */
-export function literalSecret(value: string, before = ""): boolean {
+const SETTINGS_FILE = /(?:^|[\\/])(?:\.env(?:\.[\w.-]*)?|[\w.-]*\.env|\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|[^\\/]*\.(?:ya?ml|properties|ini|cfg|conf|config|toml|json|jsonc|json5|xml|tfvars|env|cnf|plist))$/i;
+
+export function settingsFile(file: string): boolean {
+  return SETTINGS_FILE.test(file);
+}
+
+/**
+ * What stands before a value that says the value is written there as it is: a command-line flag
+ * (--password x, mysql -px), a .netrc's password, a connection string's Password= or Pwd=, a
+ * setting in the environment's style (DB_PASSWORD=), a dotted setting (spring.datasource.password=).
+ */
+const WRITTEN_HERE = [
+  /(?:^|\s)-{1,2}[A-Za-z][\w-]*(?:=|\s+)?["']?$/,
+  /(?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s"':]+:$/,
+  /\b(?:machine\s+\S+|default)\b[\s\S]*\b(?:password|passwd)[ \t]+$/,
+  /[;"'](?:[^;"'\n]*;)*\s*(?:password|pwd)\s*=\s*$/i,
+  /(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/,
+  /^\s*[\w-]+(?:\.[\w-]+)+\s*[=:]\s*$/,
+];
+
+/** A name as code writes it, standing for a value kept elsewhere: letters, with a number of one or two digits at most at its end (token, apiKey2). */
+const CODE_NAME = /^[A-Za-z_$][A-Za-z_$]*\d{0,2}!?$/;
+/** A chain of members, as code reads a value from where it is kept: process.env.TOKEN, config.apiKey, self.password. */
+const MEMBER_CHAIN = /^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+!?$/;
+
+/**
+ * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
+ * is a secret written down. A token of a known shape and a password in an address count; so does
+ * any other value of six characters or more, quoted or not. Not one: code that says where the value
+ * comes from (a name, a member chain such as process.env.X or os.environ['X'], a call, await or
+ * new, a template made only of ${...}), a type, a number shorter than eight digits, a path, an
+ * address, or a placeholder.
+ *
+ * A bare name such as `password = userPassword` is taken for code; in a settings file (`settings`),
+ * after a command-line flag, in .netrc or a connection string, it is the value itself.
+ */
+export function literalSecret(value: string, before = "", settings = false): boolean {
   const text = value.trim();
   if (TOKEN_SHAPE.test(text)) return true;
   // The password of an address (scheme://user:password@host): redact() hid only the password.
@@ -124,16 +170,26 @@ export function literalSecret(value: string, before = ""): boolean {
     // A template is judged by what it says besides the values put into it.
     const said = quoted[1] === "`" ? inner.replace(/\$\{[^}]*\}/g, "") : inner;
     if (quoted[1] === "`" && said !== inner) return said.trim().length >= 8 && !placeholderValue(said) && !/\s/.test(said.trim());
-    return inner.length >= 8 && !placeholderValue(inner);
+    return inner.length >= 6 && !placeholderValue(inner);
   }
   // A header's scheme (Bearer, Basic, token) stands before the value itself.
   const bare = text.replace(/^(?:bearer|basic|token)\s+/i, "").replace(/[;,)\]}]+$/, "");
-  if (!bare || /^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
-  // A call, an index, a member chain or a reference: code that says where the value comes from.
-  if (/[()[\]{}]|\.[A-Za-z_$]/.test(bare) || placeholderValue(bare)) return false;
-  // A setting in the environment's style (DB_PASSWORD=..., API_TOKEN: ...): its value as written.
-  if (/(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/.test(before)) return bare.length >= 8 && !/\s/.test(bare);
-  return bare.length >= 16 && /[A-Za-z]/.test(bare) && /\d/.test(bare) && !/[\s<>,;:'"`=!&|?]/.test(bare);
+  if (bare.length < 6 || placeholderValue(bare)) return false;
+  // Values put together from others: ${X}, #{x}, {{ x }}, %(x)s.
+  if (/\$\{|#\{|\{\{|%\(/.test(bare)) return false;
+  // A number: a port, a size, a time. A long one may be a PIN or a key.
+  if (/^[\d.,_:+-]+$/.test(bare)) return bare.replace(/\D/g, "").length >= 8;
+  // A path or an address without a password in it.
+  if (/^(?:~|\.{1,2})?[\\/][^\s:]*$|^[A-Za-z]:[\\/]|^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(bare)) return false;
+  if (/^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
+  // A settings file holds no code: whatever is left is the value itself.
+  if (settings) return true;
+  // A call or an index: what comes before the bracket is a name or a chain of them.
+  if (/^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)*\s*[([{<]/.test(bare) || /^[([{]/.test(bare)) return false;
+  if (MEMBER_CHAIN.test(bare)) return false;
+  if (WRITTEN_HERE.some((rule) => rule.test(before))) return true;
+  // A name alone, or a query's parameter (@password, :password).
+  return !(CODE_NAME.test(bare) || /^[@:][A-Za-z_]\w*$/.test(bare));
 }
 
 /**
@@ -141,7 +197,7 @@ export function literalSecret(value: string, before = ""): boolean {
  * hidden is taken from the line as written and judged (literalSecret). A part that cannot be lined
  * up with the line counts, as does a private key or a secret the user stored.
  */
-export function lineLeaks(line: string, hidden: string): boolean {
+export function lineLeaks(line: string, hidden: string, settings = false): boolean {
   if (hidden === line) return false;
   const parts = hidden.split(MARKS);
   if (!line.startsWith(parts[0]!)) return true;
@@ -160,20 +216,21 @@ export function lineLeaks(line: string, hidden: string): boolean {
       if (end < 0) return true;
     }
     if (mark !== "[redacted]") return true;
-    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)))) return true;
+    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)), settings)) return true;
     at = end + next.length;
   }
   return false;
 }
 
-/** Whether a text (a message, a file's bytes read as text) holds a secret written into it. */
-export function holdsSecret(text: string): boolean {
+/** Whether a text (a message, a file's bytes read as text) holds a secret written into it. `file` names the file it is, when it is one. */
+export function holdsSecret(text: string, file = ""): boolean {
+  const settings = settingsFile(file);
   const hidden = redact(text);
   if (hidden === text) return false;
   const before = text.split("\n");
   const after = hidden.split("\n");
   if (after.length !== before.length) return true;
-  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!));
+  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!, settings));
 }
 
 /** Pictures, sounds, films and fonts: binary files whose kind says they hold no settings. */
@@ -228,11 +285,11 @@ const binary = (bytes: Uint8Array) => bytes.subarray(0, 8000).includes(0);
 const lines = (text: string) => text.replace(/\r\n/g, "\n").split("\n");
 
 /** Whether bytes that are not text hold something that looks like a secret, read a part at a time as single bytes. */
-function bytesHoldSecret(bytes: Uint8Array): boolean {
+function bytesHoldSecret(bytes: Uint8Array, file: string): boolean {
   const text = new TextDecoder("latin1").decode(bytes);
   for (let at = 0; at < text.length; at += 60_000) {
     const part = text.slice(Math.max(at - 4000, 0), at + 60_000);
-    if (holdsSecret(part)) return true;
+    if (holdsSecret(part, file)) return true;
   }
   return false;
 }
@@ -324,13 +381,13 @@ function lookThrough(scan: Scan, change: BlobChange, after: Uint8Array, befores:
       if (left > 0) had.set(line, left - 1);
       else { kept.push(line); numbers.push(at + 1); }
     });
-    return kept.length ? secretLines(kept, numbers) : [];
+    return kept.length ? secretLines(kept, numbers, change.file) : [];
   };
   if (text !== undefined) {
     const found = added(text, (bytes) => utf16Text(bytes) ?? new TextDecoder("latin1").decode(bytes));
     if (found.length) scan.hits.push({ file: change.file, lines: found, commit: change.commit });
     // Bytes taken for UTF-16 may still hold plain text elsewhere.
-    else if (isBinary && bytesHoldSecret(after)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
+    else if (isBinary && bytesHoldSecret(after, change.file)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
     return;
   }
   if (!isBinary) {
@@ -339,8 +396,8 @@ function lookThrough(scan: Scan, change: BlobChange, after: Uint8Array, befores:
     if (found.length) scan.hits.push({ file: change.file, lines: found, commit: change.commit });
     return;
   }
-  if (bytesHoldSecret(after)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
-  else if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit });
+  if (bytesHoldSecret(after, change.file)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
+  else if (!MEDIA.test(change.file) || secretLookingFile(change.file)) cannotRead(scan, { file: change.file, commit: change.commit });
 }
 
 /**
@@ -363,7 +420,9 @@ export async function scanBinary(cwd: string, changes: BlobChange[], signal?: Ab
       if (store === null) store = await lfsStore(cwd, signal);
       const object = lfsObject(store, oid);
       if (typeof object === "string") {
-        if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit, ...(object === "missing" ? { missing: true } : {}) });
+        // One whose file is not here is refused: the pointer alone was written, not by git lfs.
+        if (object === "missing") { if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit, missing: true }); }
+        else if (!MEDIA.test(change.file) || secretLookingFile(change.file)) cannotRead(scan, { file: change.file, commit: change.commit });
         continue;
       }
       // What it was before, when that was an LFS file here too.
@@ -416,20 +475,23 @@ async function topOf(cwd: string, signal?: AbortSignal): Promise<string> {
   return ran.ok && ran.out.trim() ? resolve(ran.out.trim()) : cwd;
 }
 
-/** What is staged, looked through: the added lines of the patch (binary ones as text too), and every binary, UTF-16 and LFS file. */
-export async function scanStaged(cwd: string, signal?: AbortSignal): Promise<Scan> {
+/**
+ * What is staged, looked through: the added lines of the patch (binary ones as text too), and every
+ * binary, UTF-16 and LFS file. `index` reads an index file of its own instead of the repository's.
+ */
+export async function scanStaged(cwd: string, signal?: AbortSignal, index?: string): Promise<Scan> {
   cwd = await topOf(cwd, signal);
-  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal });
+  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal, index });
   if (!patch.ok) throw gitFailure(patch, "Git could not read what is staged");
   if (patch.cut) return { hits: [], unreadable: [], tooLarge: true };
-  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-relative", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal });
+  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-relative", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal, index });
   if (!raw.ok) throw gitFailure(raw, "Git could not read what is staged");
   const binaries = await scanBinary(cwd, rawChanges(raw.out.split("\0")), signal);
   return merge(secretsInPatch(patch.out), binaries);
 }
 
 /** What the remote really has: the commits its branches and tags point to, asked of the remote itself. */
-export async function remoteHas(cwd: string, remote: string, signal?: AbortSignal): Promise<{ ids: string[] } | { failed: string }> {
+export async function remoteHas(cwd: string, remote: string, signal?: AbortSignal): Promise<{ ids: string[]; unknown?: number } | { failed: string }> {
   const ran = await git(cwd, ["ls-remote", "--", remote], { reading: true, timeoutMs: 45_000, maxBytes: 16_000_000, signal });
   if (!ran.ok || ran.cut) return { failed: ran.cut ? "it has too many branches to list" : (ran.err.split(/\r?\n/).filter((line) => line.trim()).at(-1) ?? `git ended with code ${ran.code}`).slice(0, 200) };
   const listed = [...new Set(ran.out.split("\n").map((line) => line.split("\t")[0]!.trim()).filter((id) => /^[0-9a-f]{40,64}$/.test(id)))];
@@ -437,36 +499,53 @@ export async function remoteHas(cwd: string, remote: string, signal?: AbortSigna
   // Only what is here can mark commits as sent: an id this repository does not have is left out.
   const known = await git(cwd, ["cat-file", "--batch-check"], { reading: true, input: `${listed.join("\n")}\n`, maxBytes: 16_000_000, signal });
   if (!known.ok) return { failed: "git could not compare what the remote has with what is here" };
-  return { ids: known.out.split("\n").map((line) => line.split(" ")).filter((parts) => parts.length >= 3 && parts[1] !== "missing").map((parts) => parts[0]!) };
+  const ids = known.out.split("\n").map((line) => line.split(" ")).filter((parts) => parts.length >= 3 && parts[1] !== "missing").map((parts) => parts[0]!);
+  return { ids, unknown: listed.length - ids.length };
+}
+
+/**
+ * What was last fetched from a remote: the commits its remote-tracking branches point to here. Only
+ * a stand-in, used when the remote itself cannot say what it has: anything running here can set them.
+ */
+async function lastFetched(cwd: string, remote: string, signal?: AbortSignal): Promise<string[]> {
+  if (!/^[\w.-]+$/.test(remote)) return [];
+  const ran = await git(cwd, ["for-each-ref", "--format=%(objectname)", "--", `refs/remotes/${remote}/`], { reading: true, timeoutMs: 15_000, maxBytes: 16_000_000, signal });
+  return ran.ok ? [...new Set(ran.out.split("\n").map((line) => line.trim()).filter((id) => /^[0-9a-f]{40,64}$/.test(id)))] : [];
 }
 
 /**
  * The commits a push would send, looked through one by one: those reachable from `tips` that a
  * destination does not have yet, as the destination itself says now (git ls-remote). A remote may
  * push to several addresses; each is asked, and a commit is left out only when every one of them
- * has it already. The remote-tracking branches here are not asked: they are only what was last
- * fetched, and anything running here can set them. When an address cannot be asked, every commit the
- * tips reach is looked through (`unasked` says why).
+ * has it already. The remote-tracking branches here are not trusted for that: they are only what was
+ * last fetched, and anything running here can set them. They stand in only where an address cannot
+ * be asked, or names commits this repository does not have, so that not every commit the tips reach
+ * is read (`unasked` says why).
  */
 export async function scanOutgoing(cwd: string, remote: string, tips: string[], signal?: AbortSignal): Promise<Scan & { commits: number; unasked?: string }> {
   cwd = await topOf(cwd, signal);
   const urls = await pushUrls(cwd, remote, signal);
   const asked = await Promise.all((urls.length ? urls : [remote]).map((url) => remoteHas(cwd, url, signal)));
   const failed = asked.find((has): has is { failed: string } => "failed" in has);
+  const partial = asked.some((has) => "ids" in has && (has.unknown ?? 0) > 0);
+  const fetched = failed || partial ? await lastFetched(cwd, remote, signal) : [];
+  const has = (one: (typeof asked)[number]) => ("failed" in one ? fetched : (one.unknown ?? 0) > 0 ? [...one.ids, ...fetched] : one.ids);
   const range = (not: string[]) => `${[...tips, ...(not.length ? ["--not", ...not] : [])].join("\n")}\n`;
+  const unasked = failed ? failed.failed : partial ? "it has commits this repository does not have yet" : undefined;
   if (failed || asked.length === 1) {
-    const scan = await scanCommits(cwd, [], signal, range(failed ? [] : (asked[0] as { ids: string[] }).ids));
-    return failed ? { ...scan, unasked: failed.failed } : scan;
+    const scan = await scanCommits(cwd, [], signal, range(failed ? fetched : has(asked[0]!)));
+    return unasked ? { ...scan, unasked } : scan;
   }
   // Several destinations: what any one of them lacks goes there, so it is looked through.
   const sent = new Set<string>();
-  for (const has of asked as { ids: string[] }[]) {
-    const ran = await git(cwd, ["rev-list", "--stdin"], { reading: true, input: range(has.ids), maxBytes: 16_000_000, signal });
+  for (const one of asked) {
+    const ran = await git(cwd, ["rev-list", "--stdin"], { reading: true, input: range(has(one)), maxBytes: 16_000_000, signal });
     if (!ran.ok) throw gitFailure(ran, "Git could not tell which commits the push sends");
     for (const id of ran.out.split("\n").map((line) => line.trim()).filter(Boolean)) sent.add(id);
   }
-  if (!sent.size) return { hits: [], unreadable: [], commits: 0 };
-  return scanCommits(cwd, ["--no-walk=unsorted"], signal, `${[...sent].join("\n")}\n`);
+  if (!sent.size) return { hits: [], unreadable: [], commits: 0, ...(unasked ? { unasked } : {}) };
+  const scan = await scanCommits(cwd, ["--no-walk=unsorted"], signal, `${[...sent].join("\n")}\n`);
+  return unasked ? { ...scan, unasked } : scan;
 }
 
 /**
@@ -529,12 +608,14 @@ export function whereFound(scan: Scan): string {
   return `${scan.hits.slice(0, 10).map(one).join("; ")}${scan.hits.length > 10 ? ` and ${scan.hits.length - 10} more` : ""}`;
 }
 
-export function unreadableList(scan: Scan): string {
-  const one = (item: Unreadable) => `${item.file}${item.missing ? " (kept by Git LFS, and its file is not on this computer)" : ""}${item.commit ? ` in ${item.commit.slice(0, 8)}` : ""}`;
-  return `${scan.unreadable.slice(0, 10).map(one).join(", ")}${scan.unreadable.length > 10 ? ` and ${scan.unreadable.length - 10} more` : ""}`;
+/** The files of a scan that were refused, each with why (`items` names others, plainly). */
+export function unreadableList(scan: Scan, items: Unreadable[] = scan.unreadable): string {
+  const refused = items === scan.unreadable;
+  const one = (item: Unreadable) => `${item.file}${item.missing ? " (kept by Git LFS, and its file is not on this computer)" : refused ? " (a binary file whose name says it holds secrets)" : ""}${item.commit ? ` in ${item.commit.slice(0, 8)}` : ""}`;
+  return `${items.slice(0, 10).map(one).join(", ")}${items.length > 10 ? ` and ${items.length - 10} more` : ""}`;
 }
 
 function merge(hits: SecretHit[], binaries: Scan): Scan {
   const seen = new Set(hits.map((hit) => `${hit.commit ?? ""}\0${hit.file}`));
-  return { hits: [...hits, ...binaries.hits.filter((hit) => !seen.has(`${hit.commit ?? ""}\0${hit.file}`))], unreadable: binaries.unreadable, tooLarge: binaries.tooLarge };
+  return { hits: [...hits, ...binaries.hits.filter((hit) => !seen.has(`${hit.commit ?? ""}\0${hit.file}`))], unreadable: binaries.unreadable, ...(binaries.binaries?.length ? { binaries: binaries.binaries } : {}), tooLarge: binaries.tooLarge };
 }
