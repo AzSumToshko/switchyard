@@ -181,12 +181,16 @@ let magic: { at: number; name?: string; asking?: boolean } = { at: 0 };
 /**
  * This machine's own MagicDNS name from `tailscale status --json`, or undefined: "mypc.tail1234.ts.net"
  * on Tailscale's own servers, or a name under the base domain a Headscale server was given
- * ("mypc.user.vpn.example.com"). Taken whatever its ending, since Tailscale on this machine says
- * it; held to being one DNS name.
+ * ("mypc.user.vpn.example.com"). Taken only under the tailnet's own MagicDNS suffix, which the same
+ * answer gives (CurrentTailnet.MagicDNSSuffix): a name with any other ending could be a public one,
+ * and a page served under it could reach the phone's server. Held to being one DNS name.
  */
 export function readTailscaleName(output: string): string | undefined {
   try {
-    const name = String((JSON.parse(output) as { Self?: { DNSName?: unknown } })?.Self?.DNSName ?? "").toLowerCase().replace(/\.$/, "");
+    const status = JSON.parse(output) as { Self?: { DNSName?: unknown }; CurrentTailnet?: { MagicDNSSuffix?: unknown } };
+    const name = String(status?.Self?.DNSName ?? "").toLowerCase().replace(/\.$/, "");
+    const suffix = String(status?.CurrentTailnet?.MagicDNSSuffix ?? "").toLowerCase().replace(/^\.|\.$/g, "");
+    if (!suffix || !dnsLabels(suffix) || !name.endsWith(`.${suffix}`)) return undefined;
     return dnsName(name) ? name : undefined;
   } catch {
     return undefined;
@@ -198,9 +202,14 @@ export function readTailscaleName(output: string): string | undefined {
  * a hyphen, and a last label that is not a number (so no address). Read label by label, in its length.
  */
 function dnsName(name: string): boolean {
+  return name.split(".").length >= 2 && dnsLabels(name);
+}
+
+/** One label or more, each of letters, digits and hyphens, no label starting or ending with a hyphen, the last not a number. */
+function dnsLabels(name: string): boolean {
   if (name.length > 253) return false;
   const labels = name.split(".");
-  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return false;
+  if (/^\d+$/.test(labels.at(-1)!)) return false;
   return labels.every((label) => /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith("-") && !label.endsWith("-"));
 }
 
@@ -211,7 +220,8 @@ function dnsName(name: string): boolean {
  */
 export function tailscaleName(wait = false): string | undefined {
   const given = process.env.SWITCHYARD_TAILNET_NAME;
-  if (given !== undefined) return given ? readTailscaleName(JSON.stringify({ Self: { DNSName: given } })) : undefined;
+  // Set by hand (and by tests): the name is under its own ending, whatever that is.
+  if (given !== undefined) return given ? readTailscaleName(JSON.stringify({ Self: { DNSName: given }, CurrentTailnet: { MagicDNSSuffix: given.replace(/^[^.]*\./, "") } })) : undefined;
   if (Date.now() - magic.at < NAME_MS || magic.asking) return magic.name;
   const cli = tailscaleCli();
   if (!cli) {
