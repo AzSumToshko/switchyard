@@ -971,7 +971,10 @@ fn window_protect(window: tauri::WebviewWindow, shields: tauri::State<'_, Shield
     if !shield_turn(&mut last, window.label(), seq) {
         return Ok(());
     }
-    window.set_content_protected(on).map_err(|err| err.to_string())
+    // Not tao's set_content_protected, which drops Windows' answer: the page shows its "could not
+    // hide" state instead of the secret when Windows refuses.
+    let handle = window.hwnd().map_err(|err| err.to_string())?.0 as isize;
+    system::exclude_from_capture(handle, on)
 }
 
 /// The main window's page says whether it has unsaved changes. While it has, closing the window

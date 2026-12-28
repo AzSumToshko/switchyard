@@ -17,6 +17,11 @@ mod ffi {
         #[cfg(test)]
         pub fn GetLogicalDrives() -> u32;
     }
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn SetWindowDisplayAffinity(window: isize, affinity: u32) -> i32;
+        pub fn GetWindowDisplayAffinity(window: isize, affinity: *mut u32) -> i32;
+    }
     #[link(name = "shell32")]
     extern "system" {
         pub fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
@@ -25,6 +30,8 @@ mod ffi {
     pub const DRIVE_NO_ROOT_DIR: u32 = 1;
     pub const DRIVE_REMOTE: u32 = 4;
     pub const SW_SHOWNORMAL: i32 = 1;
+    pub const WDA_NONE: u32 = 0;
+    pub const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 }
 
 #[cfg(windows)]
@@ -214,6 +221,30 @@ pub fn reaches_network(path: &str) -> bool {
     false
 }
 
+/// Keeps a window (`handle`, its HWND) out of screen pictures and recordings, or lets it be seen
+/// again, and says whether Windows did it. Asked of Windows directly, and its answer read back:
+/// Windows before 10 version 2004 (and Server 2019) does not know how to leave a window out, and
+/// a page must not draw what it hides unless the window really is left out.
+pub fn exclude_from_capture(handle: isize, hidden: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let wanted = if hidden { ffi::WDA_EXCLUDEFROMCAPTURE } else { ffi::WDA_NONE };
+        let set = unsafe { ffi::SetWindowDisplayAffinity(handle, wanted) };
+        let mut now = u32::MAX;
+        let read = unsafe { ffi::GetWindowDisplayAffinity(handle, &mut now) };
+        if set != 0 && read != 0 && now == wanted {
+            Ok(())
+        } else {
+            Err(format!("Windows could not {} this window in screen pictures.", if hidden { "hide" } else { "show" }))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, hidden);
+        Err("Only Windows can keep a window out of screen pictures.".into())
+    }
+}
+
 /// Opens a folder in Explorer through the shell, as a double-click would. Handed to Explorer as
 /// an argument instead, a path is read by Explorer's own rules, where a comma separates options:
 /// a folder named `x,calc.exe` could make it open something else.
@@ -259,6 +290,13 @@ mod tests {
         assert!(!local_drive(&format!("{unused}:\\work")), "{unused}:");
         assert!(!local_drive(r"\\server\share"));
         assert!(!local_drive(""));
+    }
+
+    /// Windows refusing (here: no such window) is an error the page sees, never a quiet success.
+    #[test]
+    fn a_window_windows_will_not_hide_is_an_error() {
+        assert!(exclude_from_capture(0, true).is_err());
+        assert!(exclude_from_capture(0, false).is_err());
     }
 
     #[test]
