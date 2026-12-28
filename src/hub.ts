@@ -85,6 +85,11 @@ interface Runtime {
   redirectBy?: string;
   /** The turn was asked for by something other than the app (Hub.restrain): it asks before it acts. */
   narrow?: boolean;
+  /**
+   * The turn that ended last was one such (narrow is cleared when it ends): until the next turn
+   * starts, what that turn left running is held to it (Hub.restrained).
+   */
+  endedNarrow?: boolean;
   /** The running agent was started without the options only the app may give, for such a turn. */
   workerNarrow?: boolean;
   /** The turn was stopped for running past its time limit, which is worth a notice. */
@@ -627,7 +632,16 @@ export class Hub {
   }
 
   private restrainFor(task: Task, from?: LogEntry["from"], by?: string): void {
-    if (from === "program" || (from === "manager" && (!by || this.runtime.get(by)?.narrow || this.tasks.get(by)?.restrainNext))) this.restrain(task, from, by);
+    if (from === "program" || (from === "manager" && (!by || this.restrained(by) || this.tasks.get(by)?.restrainNext))) this.restrain(task, from, by);
+  }
+
+  /**
+   * Whether the task's latest turn, working or ended, was one something other than the app asked
+   * for: what its agent asks for, or something that turn left running, gets no more than that turn had.
+   */
+  restrained(id: string): boolean {
+    const rt = this.runtime.get(id);
+    return Boolean(rt?.narrow || rt?.endedNarrow);
   }
 
   /**
@@ -875,7 +889,7 @@ export class Hub {
     const rt = this.runtime.get(id);
     // Said in the app, it holds for a turn something else asked for, too. From the phone, that turn
     // still asks; the next one the user asks for does not.
-    if (mode === "allow" && rt && !fromPhone) rt.narrow = false;
+    if (mode === "allow" && rt && !fromPhone) rt.narrow = rt.endedNarrow = false;
     if (mode === "allow" && rt?.permissions.length && !rt.narrow) {
       // What the tool permissions say to ask about keeps waiting for an answer, and so does, from the
       // phone, a request it cannot show whole.
@@ -1140,8 +1154,11 @@ export class Hub {
 
   // ---- the build, review and fix loop ----
 
-  /** Moves a loop forward when its builder or its reviewer finishes. */
-  private advance(task: Task): void {
+  /**
+   * Moves a loop forward when its builder or its reviewer finishes. `narrow`: the turn that ended
+   * was one something other than the app asked for (Hub.restrain).
+   */
+  private advance(task: Task, narrow = false): void {
     try {
       this.onSettled(task);
     } catch (err) {
@@ -1153,7 +1170,7 @@ export class Hub {
       // A turn of the loop that something other than the app asked for (a message to the builder or
       // the reviewer while it runs) restrains the rest of the round, as the turn that started it would.
       const ours = task === builder || builder.pipeline.reviewId === task.id;
-      if (ours && this.runtime.get(task.id)?.narrow && !builder.pipeline.narrow) builder.pipeline = { ...builder.pipeline, narrow: true };
+      if (ours && narrow && !builder.pipeline.narrow) builder.pipeline = { ...builder.pipeline, narrow: true };
       const loop = builder.pipeline;
       const end = (state: "ready" | "exhausted" | "stopped", note: string) => {
         builder.pipeline = { ...loop, state, note };
@@ -1493,6 +1510,7 @@ export class Hub {
       const narrow = Boolean(task.restrainNext);
       task.restrainNext = undefined;
       rt.narrow = narrow;
+      rt.endedNarrow = false;
       if (rt.worker?.alive && Boolean(rt.workerNarrow) !== this.narrowedStart(task, narrow)) rt.worker.close();
       task.status = "running";
       task.startedAt ??= Date.now();
@@ -1994,8 +2012,19 @@ export class Hub {
    * whether the "allow" is the task's own or the agent's that it falls back to.
    */
   allowsUnasked(task: Task): boolean {
-    if (task.outside || this.runtime.get(task.id)?.narrow) return false;
+    if (task.outside || this.restrained(task.id)) return false;
     return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
+  }
+
+  /**
+   * Whether a turn of the task the app asked for would have what only the app may give: approving
+   * its requests by itself, or options that act unasked (a mode that bypasses the agent's prompts),
+   * its own or its agent's usual ones. Judged on the task and the settings alone, never on how its
+   * last turn ran, so it says the same before the task has ever started.
+   */
+  actsUnaskedAsSet(task: Task): boolean {
+    if (task.outside) return false;
+    return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow" || this.withheld(task).length > 0;
   }
 
   /** Asks, as the agent's own requests are asked, whether the project's check may run. */
@@ -2075,9 +2104,15 @@ export class Hub {
     if (FINISHED.has(task.status)) return;
     const rt = this.runtime.get(task.id);
     const timedOut = Boolean(rt?.timedOut);
+    // Whether the turn that ends was one something other than the app asked for. Kept on the task
+    // afterwards it would go on judging what is asked of it while nothing runs; the loop and the
+    // turn after a usage limit are told here instead.
+    const narrow = Boolean(rt?.narrow);
     // A pause or an interruption asked for while the task was ending has nothing left to act on;
     // kept, it would stop the next turn as soon as that began.
     if (rt) {
+      rt.endedNarrow = narrow;
+      rt.narrow = false;
       rt.pauseRequested = false;
       rt.redirect = undefined;
       rt.redirectFrom = undefined;
@@ -2108,7 +2143,7 @@ export class Hub {
     if (status === "done" || status === "failed") {
       this.keepChangedImages(task);
       // A turn something other than the app asked for ends without a picture of the user's screen.
-      if (task.screenOnFinish && !rt?.narrow && !task.outside) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
+      if (task.screenOnFinish && !narrow && !task.outside) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
     }
     // Continued after its limit, the task has not really ended: its loop or plan moves on when the
     // continued turn ends, not now (which would read "running" as "did not finish" and stop a review loop).
@@ -2117,7 +2152,6 @@ export class Hub {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
       // The turn that hit the limit was asked for by something other than the app: the turn that
       // goes on after it, now or once the limit has reset, is restrained the same way.
-      const narrow = Boolean(rt?.narrow);
       queueMicrotask(() => {
         try {
           if (narrow) this.restrain(task, "program", undefined, "limit");
@@ -2125,7 +2159,7 @@ export class Hub {
         } catch {
           // Left as it is; the user can resume it by hand, and what waits on it moves on now.
           task.restrainNext = undefined;
-          this.advance(task);
+          this.advance(task, narrow);
         }
       });
     }
@@ -2139,7 +2173,7 @@ export class Hub {
     if (!inLoop && !resuming && (status === "done" || status === "failed" || (status === "cancelled" && timedOut))) {
       this.onEvent({ type: "finished", task, text: status === "done" ? (task.check?.status === "failed" ? "Finished, but the project's check failed." : "Finished.") : task.error ?? "Failed." });
     }
-    if (!resuming) queueMicrotask(() => this.advance(task));
+    if (!resuming) queueMicrotask(() => this.advance(task, narrow));
   }
 
   /** Saves a working task soon, at most every SAVE_EVERY_MS, so that a crash loses only the last moments. */

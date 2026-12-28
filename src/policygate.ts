@@ -340,11 +340,14 @@ export class PolicyService {
     return resolved;
   }
 
-  /** Whether the caller is a task whose requests are approved without asking (Hub.allowsUnasked). */
+  /**
+   * Whether the caller is a task whose requests are approved without asking (Hub.allowsUnasked):
+   * not in a turn something other than the app asked for, nor in a task started outside the app.
+   */
   private unasked(caller: Pick<Caller, "taskId">): boolean {
     const task = caller.taskId ? this.deps.hub.get(caller.taskId) : undefined;
     if (!task) return false;
-    return (task.permissions ?? this.deps.hub.getConfig().agents[task.agent]?.permissions) === "allow";
+    return this.deps.hub.allowsUnasked(task);
   }
 
   private label(agent: string): string {

@@ -148,6 +148,8 @@ describe("the user's rules", () => {
       while (!asks.open().length) await Bun.sleep(5);
       expect(asks.open()).toHaveLength(1);
       expect(asks.open()[0]!.question).toContain('"bank"');
+      // A request to act, which a phone may allow once only (src/phone-marks.ts), not a plain question.
+      expect(asks.open()[0]!.kind).toBe("permission");
       asks.answer(asks.open()[0]!.id, text);
     };
     let going = use("a");

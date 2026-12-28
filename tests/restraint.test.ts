@@ -50,7 +50,9 @@ async function until<T>(what: string, probe: () => T | undefined | false, ms = 3
 }
 const ended = (task: Task) => until(`task ${task.title} to end (now ${task.status})`, () => ["done", "failed", "cancelled", "interrupted"].includes(task.status) && task, 60_000);
 const folder = () => mkdtempSync(join(tmpdir(), "switchyard-restraint-work-"));
-const runtime = (id: string) => (hub as any).runtime.get(id) as { finishing?: boolean; pauseRequested?: boolean; redirect?: string; timedOut?: boolean; narrow?: boolean };
+const runtime = (id: string) => (hub as any).runtime.get(id) as { finishing?: boolean; pauseRequested?: boolean; redirect?: string; timedOut?: boolean; narrow?: boolean; endedNarrow?: boolean };
+/** The turn that ended was one something other than the app asked for: the mark moves off the running turn when it ends. */
+const endedRestrained = (id: string) => runtime(id).narrow === false && runtime(id).endedNarrow === true;
 /** Answers the request a task is waiting on with "allow once". */
 const approve = (task: Task) => {
   const asked = task.pendingPermission!;
@@ -163,7 +165,7 @@ describe("a message that did not come from the app", () => {
     await until("the new turn to end", () => task.status === "done" && task.output.includes("FAKE echo-prompt") && task);
     expect(task.output).toContain("You were interrupted with the message below");
     expect(task.permissions).toBe("allow");
-    expect(runtime(task.id).narrow).toBe(true);
+    expect(endedRestrained(task.id)).toBe(true);
     expect(infos(task, "Interrupted from outside the app")).toBe(1);
   });
 
@@ -183,7 +185,7 @@ describe("a message that did not come from the app", () => {
     hub.resume(other.id, false, "program");
     expect(other.restrainNext === true || runtime(other.id).narrow === true).toBe(true);
     await ended(other);
-    expect(runtime(other.id).narrow).toBe(true);
+    expect(endedRestrained(other.id)).toBe(true);
     expect(other.permissions).toBe("allow");
   });
 
@@ -285,7 +287,7 @@ describe("a message that did not come from the app", () => {
     hub.unpause(busy.id, undefined, "program");
     expect(busy.log.findLast((entry) => entry.type === "user")).toMatchObject({ from: "program", text: "Continue where you left off." });
     await ended(busy);
-    expect(runtime(busy.id).narrow).toBe(true);
+    expect(endedRestrained(busy.id)).toBe(true);
     expect(infos(busy, "Resumed from outside the app")).toBe(1);
   });
 });
@@ -380,6 +382,35 @@ describe("a task's folder", () => {
     // Windows' long spelling of a folder on a drive is one on this computer.
     expect(localFolder("\\\\?\\C:\\code")).toBe(true);
     expect(localFolder("C:/code")).toBe(true);
+  });
+});
+
+describe("starting a scheduled task early (0.23.2 review)", () => {
+  test("is judged on the task and its agent's settings, not on how its last turn ran", async () => {
+    const at = Date.now() + 86_400_000;
+    // Asks, but its agent's usual mode bypasses prompts: a turn the app asks for would act unasked.
+    const bold = hub.create({ prompt: "FAKE say bold", cwd: folder(), manager: "you", agent: "bold", permissions: "ask", runAt: at });
+    const free = hub.create({ prompt: "FAKE say free", cwd: folder(), manager: "you", agent: "beta", runAt: at });
+    const careful = hub.create({ prompt: "FAKE say careful", cwd: folder(), manager: "you", agent: "alpha", runAt: at });
+    const outside = hub.create({ prompt: "FAKE say outside", cwd: folder(), manager: "you", agent: "bold", permissions: "ask", outside: true, runAt: at });
+    expect([bold, free, careful, outside].map((task) => task.status)).toEqual(["scheduled", "scheduled", "scheduled", "scheduled"]);
+    expect([bold, free, careful, outside].map((task) => hub.actsUnaskedAsSet(task))).toEqual([true, true, false, false]);
+    for (const task of [bold, free, careful, outside]) await hub.cancel(task.id);
+  });
+
+  test("a restrained turn's mark is cleared when it ends, and set aside again when the app's next turn starts", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.send(task.id, "FAKE say from a program", "program");
+    await ended(task);
+    expect(endedRestrained(task.id)).toBe(true);
+    // Until another turn starts, what the ended one left running is held to it.
+    expect(hub.allowsUnasked(task)).toBe(false);
+    expect(hub.actsUnaskedAsSet(task)).toBe(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say free");
+    await ended(task);
+    expect({ narrow: runtime(task.id).narrow, ended: runtime(task.id).endedNarrow, approved: infos(task, "auto-approved: risky") }).toEqual({ narrow: false, ended: false, approved: 1 });
+    expect(hub.allowsUnasked(task)).toBe(true);
   });
 });
 

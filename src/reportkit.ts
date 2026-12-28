@@ -270,8 +270,53 @@ function pieces(text: string, size: number): string[] {
   return out;
 }
 
+/**
+ * Where a .netrc entry starts: "machine" or "default" as a word of its own, also right after an
+ * escaped line break or tab ("\\nmachine" in JSON) or a line number ("1→machine").
+ */
+const NETRC_START = /(?:(?<![\w-])|(?<=\\[nrt]))(?:machine|default)(?![\w-])/gi;
+/** The host after "machine", parted from it by spaces, tabs or an escaped tab. */
+const NETRC_HOST = /^machine(?:[ \t]|\\t)+([^\s"'\\]+)/i;
+/**
+ * A keyword of an entry and its value: in double or single quotes (escaped ones in JSON), or a run
+ * of anything but spaces, quotes and escaped line breaks. Each kind starts with its own character.
+ */
+const NETRC_VALUE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\\"[^"\\\n]*\\"|(?:[^\s"'\\]|\\(?![nrt"]))+)`;
+const NETRC_KEYWORD = String.raw`(?:(?<![\w-])|(?<=\\[nrt]))`;
+const NETRC_LOGIN = new RegExp(String.raw`${NETRC_KEYWORD}login(?:[ \t]|\\t)+${NETRC_VALUE}`, "i");
+const NETRC_PASSWORD = new RegExp(String.raw`(${NETRC_KEYWORD}(?:password|passwd)(?:[ \t]|\\t)+)(?!\[redacted\])${NETRC_VALUE}`, "gi");
+/** How far an entry is read from its "machine" or "default": a real one is far shorter. */
+const NETRC_REACH = 400;
+
+/**
+ * .netrc and _netrc: machine host login me password x, on one line or several, wherever they
+ * appear: the file itself, a line-numbered view of it, a JSON string with its line breaks escaped,
+ * a command that writes it. An entry counts when it has a login, or names a host that is plainly
+ * one (example.com, 10.0.0.1, localhost), so a sentence ("the default password is required", "this
+ * machine needs a password reset") stays. Each entry is read to the next one and never further
+ * than NETRC_REACH, so the whole costs the length of the text.
+ */
+function hideNetrc(text: string): string {
+  const starts = [...text.matchAll(NETRC_START)].map((found) => found.index!);
+  if (!starts.length) return text;
+  const out: string[] = [text.slice(0, starts[0])];
+  starts.forEach((start, k) => {
+    const next = k + 1 < starts.length ? starts[k + 1]! : text.length;
+    const end = Math.min(next, start + NETRC_REACH);
+    const entry = text.slice(start, end);
+    const host = NETRC_HOST.exec(entry)?.[1];
+    const counts = NETRC_LOGIN.test(entry) || (host !== undefined && /[.:]|^localhost$|^\d/i.test(host));
+    out.push(counts ? entry.replace(NETRC_PASSWORD, `$1${HIDDEN}`) : entry, text.slice(end, next));
+  });
+  return out.join("");
+}
+
 /** The rules that look at a line or so at a time, over one piece of text. */
 function redactPiece(text: string): string {
+  return redactPieceAfterNetrc(hideNetrc(redactPieceBeforeNetrc(text)));
+}
+
+function redactPieceBeforeNetrc(text: string): string {
   const hidden = HIDDEN;
   return text
     // Well-known token shapes, wherever they appear.
@@ -306,11 +351,12 @@ function redactPiece(text: string): string {
         (!HEADER_SECRET_NAME.test(name) || value.slice(1, -1) === hidden || !value.slice(1, -1) ? one : `${head}${value[0]}${hidden}${value[0]}`))}}`)
     // A user and password together, as Docker's config.json ("auth": "dXNlcjpwYXNz") and npm's
     // .npmrc ("_auth": "...", _auth=...) keep them: the name alone, so "author" and "oauth" stay.
-    .replace(/((?<![\w-])["']?_?auth["']?\s*[:=]\s*)(?!\[redacted\])("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',}\n]{3,})/gi, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
-    // .netrc and _netrc: machine host login me password x, on one line or several. The file starts
-    // each entry on its own line, or a command writes it as a quoted string, so "machine" and
-    // "default" count only there: in a sentence ("the default password is required") they are words.
-    .replace(/((?:^|["'])[ \t]*(?:machine[ \t]+\S+|default)\b[\s\S]{0,300}?\b(?:password|passwd)[ \t]+)(?!\[redacted\])(\S+)/gm, `$1${hidden}`)
+    .replace(/((?<![\w-])["']?_?auth["']?\s*[:=]\s*)(?!\[redacted\])("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',}\n]{3,})/gi, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`));
+}
+
+function redactPieceAfterNetrc(text: string): string {
+  const hidden = HIDDEN;
+  return text
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., and names whose last
     // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK, BASIC_AUTH. AUTH and PWD count only
     // as a whole last part (GIT_AUTHOR_NAME and the shell's PWD hold none), and a name that says

@@ -29,12 +29,14 @@ writeFileSync(join(home, "schedules.json"), JSON.stringify([
 ]));
 // Scheduled in the app for tomorrow, with the agent's "allow"; and one a program scheduled, which asks.
 mkdirSync(join(home, "tasks"), { recursive: true });
-const scheduled = (id: string, outside: boolean) => ({
+const scheduled = (id: string, outside: boolean, permissions = outside ? "ask" : "allow") => ({
   id, title: id, prompt: "FAKE say early", agent: "alpha", routeReason: "", status: "scheduled", manager: "you", depth: 0, cwd: work,
-  createdAt: Date.now(), runAt: Date.now() + 86_400_000, turns: 0, output: "", filesChanged: [], toolCalls: 0, log: [], permissions: outside ? "ask" : "allow", ...(outside ? { outside: true } : {}),
+  createdAt: Date.now(), runAt: Date.now() + 86_400_000, turns: 0, output: "", filesChanged: [], toolCalls: 0, log: [], permissions, ...(outside ? { outside: true } : {}),
 });
 writeFileSync(join(home, "tasks", "20260101-tfree.json"), JSON.stringify(scheduled("tfree", false)));
 writeFileSync(join(home, "tasks", "20260101-tasked.json"), JSON.stringify(scheduled("tasked", true)));
+// Scheduled in the app to ask, but its agent's usual mode bypasses prompts: it would act unasked too.
+writeFileSync(join(home, "tasks", "20260101-tbold.json"), JSON.stringify(scheduled("tbold", false, "ask")));
 const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home, SWITCHYARD_TEST_STRANGERS: "1" } as Record<string, string>;
 let daemon: ReturnType<typeof Bun.spawn> | undefined;
 let info: { port: number; token: string };
@@ -126,6 +128,9 @@ describe("a program holding the token", () => {
     expect(early.status).toBe(403);
     expect(early.data.error).toContain("without asking");
     expect((await call("GET", "/tasks/tfree")).data.status).toBe("scheduled");
+    const bold = await call("POST", "/tasks/tbold/start");
+    expect(bold.status).toBe(403);
+    expect((await call("GET", "/tasks/tbold")).data.status).toBe("scheduled");
     // One that asks anyway may be started early by whoever holds the token.
     expect((await call("POST", "/tasks/tasked/start")).status).toBe(200);
     await ended("tasked");
