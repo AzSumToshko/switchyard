@@ -127,18 +127,85 @@ export function eventPrompt(prompt: string, event: TriggerEvent): string {
 }
 
 /**
+ * Characters that show nothing (zero-width spaces, soft hyphens, joiners, variation selectors,
+ * Hangul fillers, the blank Braille pattern): a model still reads </event\u200B-data> as the tag.
+ */
+const UNSEEN = /^[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]$/u;
+const SPACE = /^\s$/u;
+const WORDLIKE = /[\p{L}\p{N}]/u;
+/** How many marks other than spaces may join "event" to "data": "event-data", "event_data", "event – data". */
+const MAX_JOIN = 16;
+
+/** One character as it is compared: lower case, and a wide or styled letter (Ｅ, 𝐞) as the plain one. */
+function folded(ch: string): string {
+  return ch.length === 1 && ch.charCodeAt(0) < 0x80 ? ch.toLowerCase() : ch.normalize("NFKC").toLowerCase();
+}
+
+/**
  * The text with anything that reads as an event-data tag changed, so it cannot close the tags it
- * sits between: any case, spaces or a line break inside the tag, other text before the ">".
+ * sits between: any case, spaces or a line break inside the tag, other text before the ">",
+ * characters that show nothing anywhere in it.
+ *
+ * A scanner, not a regular expression: an earlier pattern let a space match two of its parts, and
+ * a window title or a webhook body built for it took minutes to check (and a real tag after it went
+ * through). Here the characters that show nothing are set aside in one pass, and each "<" is looked
+ * at only up to the next "<", so the time is in proportion to the length of the text.
  */
 export function neutralTags(text: string): string {
-  // Characters that show nothing (zero-width spaces, soft hyphens, joiners, variation selectors,
-  // Hangul fillers) may sit anywhere in the tag: a model still reads </event\u200B-data> as the tag.
-  const blank = String.raw`[\s\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]`;
-  const gap = `${blank}*`;
-  const word = (letters: string) => [...letters].join(gap);
-  // Between the two words, a few of anything but letters and digits: "event-data", "event_data", "event – data".
-  const tag = new RegExp(`<(${gap}(?:/${gap})?)${word("event")}(?:${blank}|[^<>\\p{L}\\p{N}]){0,16}${word("data")}`, "giu");
-  return text.replace(tag, "<$1event_data");
+  // The visible characters, compared folded, with where each one starts and ends in the text.
+  const seen: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    if (!UNSEEN.test(ch)) {
+      seen.push(folded(ch));
+      starts.push(i);
+      ends.push(i + ch.length);
+    }
+    i += ch.length;
+  }
+  const n = seen.length;
+  const space = (at: number) => at < n && SPACE.test(seen[at]!);
+  const skipSpaces = (at: number) => {
+    while (space(at)) at++;
+    return at;
+  };
+  // The letters of a word, with spaces allowed between them; where it ends, or -1.
+  const word = (at: number, letters: string) => {
+    for (let k = 0; k < letters.length; k++) {
+      if (k > 0) at = skipSpaces(at);
+      if (seen[at] !== letters[k]) return -1;
+      at++;
+    }
+    return at;
+  };
+  const joins = (ch: string) => ch !== "<" && ch !== ">" && !WORDLIKE.test(ch);
+
+  const out: string[] = [];
+  let copied = 0;
+  for (let i = 0; i < n; i++) {
+    if (seen[i] !== "<") continue;
+    let at = skipSpaces(i + 1);
+    const closing = seen[at] === "/";
+    if (closing) at = skipSpaces(at + 1);
+    at = word(at, "event");
+    if (at < 0) continue;
+    let marks = 0;
+    while (at < n && joins(seen[at]!)) {
+      if (!space(at)) marks++;
+      at++;
+    }
+    if (marks > MAX_JOIN) continue;
+    at = word(at, "data");
+    if (at < 0) continue;
+    out.push(text.slice(copied, starts[i]), closing ? "</event_data" : "<event_data");
+    copied = ends[at - 1]!;
+    i = at - 1;
+  }
+  if (!out.length) return text;
+  out.push(text.slice(copied));
+  return out.join("");
 }
 
 /** Whether a request named the right secret, in a time that does not depend on how much of it was right. */
