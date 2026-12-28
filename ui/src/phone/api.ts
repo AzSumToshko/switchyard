@@ -174,6 +174,8 @@ export interface TaskDetail {
   prompt: string; output?: string; error?: string; log?: LogEntry[];
   model?: string; effort?: string; mode?: string;
   usage?: { totalTokens?: number; used?: number; size?: number; cost?: number }; files?: string[]; changes?: number; permissions?: string;
+  /** Started outside the app: it may be made to ask from here, never to act unasked. */
+  outside?: boolean;
   pendingPermission?: Permission;
   images?: { file: string; caption?: string }[];
   shots?: { before?: unknown; after?: unknown };

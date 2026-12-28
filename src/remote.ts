@@ -1834,6 +1834,8 @@ export class Remote {
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
+        // Started outside the app: the phone may make it ask, never let it act unasked (Hub.setPermissions).
+        outside: t.outside,
         pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, complete: phoneMayAllow(t.pendingPermission), options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
         images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
         shots: t.shots,
@@ -2125,7 +2127,7 @@ export class Remote {
       else if (verb === "interrupt") this.hub.interrupt(id, short(body.text, 20_000));
       else if (verb === "permissions") {
         if (body.mode === "allow" && !this.mayAllow(this.hub.get(id)?.agent ?? "")) throw new Error("From the phone a task can only be made to ask more. To let it act without asking, set that on the computer.");
-        this.hub.setPermissions(id, body.mode);
+        this.hub.setPermissions(id, body.mode, true);
       }
       else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
       else if (verb === "apply") await this.hub.apply(id);

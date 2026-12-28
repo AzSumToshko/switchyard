@@ -21,6 +21,7 @@ import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
+import { phoneMayAllow } from "./phone-marks";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
@@ -857,21 +858,30 @@ export class Hub {
     return task;
   }
 
-  /** Sets whether this task's permission requests wait for you. Switching to "allow" answers any that are waiting. */
-  setPermissions(id: string, mode: "allow" | "ask"): Task {
+  /**
+   * Sets whether this task's permission requests wait for you. Switching to "allow" answers any that
+   * are waiting. `fromPhone`: the phone is held to what it may allow (src/phone-marks.ts). It may not
+   * lift the restraint on a task started outside the app, nor on a turn a program asked for, and a
+   * waiting request it cannot show whole keeps waiting for an answer at the computer.
+   */
+  setPermissions(id: string, mode: "allow" | "ask", fromPhone = false): Task {
     const task = this.mustGet(id);
     if (mode !== "allow" && mode !== "ask") throw new RoutingError('The mode is "allow" or "ask".');
+    if (fromPhone && mode === "allow" && task.outside) throw new RoutingError("This task was started outside the app. To let it act without asking, set that on the computer.");
     task.permissions = mode;
     // Said in the app, "allow" is the user's trust: a task started outside the app has the agent's usual options again from its next start.
     if (mode === "allow") task.outside = undefined;
     this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
     const rt = this.runtime.get(id);
-    // Said in the app, it holds for a turn something else asked for, too.
-    if (mode === "allow" && rt) rt.narrow = false;
-    if (mode === "allow" && rt?.permissions.length) {
-      // What the tool permissions say to ask about keeps waiting for an answer.
-      for (const pending of rt.permissions.splice(0, rt.permissions.length, ...rt.permissions.filter((one) => one.policy))) {
-        if (pending.policy) continue;
+    // Said in the app, it holds for a turn something else asked for, too. From the phone, that turn
+    // still asks; the next one the user asks for does not.
+    if (mode === "allow" && rt && !fromPhone) rt.narrow = false;
+    if (mode === "allow" && rt?.permissions.length && !rt.narrow) {
+      // What the tool permissions say to ask about keeps waiting for an answer, and so does, from the
+      // phone, a request it cannot show whole.
+      const keeps = (one: Runtime["permissions"][number]) => Boolean(one.policy) || (fromPhone && !phoneMayAllow(one));
+      for (const pending of rt.permissions.splice(0, rt.permissions.length, ...rt.permissions.filter(keeps))) {
+        if (keeps(pending)) continue;
         const allow = pending.options.find((o) => o.kind === "allow_once") ?? pending.options.find((o) => o.kind === "allow_always") ?? pending.options[0];
         this.log(task, { type: "info", text: `approved: ${pending.title}` });
         pending.resolve(allow?.optionId ?? null);
