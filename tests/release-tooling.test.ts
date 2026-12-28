@@ -206,7 +206,7 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(subjects.run).toContain("sha256sum -b -- *-setup.exe Switchyard.apk");
   expect(jobs.sign!.outputs?.daemon).toBe("${{ steps.hashes.outputs.daemon }}");
   // The daemon's SHA-256 is that of the one the installer carries, which the signature check read.
-  expect(jobs.sign!.steps.find((step) => step.id === "hashes")!.run).toContain('sha256sum -b "$RUNNER_TEMP/installer-contents/switchyardd.exe"');
+  expect(jobs.sign!.steps.find((step) => step.id === "hashes")!.run).toContain('sha256sum -b < "$RUNNER_TEMP/installer-contents/switchyardd.exe"');
   expect(jobs.sign!.steps.find((step) => step.name === "Collect what is released")!.run).toContain('Join-Path $env:RUNNER_TEMP "installer-contents"');
   // Every file of the release is in SHA256SUMS, the notices included.
   const sums = publish.steps.find((step) => step.name === "Write SHA256SUMS")!.run!;
@@ -440,4 +440,14 @@ test.skipIf(!python)("the update's notes are the first paragraph, cut after a wh
   expect(words).toMatch(/word…$/);
   // No opening paragraph: the list's items, each ended as a sentence.
   expect(notesOf("### Fixed\n- one thing\n- another thing.\n")).toBe("Fixed. one thing. another thing.");
+});
+
+test("a hash the jobs hand on is never taken by a Windows path, which sha256sum escapes", () => {
+  // Given a path with backslashes (RUNNER_TEMP on Windows), sha256sum writes "\<hash> *<path>",
+  // and a hash cut from such a line starts with a backslash. Hashes are taken inside the folder by
+  // plain names, or from stdin.
+  const release = read(".github/workflows/release.yml");
+  const hashing = release.split("\n").filter((line) => /sha256sum\s+-b\b/.test(line));
+  expect(hashing.length).toBeGreaterThan(0);
+  for (const line of hashing) expect(line, line.trim()).not.toMatch(/sha256sum\s+-b\s+"?\$/);
 });

@@ -429,7 +429,9 @@ jobs:
           echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
           echo "artifact=release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           # The daemon as the installer carries it (taken out above): the publish job records its provenance.
-          echo "daemon=$(sha256sum -b "$RUNNER_TEMP/installer-contents/switchyardd.exe" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          # Read from stdin: given a Windows path (backslashes), sha256sum escapes its line and puts a
+          # backslash before the hash, which the publish job rightly refuses.
+          echo "daemon=$(sha256sum -b < "$RUNNER_TEMP/installer-contents/switchyardd.exe" | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.hashes.outputs.artifact }}
