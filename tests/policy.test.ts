@@ -1147,6 +1147,12 @@ describe("answers bound to what the call acts on", () => {
     broker.set({ name: "other-key", value: "other-value-1234567", ask: true, hosts: ["api.example.com"] });
     await broker.authorize({ ...caller, approvedSecrets: ["deploy-key"] }, "other-key", use).catch(() => {});
     expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow for this session", "Deny"]);
+    // Typing it into a window is asked about for that window, whatever standing answer the tool got.
+    const asked = toolbox.asks.open().length;
+    const typed = { way: "typed" as const, purpose: "sign in", into: { program: "putty.exe", title: "Sign in" } };
+    await broker.authorize({ ...caller, approvedSecrets: ["deploy-key"] }, "deploy-key", typed).catch(() => {});
+    expect(toolbox.asks.open().length).toBe(asked + 1);
+    expect(lastAsk(toolbox).question).toContain('type it into the window "Sign in" of putty.exe');
   });
 });
 
