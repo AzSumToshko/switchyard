@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSy
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { commandOf, guardedEnv } from "./gitguard";
+import { reachesNetwork } from "./ide/netlink";
 import { secretLookingFile } from "./toolbox/git/run";
 import { holdsSecret, scanCommits, scanOutgoing, scanStaged, unreadableList, whereFound, type Scan } from "./toolbox/git/scan";
 import { deleteCopy } from "./worktree";
@@ -26,12 +27,13 @@ export function remotePath(path: string): boolean {
 /**
  * A path as the file system spells it. The same file can be named in several ways (a short 8.3
  * name, a junction, different case), and two spellings must not make a file look outside its
- * repository. A path that is not on a drive of this computer (remotePath) is only resolved: the
- * file system is not asked about it.
+ * repository. A path that is not on a drive of this computer (remotePath), or that a link or
+ * junction on the way leads to another computer from (reachesNetwork), is only resolved: the file
+ * system is not asked to follow it.
  */
 export function canonical(path: string): string {
   const full = resolve(path);
-  if (remotePath(path) || remotePath(full)) return full;
+  if (remotePath(path) || remotePath(full) || reachesNetwork(full)) return full;
   try {
     return realpathSync.native(full);
   } catch {

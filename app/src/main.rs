@@ -674,9 +674,11 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 /// user's account: two slashes of either kind (`\\server`, `//server`, `\/server`), the device
 /// forms (`\\?\UNC\`, `\\.\pipe\`) and the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`).
 /// A path relative to the current drive or folder is refused with them: nothing here is handed one.
+/// No link or junction on the way may lead to a share either (`system::reaches_network`, which
+/// reads each link without following it).
 /// The same rule as `localPath` in src/ide/workspace.ts.
 pub(crate) fn drive_path(path: &str) -> bool {
-    drive_spelling(path) && system::local_drive(path)
+    drive_spelling(path) && system::local_drive(path) && !system::reaches_network(path)
 }
 
 /// The spelling `drive_path` takes, before Windows is asked about the drive.

@@ -1,0 +1,125 @@
+// Whether a path on this computer's drives leads to another computer. A link or junction in a
+// local folder can point at a share (\\server\share); following it, to find where a file really is
+// or to open it, makes Windows sign in to that server with the user's account, as a \\server path
+// does. So each link along the path is read without being followed, and the first one that leads
+// off this computer ends the walk. The same rule as `reaches_network` in app/src/system.rs.
+//
+// Imports nothing of Switchyard's own: src/gitops.ts uses it, and the editor imports gitops.
+import { lstatSync, readlinkSync } from "node:fs";
+import { resolve } from "node:path";
+
+/** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
+const DRIVE_ANSWER_MS = 10_000;
+const driveAnswers = new Map<string, { local: boolean; at: number }>();
+/** GetDriveTypeW from kernel32, loaded the first time a drive is asked about; null where there is none. */
+let driveType: ((root: Buffer) => number) | null | undefined;
+
+/**
+ * Whether a drive letter is one of this computer's own drives: not a network share mapped to the
+ * letter (looking at a file there makes Windows sign in to that server, as a `\\server` path does)
+ * and not a letter nothing is behind. Windows' answer (GetDriveTypeW) is quick, and is kept for a
+ * few seconds per letter, since every file route asks.
+ */
+export function localDrive(letter: string): boolean {
+  if (process.platform !== "win32") return true;
+  const key = letter.toUpperCase();
+  const known = driveAnswers.get(key);
+  if (known && Date.now() - known.at < DRIVE_ANSWER_MS) return known.local;
+  if (driveType === undefined) {
+    driveType = null;
+    try {
+      // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+      const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+      const lib = dlopen("kernel32.dll", { GetDriveTypeW: { args: [FFIType.ptr], returns: FFIType.u32 } });
+      driveType = (root) => lib.symbols.GetDriveTypeW(root);
+    } catch {
+      driveType = null;
+    }
+  }
+  // 0 unknown, 1 no root folder, 4 a network share. Without Windows' answer nothing is taken.
+  const kind = driveType ? driveType(Buffer.from(`${key}:\\\0`, "utf16le")) : 0;
+  const local = /^[A-Z]$/.test(key) && ![0, 1, 4].includes(kind);
+  driveAnswers.set(key, { local, at: Date.now() });
+  return local;
+}
+
+/** How many links one path may pass through before it is taken as a loop (Windows' own limit is 63). */
+const MAX_LINKS = 63;
+
+const parts = (path: string) => path.split(/[\\/]+/).filter((part) => part && part !== ".");
+
+/** `names` with ".." taken away as Windows does it, by the spelling alone. */
+function tidy(names: string[]): string[] {
+  const out: string[] = [];
+  for (const name of names) {
+    if (name === "..") out.pop();
+    else out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Where a link's target starts: a drive's root (`C:\`) or a local volume's (`\\?\Volume{...}\`),
+ * with the names after it; null when it is on another computer (`\\server`, `\\?\UNC\`, a mapped
+ * drive) or a form that is not plainly a local folder. `root` and `before` are where the link is,
+ * for a target spelled relative to it.
+ */
+function target(link: string, root: string, before: string[]): { root: string; names: string[] } | null {
+  const device = /^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]/.exec(link);
+  if (device) {
+    const inner = link.slice(device[0].length);
+    if (/^[A-Za-z]:(?:[\\/]|$)/.test(inner)) return target(inner, root, before);
+    const volume = /^Volume\{[0-9A-Fa-f-]+\}(?=[\\/]|$)/.exec(inner);
+    if (volume) return { root: `\\\\?\\${volume[0]}\\`, names: tidy(parts(inner.slice(volume[0].length))) };
+    return null;
+  }
+  if (/^[\\/]{2}/.test(link)) return null;
+  if (/^[A-Za-z]:[\\/]/.test(link) || /^[A-Za-z]:$/.test(link)) return localDrive(link[0]!) ? { root: `${link[0]!.toUpperCase()}:\\`, names: tidy(parts(link.slice(2))) } : null;
+  // "C:folder" is relative to a current folder on that drive, which a link has none of.
+  if (/^[A-Za-z]:/.test(link)) return null;
+  if (/^[\\/]/.test(link)) return { root, names: tidy(parts(link)) };
+  return { root, names: tidy([...before, ...parts(link)]) };
+}
+
+/**
+ * True when the path, or a link or junction on the way to it, leads to another computer: a drive
+ * that is not this computer's own, or a link whose target is a share. No link is followed to find
+ * out; each is read where it is. A path whose rest is not there is judged by the part that is.
+ * Elsewhere than Windows, false.
+ */
+export function reachesNetwork(path: string): boolean {
+  if (process.platform !== "win32") return false;
+  const full = resolve(path);
+  if (!/^[A-Za-z]:\\/.test(full) || !localDrive(full[0]!)) return true;
+  let root = `${full[0]!.toUpperCase()}:\\`;
+  let done: string[] = [];
+  let rest = tidy(parts(full.slice(3)));
+  let links = 0;
+  while (rest.length) {
+    const name = rest.shift()!;
+    const here = root + [...done, name].join("\\");
+    let link = false;
+    try {
+      link = lstatSync(here).isSymbolicLink();
+    } catch {
+      return false;
+    }
+    if (!link) {
+      done.push(name);
+      continue;
+    }
+    if (++links > MAX_LINKS) return true;
+    let to: string;
+    try {
+      to = readlinkSync(here);
+    } catch {
+      return true;
+    }
+    const next = target(to, root, done);
+    if (!next) return true;
+    root = next.root;
+    rest = [...next.names, ...rest];
+    done = [];
+  }
+  return false;
+}
