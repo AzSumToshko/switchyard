@@ -211,17 +211,23 @@ export class OfficeHelper {
 type Cell = string | number | boolean | null;
 
 /**
- * Formulas that reach out of the workbook when Excel calculates them: to a web address
+ * Functions that reach out of the workbook when Excel calculates them: to a web address
  * (WEBSERVICE, and FILTERXML over what it brings), to another program (RTD, DDE, the "program|topic"
- * form), to code (CALL, REGISTER, EXEC), or to a file on another computer or in another workbook.
- * The user's Excel calculates them in their name, so an agent may not write them.
+ * form), or to code (CALL, REGISTER, EXEC). A name counts without its "(": MAP(A1,WEBSERVICE) calls
+ * it too. Not a sheet of that name (Call!A1). Read with the formula's quoted strings emptied first.
+ * The helper looks for the same list in a workbook it opens or recalculates (office.cs.txt).
  */
-const REACHING = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE)\s*\(|\||\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
+export const REACHING_FUNCTIONS = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE)\b(?!'?\s*!)|\|/i;
+/** A file on another computer, on a drive, or in another workbook, named in a formula. */
+const REACHING_FILES = /\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
+
+/** A formula with its quoted strings emptied, as the helper's Unquoted does. */
+const unquoted = (formula: string) => formula.replace(/"(?:[^"]|"")*"/g, '""');
 
 /** Why a value may not be written into a cell, or undefined: a formula that reaches outside the workbook. */
 export function reachingFormula(value: Cell): string | undefined {
   if (typeof value !== "string" || !/^\s*[=+\-@]/.test(value)) return undefined;
-  return REACHING.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
+  return REACHING_FUNCTIONS.test(unquoted(value)) || REACHING_FILES.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
 }
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
@@ -319,7 +325,7 @@ export class Office {
     switch (args.action) {
       case "list_open": return this.documents("Excel", await this.helper.call("excel", "list_open"));
       case "open": {
-        const done = await this.helper.call("excel", "open", { path: opening }, 90_000);
+        const done = await this.helper.call("excel", "open", { path: opening, functions: REACHING_FUNCTIONS.source }, 90_000);
         return { text: `${args.path ? "Opened" : "Made a new workbook,"} ${done.name} in ${done.started ? "Excel, which was started for it" : "the user's Excel"}${done.readOnly ? " (read-only)" : ""}. Sheets: ${done.sheets.map((sheet: any) => `${sheet.name}${sheet.used ? ` (${sheet.used})` : ""}`).join("; ")}.` };
       }
       case "read_range": {
@@ -347,8 +353,8 @@ export class Office {
         return { text: `Saved ${done.name}: ${done.path}` };
       }
       case "recalc": {
-        const done = await this.helper.call("excel", "recalc", target);
-        return { text: `Recalculated the open workbooks (${done.name} among them).` };
+        const done = await this.helper.call("excel", "recalc", { ...target, functions: REACHING_FUNCTIONS.source });
+        return { text: `Recalculated ${done.name}.` };
       }
     }
     throw new ToolError(`Excel has no action "${args.action}".`);
@@ -437,14 +443,22 @@ export class Office {
     const reply = !id && typeof args.reply_to === "string" && args.reply_to ? args.reply_to : undefined;
     if (!id && !reply) return undefined;
     await this.need("outlook");
-    const got = await this.helper.call<{ from: string; to: string; cc: string; bcc: string; subject: string; files: string[]; sent: boolean; summary: string }>("outlook", "peek", this.mail(caller, (id ?? reply)!), 120_000);
+    const got = await this.helper.call<{ from: string; to: string; cc: string; bcc: string; subject: string; files: string[]; addresses?: string[]; body?: string; bodyLength?: number; sent: boolean; summary: string }>("outlook", "peek", this.mail(caller, (id ?? reply)!), 120_000);
     const list = (label: string, value: string | undefined) => (value ? `${label}: ${value}` : "");
     if (reply) {
       const people = [got.from, ...(args.reply_all === true ? [got.to, got.cc] : [])].filter(Boolean).join("; ");
       return { about: `This answers the mail "${got.subject || "(no subject)"}" from ${got.from}${args.reply_all === true ? ", to everyone on it" : ""}. It goes to: ${people}.` };
     }
     if (got.sent) return undefined; // refused when it runs: there is nothing to ask about
-    const lines = [list("To", got.to || "nobody"), list("Cc", got.cc), list("Bcc", got.bcc), `Subject: ${got.subject || "(no subject)"}`, got.files.length ? `Attached: ${got.files.join(", ")}` : "Nothing attached."].filter(Boolean);
+    // The body as it starts, so the user sees what they send; the send keeps to all of it (its hash).
+    const body = (got.body ?? "").trim();
+    const more = (got.bodyLength ?? body.length) > (got.body ?? "").length;
+    const lines = [
+      list("To", got.to || "nobody"), list("Cc", got.cc), list("Bcc", got.bcc),
+      got.addresses?.length ? `Addresses: ${got.addresses.join("; ")}` : "",
+      `Subject: ${got.subject || "(no subject)"}`, got.files.length ? `Attached: ${got.files.join(", ")}` : "Nothing attached.",
+      body ? `Body${more ? ` (the first 500 of ${got.bodyLength} characters)` : ""}:\n${body}${more ? "…" : ""}` : "The body is empty.",
+    ].filter(Boolean);
     return { about: `This sends the draft ${id} in the user's name:\n${lines.join("\n")}`, target: `mail:${got.summary}`, bind: { mail: got.summary } };
   }
 

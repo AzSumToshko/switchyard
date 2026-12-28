@@ -43,8 +43,8 @@ const tools: ToolDef[] = [
   },
   {
     name: "excel", group: "extras", risk: "act", riskFor: byAction(["list_open", "read_range"]), title: "Excel workbooks that are open",
-    description: "Read and change workbooks live in the user's Excel, as they have them open, unsaved changes included. list_open: what is open, with sheets and their used ranges. read_range, write_range, add_sheet, recalc, save. open: open a file of your project in Excel (without a path: a new empty workbook); its macros do not run, and a file that can hold them is asked about first. " +
-      "The user sees every change as it happens. Nothing is saved until you save, and nothing is ever closed. Excel's undo does not cover what you write, so read a range before you overwrite it.",
+    description: "Read and change workbooks live in the user's Excel, as they have them open, unsaved changes included. list_open: what is open, with sheets and their used ranges. read_range, write_range, add_sheet, recalc, save. open: open a file of your project in Excel (without a path: a new empty workbook); its macros do not run, its links are not updated, and a file that can hold them is asked about first. A workbook whose formulas reach the web or another program is not opened or recalculated. " +
+      "The user sees every change as it happens. Nothing is saved until you save, and nothing is closed (except a workbook refused as it was opened). Excel's undo does not cover what you write, so read a range before you overwrite it.",
     schema: {
       action: z.enum(["list_open", "read_range", "write_range", "add_sheet", "save", "recalc", "open"]),
       workbook: z.string().optional().describe("Name or full path of an open workbook. Default: the one in front."),
