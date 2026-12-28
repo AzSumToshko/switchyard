@@ -153,6 +153,66 @@ describe("open folders", () => {
     for (const path of elsewhere) expect(() => workspace.root(path), path).toThrow("That folder is not open.");
   });
 
+  // A link in a local folder can point at a share; following it would make Windows sign in to that
+  // server. Directory links to a share need Developer Mode (or an administrator) to be made: without
+  // it the test is skipped. The server's name cannot be looked up (.invalid), should anything follow one.
+  const linkHome = process.platform === "win32" ? mkdtempSync(join(tmpdir(), "switchyard-netlink-")) : "";
+  const canLink = (() => {
+    if (!linkHome) return false;
+    try {
+      symlinkSync("\\\\switchyard-test.invalid\\share", join(linkHome, "unc"), "dir");
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  test.skipIf(!canLink)("a link or junction that leads to another computer is not followed", async () => {
+    const root = project({ "real/in.txt": "inside", "plain.txt": "plain" });
+    const link = (target: string, name: string, kind: "dir" | "junction" = "dir") => symlinkSync(target, join(root, name), kind);
+    link("\\\\switchyard-test.invalid\\share", "unc");
+    link("\\\\?\\UNC\\switchyard-test.invalid\\share", "device-unc");
+    link("//switchyard-test.invalid/share", "slashes");
+    // A local junction to a folder that holds a link to a share, and a link that leads to one by way of a relative link.
+    symlinkSync("\\\\switchyard-test.invalid\\share", join(root, "real", "deep"), "dir");
+    link(join(root, "real"), "junction", "junction");
+    link("real\\deep", "relative-deep");
+    // A letter nothing is behind (a share could be mapped to it).
+    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+    const used = dlopen("kernel32.dll", { GetLogicalDrives: { args: [], returns: FFIType.u32 } }).symbols.GetLogicalDrives();
+    const free = [..."ZYXWVUTSRQPONMLKJIHGFED"].find((letter) => (used & (1 << (letter.charCodeAt(0) - 65))) === 0)!;
+    link(`${free}:\\shared`, "mapped");
+    // Links that stay on this computer still work.
+    link("real", "relative");
+    link("..\\" + root.split(/[\\/]/).pop() + "\\real", "up-and-back");
+    link("loop-b", "loop-a");
+    link("loop-a", "loop-b");
+    const away = ["unc", "device-unc", "slashes", "junction\\deep", "relative-deep", "relative-deep\\x\\y", "mapped", "loop-a\\x"].map((name) => join(root, name));
+    const home = ["relative\\in.txt", "up-and-back\\in.txt", "junction\\in.txt", "plain.txt", "not-there\\x"].map((name) => join(root, name));
+    const { reachesNetwork } = await import("../src/ide/netlink");
+    const { canonical } = await import("../src/gitops");
+    for (const path of away) {
+      expect(reachesNetwork(path), path).toBe(true);
+      expect(localPath(path), path).toBe(false);
+      // Only resolved, not followed.
+      expect(canonical(path), path).toBe(path);
+    }
+    for (const path of home) {
+      expect(reachesNetwork(path), path).toBe(false);
+      expect(localPath(path), path).toBe(true);
+    }
+    expect(canonical(join(root, "relative", "in.txt"))).toBe(join(realpathSync.native(root), "real", "in.txt"));
+    // Through the editor: not opened, not read, and left out of the folder's list.
+    const { get, post } = service(root);
+    for (const path of away) {
+      expect(await status(post("/workspace/open", { paths: [path] })), path).not.toBe(200);
+      expect(await status(get("/fs/read", { path })), path).toBe(403);
+    }
+    expect((await get("/fs/read", { path: join(root, "relative", "in.txt") })).text).toBe("inside");
+    const names = (await get("/fs/list", { path: root })).entries.map((entry: { name: string }) => entry.name);
+    for (const name of ["unc", "device-unc", "slashes", "mapped"]) expect(names).not.toContain(name);
+    for (const name of ["junction", "relative", "real", "plain.txt"]) expect(names).toContain(name);
+  });
+
   test("a folder that is not there cannot be opened", async () => {
     const { post } = service();
     expect(await status(post("/workspace/open", { paths: [join(tmpdir(), "no-such-folder-here")] }))).not.toBe(200);

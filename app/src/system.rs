@@ -1,5 +1,5 @@
 //! What the app asks of Windows itself: where its own programs are, what kind of drive a letter
-//! names, and opening a folder.
+//! names, whether a link on the way to a path leads to another computer, and opening a folder.
 //!
 //! Windows' programs are started by their full path in Windows' own folder, never by a bare name:
 //! a bare name is looked for in the current folder and on PATH first, both of which whoever
@@ -76,6 +76,100 @@ pub fn local_drive(path: &str) -> bool {
     }
 }
 
+/// How many links one path may pass through before it is taken as a loop (Windows' own limit is 63).
+const MAX_LINKS: usize = 63;
+
+/// The names of a path after its root, with "." left out and ".." taken away by the spelling
+/// alone, as Windows does before it looks at anything.
+fn names(path: &str, before: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = before.to_vec();
+    for name in path.split(['\\', '/']).filter(|name| !name.is_empty() && *name != ".") {
+        if name == ".." {
+            out.pop();
+        } else {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Where a link's target starts: a drive's root (`C:\`) or a local volume's (`\\?\Volume{...}\`),
+/// with the names after it; None when it is on another computer (`\\server`, `\\?\UNC\`, a mapped
+/// drive) or a form that is not plainly a local folder. `root` and `before` are where the link is,
+/// for a target spelled relative to it.
+fn link_target(link: &str, root: &str, before: &[String]) -> Option<(String, Vec<String>)> {
+    let bytes = link.as_bytes();
+    let slash = |at: usize| matches!(bytes.get(at), Some(b'\\' | b'/'));
+    // The device and NT forms: \\?\, \\.\, \??\.
+    let device = slash(0) && slash(3) && ((slash(1) && matches!(bytes.get(2), Some(b'?' | b'.'))) || bytes.get(1..3) == Some(b"??"));
+    if device {
+        let inner = &link[4..];
+        let ib = inner.as_bytes();
+        if ib.len() >= 2 && ib[0].is_ascii_alphabetic() && ib[1] == b':' && matches!(ib.get(2), None | Some(b'\\' | b'/')) {
+            return link_target(inner, root, before);
+        }
+        if let Some(end) = inner.strip_prefix("Volume{").and_then(|rest| rest.find('}')).map(|at| at + "Volume{".len() + 1) {
+            let id = &inner[7..end - 1];
+            if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && matches!(ib.get(end), None | Some(b'\\' | b'/')) {
+                return Some((format!(r"\\?\{}\", &inner[..end]), names(&inner[end..], &[])));
+            }
+        }
+        return None;
+    }
+    if slash(0) && slash(1) {
+        return None;
+    }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // "C:folder" is relative to a current folder on that drive, which a link has none of.
+        if !(bytes.len() == 2 || slash(2)) || !local_drive(link) {
+            return None;
+        }
+        return Some((format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()), names(&link[2..], &[])));
+    }
+    if slash(0) {
+        return Some((root.to_string(), names(link, &[])));
+    }
+    Some((root.to_string(), names(link, before)))
+}
+
+/// True when the path, or a link or junction on the way to it, leads to another computer: a drive
+/// that is not this computer's own, or a link whose target is a share (`\\server\share`,
+/// `\\?\UNC\`, a mapped drive). Following such a link, even to see whether a folder is there, makes
+/// Windows sign in to that server with the user's account, so no link is followed to find out:
+/// each is read where it is (`symlink_metadata` and `read_link` open the link itself). A path whose
+/// rest is not there is judged by the part that is. The same rule as `reachesNetwork` in
+/// src/ide/netlink.ts.
+pub fn reaches_network(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')) || !local_drive(path) {
+        return true;
+    }
+    let mut root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+    let mut done: Vec<String> = Vec::new();
+    let mut rest: std::collections::VecDeque<String> = names(&path[3..], &[]).into();
+    let mut links = 0;
+    while let Some(name) = rest.pop_front() {
+        let here = PathBuf::from(format!("{root}{}", done.iter().chain(std::iter::once(&name)).cloned().collect::<Vec<_>>().join("\\")));
+        let Ok(meta) = std::fs::symlink_metadata(&here) else { return false };
+        if !meta.file_type().is_symlink() {
+            done.push(name);
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return true;
+        }
+        let Ok(to) = std::fs::read_link(&here) else { return true };
+        let Some((next_root, next_names)) = link_target(&to.to_string_lossy(), &root, &done) else { return true };
+        root = next_root;
+        for name in next_names.into_iter().rev() {
+            rest.push_front(name);
+        }
+        done.clear();
+    }
+    false
+}
+
 /// Opens a folder in Explorer through the shell, as a double-click would. Handed to Explorer as
 /// an argument instead, a path is read by Explorer's own rules, where a comma separates options:
 /// a folder named `x,calc.exe` could make it open something else.
@@ -121,5 +215,56 @@ mod tests {
         assert!(!local_drive(&format!("{unused}:\\work")), "{unused}:");
         assert!(!local_drive(r"\\server\share"));
         assert!(!local_drive(""));
+    }
+
+    #[test]
+    fn a_link_target_on_another_computer_is_told_by_its_spelling() {
+        let before = vec!["work".to_string(), "x".to_string()];
+        for link in [r"\\server\share", "//server/share", r"\\?\UNC\server\share", r"\??\UNC\server\share", r"\\.\UNC\server\share", r"\\?\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x", "C:folder"] {
+            assert!(link_target(link, r"C:\", &before).is_none(), "{link}");
+        }
+        assert_eq!(link_target(r"\\?\C:\real\..\other", r"D:\", &before), Some((r"C:\".to_string(), vec!["other".to_string()])));
+        assert_eq!(link_target(r"..\y", r"C:\", &before), Some((r"C:\".to_string(), vec!["work".to_string(), "y".to_string()])));
+        assert_eq!(link_target(r"\top", r"C:\", &before), Some((r"C:\".to_string(), vec!["top".to_string()])));
+        let volume = r"\\?\Volume{0a1b2c3d-0000-0000-0000-100000000000}\data";
+        assert_eq!(link_target(volume, r"C:\", &before), Some((r"\\?\Volume{0a1b2c3d-0000-0000-0000-100000000000}\".to_string(), vec!["data".to_string()])));
+    }
+
+    /// Directory links to a share need Developer Mode (or an administrator) to be made: without it
+    /// the part with links is skipped. The server's name cannot be looked up (.invalid).
+    #[test]
+    #[cfg(windows)]
+    fn a_link_or_junction_that_leads_to_another_computer_is_not_followed() {
+        use std::os::windows::fs::symlink_dir;
+        let root = std::env::temp_dir().join(format!("switchyard-netlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("in.txt"), "inside").unwrap();
+        let at = |name: &str| root.join(name).to_string_lossy().to_string();
+        assert!(!reaches_network(&at(r"real\in.txt")));
+        assert!(!reaches_network(&at(r"not-there\x")));
+        if symlink_dir(r"\\switchyard-test.invalid\share", root.join("unc")).is_err() {
+            eprintln!("skipped: this account cannot make directory links (Developer Mode is off)");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        symlink_dir(r"\\?\UNC\switchyard-test.invalid\share", root.join("device-unc")).unwrap();
+        symlink_dir(r"\\switchyard-test.invalid\share", root.join("real").join("deep")).unwrap();
+        symlink_dir(r"real\deep", root.join("relative-deep")).unwrap();
+        symlink_dir("real", root.join("relative")).unwrap();
+        symlink_dir("loop-b", root.join("loop-a")).unwrap();
+        symlink_dir("loop-a", root.join("loop-b")).unwrap();
+        // A junction to a local folder that holds a link to a share.
+        let made = std::process::Command::new(system_program("cmd.exe")).args(["/d", "/c", "mklink", "/J"]).arg(root.join("junction")).arg(root.join("real")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        for name in ["unc", r"unc\x", "device-unc", r"real\deep", r"junction\deep\x", "relative-deep", r"loop-a\x"] {
+            assert!(reaches_network(&at(name)), "{name}");
+            assert!(!crate::drive_path(&at(name)), "{name}");
+        }
+        for name in [r"relative\in.txt", r"junction\in.txt", "real"] {
+            assert!(!reaches_network(&at(name)), "{name}");
+            assert!(crate::drive_path(&at(name)), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

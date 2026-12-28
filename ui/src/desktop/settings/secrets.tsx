@@ -14,7 +14,7 @@ import type { SecretKind, SecretMeta, SecretRequest } from "../../../../src/tool
 import { said } from "./access";
 import { LimitField, useNames, type NameLists } from "./access-parts";
 import { Section, TagInput } from "./fields";
-import { useScreenShield } from "./shield";
+import { shieldWait, useScreenShield } from "./shield";
 
 /** One secret as GET /tools/area/secrets/list has it. `stored` is false when Windows no longer has the value. */
 type Secret = SecretMeta & { stored: boolean };
@@ -27,21 +27,27 @@ const KINDS: Record<SecretKind, string> = { password: "Password", api_key: "API 
 function ValueField({ label, input, onFilled }: { label: string; input: RefObject<HTMLInputElement | null>; onFilled: (filled: boolean) => void }) {
   const id = useId();
   const [lines, setLines] = useState(false);
-  // The field's own button can show what is typed: no screen picture shows the window meanwhile.
-  useScreenShield();
-  // Nothing typed stays behind when the dialog goes away.
-  useEffect(() => { const field = input.current; return () => { if (field) field.value = ""; }; }, [input]);
+  // The field's own button can show what is typed: no screen picture shows the window meanwhile,
+  // and the field is there only once the window is hidden from them.
+  const shield = useScreenShield();
+  const shown = shield === "hidden";
+  // Nothing typed stays behind when the dialog goes away. Run again when the field appears.
+  useEffect(() => { const field = input.current; return () => { if (field) field.value = ""; }; }, [input, shown]);
   return (
     <div className="field">
       <label className="label" htmlFor={id}>{label}</label>
-      <input id={id} ref={input} type="password" autoComplete="new-password" spellCheck={false} onInput={(event) => onFilled(event.currentTarget.value.length > 0)}
-        onPaste={(event) => {
-          // The field would join the lines without a word, and a key file stored that way no longer works.
-          const several = /[\r\n]/.test(event.clipboardData.getData("text").trim());
-          if (several) event.preventDefault();
-          setLines(several);
-        }} />
-      <span className={`help${lines ? " error-text" : ""}`}>{lines ? "That has more than one line, which cannot be stored here." : "At least 4 characters. Kept by Windows, and not shown again."}</span>
+      {shown ? (
+        <>
+          <input id={id} ref={input} type="password" autoComplete="new-password" spellCheck={false} onInput={(event) => onFilled(event.currentTarget.value.length > 0)}
+            onPaste={(event) => {
+              // The field would join the lines without a word, and a key file stored that way no longer works.
+              const several = /[\r\n]/.test(event.clipboardData.getData("text").trim());
+              if (several) event.preventDefault();
+              setLines(several);
+            }} />
+          <span className={`help${lines ? " error-text" : ""}`}>{lines ? "That has more than one line, which cannot be stored here." : "At least 4 characters. Kept by Windows, and not shown again."}</span>
+        </>
+      ) : <span className={`help${shield === "failed" ? " error-text" : ""}`}>{shieldWait(shield)}</span>}
     </div>
   );
 }

@@ -67,8 +67,13 @@ test("a release builds from the lock files alone: no cache is restored and nothi
 test("the signing keys reach only the sign job, in the release environment, which signs files it has checked", () => {
   const release = read(".github/workflows/release.yml");
   const [test, build, sign, publish] = ["test", "build", "sign", "publish"].map((name) => job(release, name));
-  // The release environment for a tag; a dry run has none, and so no key.
-  expect(sign).toContain("    environment: ${{ github.event_name == 'push' && 'release' || '' }}\n");
+  // The release environment for a tag, named plainly; the dry run's sign job has none, and so no key.
+  expect(sign).toContain("    if: github.event_name == 'push'\n");
+  expect(sign).toContain("    environment: release\n");
+  const dry = job(release, "sign-dry-run");
+  expect(dry).toContain("    if: github.event_name == 'workflow_dispatch'\n");
+  expect(dry).not.toContain("environment");
+  expect(dry).not.toMatch(/secrets\./);
   // The keys are named in the sign job alone; publish has only its own token.
   for (const other of [test!, build!]) expect(other).not.toMatch(/secrets\./);
   expect(publish!.match(/secrets\.[A-Z_]+/g) ?? []).toEqual(["secrets.GITHUB_TOKEN"]);
@@ -154,6 +159,17 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   }
   const publish = jobs.publish!;
   expect(publish.if).toBe(tag);
+  // The dry run signs in a job of its own with the sign job's very steps, permissions, outputs and
+  // variables (YAML aliases), and no environment.
+  expect(jobs.sign!.if).toBe(tag);
+  const signDry = jobs["sign-dry-run"]!;
+  expect(signDry.if).toBe(dry);
+  expect(signDry.environment).toBeUndefined();
+  expect(needsOf(signDry).sort()).toEqual(needsOf(jobs.sign!).sort());
+  for (const key of ["steps", "permissions", "outputs", "env"] as const) expect(signDry[key], key).toEqual(jobs.sign![key]);
+  expect(read(".github/workflows/release.yml")).toContain("    steps: *sign-steps\n");
+  // A dry run started on a tag never shares a queue with that tag's release.
+  expect(read(".github/workflows/release.yml")).toContain("  group: release-${{ github.event_name }}-${{ github.ref }}\n");
   // The sign job's dry-run steps: a throwaway Android key, certificate and update key, and the same bundle step.
   const sign = jobs.sign!;
   const dryRun = sign.steps.filter((step) => step.if === dry);
@@ -202,6 +218,39 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
 });
 
+// A SHA-256 taken before the last change to a file would list a file that is not the one released.
+test("nothing changes a release's files after their SHA-256 values are taken", () => {
+  const { jobs } = workflow();
+  const publish = jobs.publish!;
+  const sums = publish.steps.findIndex((step) => step.name === "Write SHA256SUMS");
+  const latest = publish.steps.findIndex((step) => step.name === "Write latest.json");
+  expect(latest).toBeGreaterThanOrEqual(0);
+  expect(sums).toBeGreaterThan(latest);
+  // The update's notes go into latest.json in the step that writes it, before SHA256SUMS.
+  expect(publish.steps[latest]!.run).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
+  expect(publish.steps.filter((step) => step.run?.includes("update-notes.py")).length).toBe(1);
+  // After SHA256SUMS, release/ is only read: hashed into a file elsewhere, or uploaded.
+  const reads = [/^\(cd release && sha256sum -b -- [^)]+\) > "\$RUNNER_TEMP\/[a-z.]+"$/, /^gh release (upload|create) "\$GITHUB_REF_NAME" release\/\* --repo /];
+  for (const step of publish.steps.slice(sums + 1)) {
+    if (step.uses) expect(step.uses).toStartWith("actions/attest-build-provenance@");
+    for (const line of (step.run ?? "").split("\n").map((one) => one.trim())) {
+      if (!/\brelease\/|cd release\b|latest\.json|SHA256SUMS/.test(line) || line.startsWith("#")) continue;
+      expect(reads.some((read) => read.test(line)), `${step.name}: ${line}`).toBe(true);
+    }
+  }
+  // The provenance is recorded after the last change too, from the files as they are then.
+  expect(publish.steps.findIndex((step) => step.uses?.startsWith("actions/attest-build-provenance@"))).toBeGreaterThan(sums);
+  // In the sign job, release/ is filled in one step; its SHA-256 values come after, and then only the upload.
+  for (const name of Object.keys(jobs).filter((one) => one.startsWith("sign"))) {
+    const sign = jobs[name]!;
+    const hashes = sign.steps.findIndex((step) => step.id === "hashes");
+    const writers = sign.steps.map((step, at) => (/release\/|Directory release/.test(step.run ?? "") ? at : -1)).filter((at) => at >= 0);
+    expect(writers.length, name).toBeGreaterThan(0);
+    expect(hashes, name).toBeGreaterThan(Math.max(...writers));
+    expect(sign.steps.slice(hashes + 1).map((step) => step.uses?.split("@")[0]), name).toEqual(["actions/upload-artifact"]);
+  }
+});
+
 test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {
   const release = read(".github/workflows/release.yml");
   // A cache entry missing from the tag's own scope would be looked up in the default branch's.
@@ -233,8 +282,8 @@ test("files go from job to job only as this run's artifacts, named by the attemp
       }
     }
   }
-  expect(uploads.sort()).toEqual(["build", "sign", "tauri-cli"]);
-  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli"]);
+  expect(uploads.sort()).toEqual(["build", "sign", "sign-dry-run", "tauri-cli"]);
+  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli", "sign-dry-run <- build", "sign-dry-run <- tauri-cli"]);
 });
 
 test("the signatures are checked against the project's own certificate, named once", () => {
@@ -321,6 +370,12 @@ $results | ConvertTo-Json -Compress
   expect(results.windows).toStartWith("refused: powershell.exe is signed by another certificate");
   expect(results.wrongThumbprint).toStartWith("refused: signed.ps1 is signed by another certificate");
   expect(results.notAThumbprint).toStartWith("refused: The expected thumbprint is not a SHA-1 thumbprint");
+  // UnknownError is taken only when Windows' own verdict is that the root alone is untrusted: a
+  // broken timestamp countersignature is UnknownError too (TRUST_E_COUNTER_SIGNER, 0x80096003),
+  // which a signature made here without a timestamp cannot show, so the rule is checked as written.
+  const script = read("tools/check-signed.ps1");
+  expect(script).toContain("$CERT_E_UNTRUSTEDROOT = 0x800B0109");
+  expect(script).toContain('if ($signature.Status -ne "UnknownError" -or $verdict -ne $CERT_E_UNTRUSTEDROOT) {');
 }, 60_000);
 
 /** The publish job's own lines that decide whether this release is the latest, run with a `gh` that lists `released`. */
@@ -372,7 +427,6 @@ const notesOf = (markdown: string): string => {
 };
 
 test.skipIf(!python)("the update's notes are the first paragraph, cut after a whole sentence", () => {
-  expect(read(".github/workflows/release.yml")).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
   expect(notesOf("Short and **clear**.\nSecond line.\n\n### Fixed\n- a thing\n")).toBe("Short and clear. Second line.");
   const long = `${"This sentence is about forty characters. ".repeat(20)}`;
   const cut = notesOf(long);

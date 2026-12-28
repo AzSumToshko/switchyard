@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import { basename, dirname, extname, join } from "node:path";
 import type { GitRunner } from "./gitrun";
 import type { Recycle } from "./recycle";
+import { reachesNetwork } from "./netlink";
 import { IdeError, within, type Workspace } from "./workspace";
 
 /** Larger text files are not opened for editing: the editor holds a file whole, and so does every save. */
@@ -321,6 +322,8 @@ export class Files {
       let dir = item.isDirectory();
       const link = item.isSymbolicLink();
       if (link) {
+        // A link to another computer is left out: finding out what it is would sign in there.
+        if (reachesNetwork(join(path, item.name))) continue;
         try {
           dir = statSync(join(path, item.name)).isDirectory();
         } catch {

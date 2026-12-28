@@ -31,10 +31,12 @@ name: Release
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 #
 # A dry run (Actions, Release, Run workflow, on any branch) goes through the same jobs and steps,
-# so a broken sign job shows before a tag is pushed. It signs with a certificate, an Android key
-# and an update key made in the job and thrown away; it uses no secret and no environment, skips
-# the checks that only a tag can pass, and publishes nothing (the publish job does not run, and no
-# job that runs can write to the repository). What it built stays a day as the run's artifacts.
+# so a broken sign job shows before a tag is pushed. Its sign job is sign-dry-run, which runs the
+# sign job's own steps (a YAML alias of them) without the release environment. It signs with a
+# certificate, an Android key and an update key made in the job and thrown away; it uses no secret
+# and no environment, skips the checks that only a tag can pass, and publishes nothing (the publish
+# job does not run, and no job that runs can write to the repository). What it built stays a day
+# as the run's artifacts.
 on:
   push:
     tags: ["v*"]
@@ -42,8 +44,10 @@ on:
 
 permissions: {}
 
+# A dry run has a group of its own: started on a tag, it must never wait in a release's place or
+# push a waiting release out of the queue.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -205,26 +209,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # A tag's sign job. The dry run's is sign-dry-run, below, with the same steps and no environment.
   sign:
     needs: [build, tauri-cli]
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 30
     # The signing keys are secrets of this environment alone, which only a v* tag may use, and
-    # only after the owner approves. A dry run has no environment, and so no key.
-    environment: ${{ github.event_name == 'push' && 'release' || '' }}
-    permissions:
+    # only after the owner approves. Named plainly: what an empty name does is not documented.
+    environment: release
+    permissions: &sign-permissions
       contents: read
-    env:
+    env: &sign-env
       # The code-signing certificate releases are signed with: the project's own, self-signed
       # (CN=Switchyard, O=Switchyard (self-signed)). Named in this one place in the workflow, and as
       # bundle.windows.certificateThumbprint in app/tauri.conf.json, where the bundler reads it (a
       # test keeps the two equal). Signing through SignPath Foundation will replace it.
       CODE_SIGNING_THUMBPRINT: 8FBD897C426950A02F65232DB0A6BB9124A67CEE
-    outputs:
+    outputs: &sign-outputs
       artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
       daemon: ${{ steps.hashes.outputs.daemon }}
-    steps:
+    # The dry run runs these same steps (sign-dry-run). A step for a tag alone, or for a dry run
+    # alone, says so in its `if`.
+    steps: &sign-steps
       # For the app's configuration, icons, installer hooks and the files the installer carries.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -426,6 +434,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The dry run's sign job: the sign job's steps, permissions and outputs (YAML aliases, so the two
+  # cannot drift apart), with no environment and so no key. The steps that use a key run only for
+  # a tag; the dry run's own steps make throwaway keys.
+  sign-dry-run:
+    needs: [build, tauri-cli]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions: *sign-permissions
+    env: *sign-env
+    outputs: *sign-outputs
+    steps: *sign-steps
+
   publish:
     needs: sign
     # A dry run publishes nothing.
@@ -459,10 +480,16 @@ jobs:
           ls -1 | sort > "$RUNNER_TEMP/here.txt"
           diff "$RUNNER_TEMP/named.txt" "$RUNNER_TEMP/here.txt" || { echo "The files are not the ones the sign job signed."; exit 1; }
           sha256sum -c --strict "$RUNNER_TEMP/expected.txt"
-      # What the desktop app's updater reads: the version, where the installer is and its signature.
+      # What the desktop app's updater reads: the version, where the installer is, its signature, and
+      # the notes its update offer shows: the first paragraph of this version's section of the
+      # changelog (tools/lib/update-notes.py), which is also the release page. Written whole here,
+      # before SHA256SUMS, so that no file of the release changes after its SHA-256 is taken.
       - name: Write latest.json
         shell: bash
         run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See the changelog." > notes.md
           setup=$(cd release && ls *-setup.exe)
           python - "$setup" <<'PY'
           import datetime, json, os, sys
@@ -479,7 +506,10 @@ jobs:
           }
           json.dump(data, open("release/latest.json", "w", encoding="utf-8"), indent=2)
           PY
+          python tools/lib/update-notes.py release/latest.json notes.md
+          cat release/latest.json
       # Every file of the release, listed with its SHA-256, so a download can be checked by hand.
+      # The last thing written into release/: every step after this one only reads it.
       - name: Write SHA256SUMS
         shell: bash
         run: |
@@ -502,18 +532,14 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/provenance.txt
-      # This version's section of the changelog is the release page; the app's update offer shows its
-      # first paragraph (tools/lib/update-notes.py). The repository is public, so GitHub's own
-      # "Source code" archives of the tag are this version's complete source, as the GPL asks.
+      # This version's section of the changelog (notes.md, from the latest.json step) is the release
+      # page. The repository is public, so GitHub's own "Source code" archives of the tag are this
+      # version's complete source, as the GPL asks.
       - name: Make the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "See the changelog." > notes.md
-          python tools/lib/update-notes.py release/latest.json notes.md
           cp notes.md page.md
           printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
           # Marked as the latest release only when no published release has a higher version: the app's
