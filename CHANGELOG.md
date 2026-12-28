@@ -2,7 +2,7 @@
 
 ## 0.23.2
 
-A seventh and an eighth review looked again for every way around what Switchyard promises; this
+A seventh, an eighth and a ninth review looked again for every way around what Switchyard promises; this
 release closes what they found. Phones pair again once (see below).
 
 ### Asking before acting
@@ -30,7 +30,9 @@ release closes what they found. Phones pair again once (see below).
 - Excel workbooks open with links and calculation held, and are refused before calculating when a
   formula reaches the network or runs programs.
 - A program can't start a task early that you scheduled to act without asking, or make a commit
-  message with a helper agent, and a form it fills in no longer closes your open dialogs.
+  message with a helper agent. A form it fills in never closes your open dialogs or takes your
+  typing, can't be started for a moment, and stays marked as a program's until you press
+  "It's mine now".
 
 ### Git
 - Switchyard's own git work (isolated copies, reports, cleanup) never runs filter programs a
@@ -55,14 +57,21 @@ release closes what they found. Phones pair again once (see below).
 - The screen picture from the phone goes through the same password-window check, answers reach the
   phone with keys hidden, and the widget's Continue asks first.
 - Turning off "Ask me before it acts" on the phone never approves a request the phone couldn't show
-  whole, and isn't offered for work started outside the app. The phone server answers only devices
+  whole, and isn't offered for work started outside the app. Every way the phone answers (the
+  page, notifications, voice) allows one request at a time, and only what it showed whole,
+  including questions about using a stored secret. The phone server answers only devices
   on your tailnet, never this computer or a virtual machine on it.
 
 ### Safer starts and folders
-- Folders must be on a local drive: mapped network drives and links that lead to a share are
-  refused like network paths, and routes that only look at a folder check that first.
+- Folders must be on a local drive: mapped network drives, links that lead to a share (however the
+  path is spelled) and parts of a path that can't be read are refused like network paths, and
+  routes that only look at a folder check that first. The editor's own git never runs a
+  repository's filter programs when it only reads.
 - Redaction knows Docker's and npm's stored logins, .netrc passwords and auth headers in JSON and
-  Python, and every rule is timed against hostile input so no text can stall the service.
+  Python, and .netrc entries however they are shown. Every rule, and the check on text a schedule's
+  event brings in, is timed against hostile input so no text can stall the service.
+- The pairing code and secret fields show only after Windows has confirmed the window is hidden
+  from screen pictures, and no secret field has a button that shows its value.
 - The app starts system programs from the Windows folder by full path, opens folders without
   going through Explorer's command line, and accepts only updates whose signature names their
   version.
