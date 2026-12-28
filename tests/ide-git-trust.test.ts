@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test }
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configKey, filterGuardKept } from "../src/gitguard";
 import { GIT_OFF_TEXT } from "../src/ide/gitrun";
 import { AGENT_OFF_TEXT, IdeService } from "../src/ide/service";
 import { NOT_TRUSTED } from "../src/ide/trust";
@@ -486,5 +487,73 @@ permissions = "allow"
     expect((await call("POST", `/tasks/${before.data.id}/message`, { message: "FAKE say more" })).status).toBe(200);
     expect((await finished(before.data.id)).status).toBe("done");
     expect((await call("GET", `/ide/git/status?root=${encodeURIComponent(root)}`)).status).toBe(200);
+  });
+});
+
+// Round 10: the editor's reads listed the repository's filters each time, which doubled what a read
+// cost. The list is kept now, but only while every config file git could read it from is unchanged.
+describe("the list of filters kept between reads", () => {
+  const drivers = (entries: Record<string, string>) => Object.values(entries).filter((value) => value.startsWith("filter.")).sort();
+  const env = () => ({ ...process.env, ...OWN_ENV });
+
+  test("is read again as soon as a config file changes, in the repository, a worktree or a folder above", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-kept-"));
+    git(root, "init", "-q", "-b", "main");
+    git(root, "config", "user.name", "Test");
+    git(root, "config", "user.email", "test@example.invalid");
+    writeFileSync(join(root, "a.txt"), "a\n");
+    git(root, "add", "a.txt");
+    git(root, "commit", "-q", "-m", "one");
+    const spawn = spyOn(Bun, "spawn");
+    try {
+      expect(drivers(await filterGuardKept(root, env()))).toEqual([]);
+      const first = spawn.mock.calls.length;
+      expect(first).toBeGreaterThan(0);
+      // Nothing changed: no git is started for the list.
+      expect(drivers(await filterGuardKept(root, env()))).toEqual([]);
+      expect(spawn.mock.calls.length).toBe(first);
+      // A filter added to .git/config is seen at once, never the list kept from before.
+      git(root, "config", "filter.one.clean", "x");
+      expect(drivers(await filterGuardKept(root, env()))).toContain("filter.one.clean");
+      // From a folder below, with an empty .git folder in it that git passes over: the same.
+      const sub = join(root, "sub");
+      mkdirSync(join(sub, ".git"), { recursive: true });
+      expect(drivers(await filterGuardKept(sub, env()))).toContain("filter.one.clean");
+      git(root, "config", "filter.two.smudge", "y");
+      expect(drivers(await filterGuardKept(sub, env()))).toContain("filter.two.smudge");
+      // A linked worktree reads the shared config and its own.
+      const linked = join(mkdtempSync(join(tmpdir(), "switchyard-kept-wt-")), "wt");
+      git(root, "worktree", "add", "-q", linked);
+      expect(drivers(await filterGuardKept(linked, env()))).toContain("filter.two.smudge");
+      git(root, "config", "filter.three.process", "z");
+      expect(drivers(await filterGuardKept(linked, env()))).toContain("filter.three.process");
+      git(root, "config", "extensions.worktreeConfig", "true");
+      git(linked, "config", "--worktree", "filter.four.clean", "w");
+      expect(drivers(await filterGuardKept(linked, env()))).toContain("filter.four.clean");
+      // A filter given in the environment is part of what is compared too.
+      expect(drivers(await filterGuardKept(root, { ...env(), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "filter.five.clean", GIT_CONFIG_VALUE_0: "v" }))).toContain("filter.five.clean");
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
+  test("a config that pulls in another file is never kept, and a key changes with the text, not the time", () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-kept-inc-"));
+    git(root, "init", "-q", "-b", "main");
+    const key = configKey(root, env());
+    expect(key).toBeDefined();
+    expect(configKey(root, env())).toBe(key!);
+    const config = join(root, ".git", "config");
+    const text = readFileSync(config, "utf8");
+    // The same length and time, other text.
+    const changed = text.replace("bare = false", "bare = fals0");
+    writeFileSync(config, changed);
+    const at = new Date(Date.now() - 60_000);
+    utimesSync(config, at, at);
+    expect(configKey(root, env())).not.toBe(key);
+    writeFileSync(config, `${text}[include]\n\tpath = ../more.cfg\n`);
+    expect(configKey(root, env())).toBeUndefined();
+    writeFileSync(config, `${text}[includeIf "gitdir:x/"]\n\tpath = ../more.cfg\n`);
+    expect(configKey(root, env())).toBeUndefined();
   });
 });

@@ -319,7 +319,9 @@ export class GitRunner {
     // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
     // report as a change in git and the interface would answer by reading the status again.
     const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", ...options.env };
-    const guarded = USERS_OWN.has(commandOf(args) ?? "") ? env : await guardedEnv(cwd, args, noFsmonitor(env));
+    // The list of filters is kept while the repository's config files stay as they were (configKey):
+    // the editor reads often, and listing them each time doubled what a read cost.
+    const guarded = USERS_OWN.has(commandOf(args) ?? "") ? env : await guardedEnv(cwd, args, noFsmonitor(env), true);
     // The trust may have been taken back while the settings were read.
     this.require(root);
     return Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr, stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true, env: guarded });

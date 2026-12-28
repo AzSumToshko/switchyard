@@ -11,6 +11,8 @@
 // External diffs and diff drivers are kept out by --no-ext-diff and --no-textconv on every command
 // that compares; hooks by an empty hooks folder (src/worktree.ts noHooks). The user's own commits
 // (src/gitops.ts) keep the repository's filters and hooks, as a commit at the command line would.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 /**
  * Commands that never pass a file of the working tree through its filters: they read commits and
@@ -80,6 +82,11 @@ const failed = (code: number | null, err: string) => new GitGuardError(`Git coul
 
 /** The settings that empty the repository's own filter drivers, for one git in `cwd`. */
 export async function filterGuard(cwd: string, env: Record<string, string | undefined>): Promise<Record<string, string>> {
+  return entriesFor(await filterList(cwd, env), env);
+}
+
+/** What git lists of the filter settings in `cwd` (git config -z --show-scope output). */
+async function filterList(cwd: string, env: Record<string, string | undefined>): Promise<string> {
   let child: ReturnType<typeof Bun.spawn>;
   try {
     child = Bun.spawn(LIST, { cwd, env: env as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: LIST_TIMEOUT_MS });
@@ -89,7 +96,7 @@ export async function filterGuard(cwd: string, env: Record<string, string | unde
   const [out, err, code] = await Promise.all([new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text(), child.exited]);
   // Code 1 is "no such settings". Anything else means the config could not be read.
   if (code !== 0 && (code !== 1 || child.signalCode)) throw failed(code, err);
-  return entriesFor(out, env);
+  return out;
 }
 
 /** filterGuard, for the daemon's few blocking git calls. */
@@ -105,9 +112,99 @@ export function filterGuardSync(cwd: string, env: Record<string, string | undefi
   return entriesFor(decode(result.stdout as Uint8Array), env);
 }
 
-/** `env` for running git with `args` in `cwd`: with the repository's filter drivers emptied when the command may use them. */
-export async function guardedEnv(cwd: string, args: string[], env: Record<string, string | undefined> = process.env): Promise<Record<string, string | undefined>> {
-  return touchesFiles(args) ? { ...env, ...(await filterGuard(cwd, env)) } : env;
+// ---------------- the list kept between calls ----------------
+//
+// The editor reads a repository many times a second (a file's text at HEAD, the status), and
+// listing the filters doubled what each read cost. So the list may be kept, for as long as nothing
+// git would read it from has changed: every config file a repository at or above the folder could
+// have, compared by its whole text, and the GIT_ settings of the environment. A config that pulls
+// in another file (include, includeIf) is never kept, since that file could change unseen.
+
+/** Lists kept, by what they were read from (configKey). */
+const kept = new Map<string, string>();
+const MAX_KEPT = 200;
+/** A config file longer than this is not compared: the list is read anew. */
+const MAX_CONFIG_BYTES = 1_000_000;
+
+/** A file's text, "" when there is none; undefined when it is there but cannot be read, or is too long. */
+function textOf(path: string): string | undefined {
+  let facts: ReturnType<typeof statSync>;
+  try {
+    facts = statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+  if (!facts) return "";
+  if (!facts.isFile()) return facts.isDirectory() ? "\0folder" : undefined;
+  if (facts.size > MAX_CONFIG_BYTES) return undefined;
+  try {
+    return readFileSync(path, "latin1");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What git's list of filter settings in `cwd` is read from, as one key; undefined when it cannot
+ * all be told (a file that cannot be read, a config that includes another). Every folder from `cwd`
+ * up to the drive's root is looked at, not only the first with a .git: git passes over a .git that
+ * is not a repository, and a bare repository is found by its own files. More files than git reads
+ * only make the key change more often.
+ */
+export function configKey(cwd: string, env: Record<string, string | undefined>): string | undefined {
+  const parts: string[] = [];
+  for (const [name, value] of Object.entries(env)) if (/^GIT_/i.test(name) && value !== undefined) parts.push(`${name}=${value}`);
+  parts.sort();
+  const add = (path: string): boolean => {
+    const text = textOf(path);
+    if (text === undefined || /include/i.test(text)) return false;
+    parts.push(`${path}\0${text}`);
+    return true;
+  };
+  /** A git folder's own config files, and those of the folder it shares its settings with. */
+  const gitFolder = (dir: string): boolean => {
+    if (!add(join(dir, "config")) || !add(join(dir, "config.worktree")) || !add(join(dir, "commondir"))) return false;
+    const common = textOf(join(dir, "commondir"))?.trim();
+    return !common || common === "\0folder" || (add(join(resolve(dir, common), "config")) && add(join(resolve(dir, common), "config.worktree")));
+  };
+  for (let at = resolve(cwd); ; at = dirname(at)) {
+    // The folder itself as a bare repository: git takes it for one only with a HEAD.
+    if (existsSync(join(at, "HEAD")) && !gitFolder(at)) return undefined;
+    const dot = join(at, ".git");
+    const text = textOf(dot);
+    if (text === undefined) return undefined;
+    if (text === "\0folder") {
+      if (!gitFolder(dot)) return undefined;
+    } else if (text) {
+      parts.push(`${dot}\0${text}`);
+      const named = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+      if (named && !gitFolder(isAbsolute(named) ? named : resolve(at, named))) return undefined;
+    }
+    if (dirname(at) === at) break;
+  }
+  return `${Bun.hash(parts.join("\0\0"))}:${parts.length}`;
+}
+
+/**
+ * filterGuard, with the list kept between calls for as long as nothing it is read from has
+ * changed (configKey). For the editor, which reads one repository many times.
+ */
+export async function filterGuardKept(cwd: string, env: Record<string, string | undefined>): Promise<Record<string, string>> {
+  const key = configKey(cwd, env);
+  const known = key === undefined ? undefined : kept.get(key);
+  if (known !== undefined) return entriesFor(known, env);
+  const listed = await filterList(cwd, env);
+  if (key !== undefined) {
+    if (kept.size >= MAX_KEPT) kept.clear();
+    kept.set(key, listed);
+  }
+  return entriesFor(listed, env);
+}
+
+/** `env` for running git with `args` in `cwd`: with the repository's filter drivers emptied when the command may use them. `keep`: filterGuardKept. */
+export async function guardedEnv(cwd: string, args: string[], env: Record<string, string | undefined> = process.env, keep = false): Promise<Record<string, string | undefined>> {
+  if (!touchesFiles(args)) return env;
+  return { ...env, ...(await (keep ? filterGuardKept(cwd, env) : filterGuard(cwd, env))) };
 }
 
 /** guardedEnv, blocking. */
