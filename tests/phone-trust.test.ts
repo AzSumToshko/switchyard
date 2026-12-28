@@ -10,7 +10,7 @@ import { defaultConfig, ensureHome } from "../src/config";
 import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
 import { phoneMayAllow, shownMarks } from "../src/phone-marks";
-import { Remote, fromThisComputer, type RemoteSources } from "../src/remote";
+import { Remote, fromThisComputer, notAPhone, type RemoteSources } from "../src/remote";
 
 setDefaultTimeout(60_000);
 ensureHome();
@@ -227,6 +227,15 @@ describe("a phone's pairing, held to its own page", () => {
       // The page itself, and a report opened as a page of its own, carry no header.
       expect((await get("/")).status).toBe(200);
       expect((await get("/api/tasks/t1/report/file?name=report.html")).status).not.toBe(401);
+      // A report's other files are read with the key, as every call is: the cookie alone reads none of them.
+      for (const name of ["report.json", "shot-1.png", "parts/diff.txt"]) {
+        expect([name, (await get(`/api/tasks/t1/report/file?name=${name}`)).status]).toEqual([name, 401]);
+        expect([name, (await get(`/api/tasks/t1/report/file?name=${name}`, { "x-switchyard-key": key })).status]).not.toEqual([name, 401]);
+      }
+      expect((await get("/api/tasks/t1/report/file?name=report.json&name=report.html")).status).toBe(401);
+      // A cookie of the same name planted from another port of this address, sent first, does not lock the phone out.
+      const planted = await fetch(`${base}/api/state`, { headers: { cookie: `switchyard_session=planted-elsewhere; ${cookie}; switchyard_session=another`, "x-switchyard-key": key } });
+      expect(planted.status).toBe(200);
       // A pairing from before the key: the page sends it to be paired again, and says why.
       delete (phone as any).sessions.at(-1).key;
       const old = await fetch(`${base}/`, { headers: { cookie, "x-switchyard-key": key }, redirect: "manual" });
@@ -246,6 +255,16 @@ describe("a phone's pairing, held to its own page", () => {
     for (const from of ["100.64.0.9", "100.101.102.103"]) expect([from, fromThisComputer(from, "100.64.0.7", interfaces)]).toEqual([from, false]);
     // Served on loopback, only in tests, the computer is all there is.
     expect(fromThisComputer("127.0.0.1", "127.0.0.1", interfaces)).toBe(false);
+  });
+
+  test("only another device of the tailnet can be a phone: not a guest of this computer, nor anything outside the tailnet", () => {
+    const interfaces = { Ethernet: [{ address: "192.168.1.20", family: "IPv4" }], "vEthernet (WSL)": [{ address: "172.28.16.1", family: "IPv4" }], Tailscale: [{ address: "100.64.0.7", family: "IPv4" }] } as any;
+    // A WSL2 or Hyper-V guest comes from an address of its own, which is not among this computer's.
+    for (const from of ["172.28.16.5", "192.168.1.30", "10.0.0.4", "100.63.255.1", "100.128.0.1", "", "::1", "100.64.0.7", "127.0.0.1", "fd7a:115c:a1e0::9"]) {
+      expect([from, notAPhone(from, "100.64.0.7", interfaces)]).toEqual([from, true]);
+    }
+    for (const from of ["100.64.0.9", "100.101.102.103", "::ffff:100.127.255.254"]) expect([from, notAPhone(from, "100.64.0.7", interfaces)]).toEqual([from, false]);
+    expect(notAPhone("127.0.0.1", "127.0.0.1", interfaces)).toBe(false);
   });
 });
 
