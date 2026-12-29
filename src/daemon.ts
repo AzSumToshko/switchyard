@@ -810,7 +810,8 @@ function serve(): void {
     }
     if (path === "/custom-models/ask") {
       const asked = askRequest(body, fromApp);
-      const answer = await askModel(current, asked.model, asked.prompt, { system: asked.system, maxTokens: asked.maxTokens, health: (one) => customHealth.get(one) });
+      // Anyone but the app names only a model the user listed (mustBeListed): a paid server bills the user's key.
+      const answer = await askModel(current, asked.model, asked.prompt, { system: asked.system, maxTokens: asked.maxTokens, health: (one) => customHealth.get(one), listedOnly: !fromApp });
       return { answer: answer.text, id: answer.id, model: answer.model, label: answer.label, ms: answer.ms };
     }
     throw new RoutingError("not found");
@@ -1460,7 +1461,8 @@ function serve(): void {
   const WORKER_FIELDS = ["prompt", "title", "agent", "kind", "cwd", "manager", "isolate", "reviewOf", "note", "pipeline", "key"];
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
-    // A quick question to one of the user's own models costs nothing on any plan.
+    // A quick question to one of the user's own models: only a model the user listed (mustBeListed),
+    // counted against the worker's share (takeAsk), since a paid server bills the user's key.
     if (path === "/custom-models/ask" && method === "POST") return true;
     // toolbox: a worker may call the tools; the daemon takes who it is from its token, never from what it says
     if (path.startsWith("/tools/call/") && method === "POST") return true;

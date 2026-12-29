@@ -32,6 +32,12 @@ export interface Caller {
    */
   owner?: boolean;
   /**
+   * True for a caller holding the daemon's token that showed no session proof (CallerClaim.proof):
+   * no tools server of Switchyard's, nor its command line, calls that way. The memory lets it
+   * change only the notes it saved itself (src/memoryagent.ts).
+   */
+  unproven?: boolean;
+  /**
    * Set for the length of one call: aborted when the call is given up (its tools server went away)
    * or its task ended. A tool that waits stops waiting when it fires.
    */

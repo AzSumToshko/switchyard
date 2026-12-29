@@ -927,11 +927,37 @@ export function askRequest(body: { model?: unknown; prompt?: unknown; system?: u
   };
 }
 
-/** Sends one prompt to a custom model and returns its answer. */
-export async function askModel(config: Config, name: string | undefined, prompt: string, options: CompleteOptions & { health?: (id: string) => Health } = {}): Promise<Completion & { id: string; model: string; label: string }> {
+/**
+ * The model of the user's list that a name means: the one the server is set to use, or one of the
+ * others the user chose, in the list's own spelling. Undefined for any other name.
+ */
+export function listedModel(config: CustomModelConfig, name: string): string | undefined {
+  const lower = name.trim().toLowerCase();
+  return [config.model, ...config.models].find((listed) => listed && listed.toLowerCase() === lower);
+}
+
+/**
+ * Refuses a model the user did not list for this server. "<id>/<model>" names any model the server
+ * serves, and a paid one (OpenRouter, a cloud API with a key) bills the user's key for whichever is
+ * asked: an agent or a program that holds the token may use only the models the user chose in
+ * Settings > Custom models. The app may name any, as the user does there.
+ */
+export function mustBeListed(config: CustomModelConfig, name: string): string {
+  const listed = listedModel(config, name);
+  if (listed) return listed;
+  const offered = [...new Set([config.model, ...config.models].filter(Boolean))];
+  throw new CustomModelError(`"${name}" is not one of the models chosen for ${config.label}. Use ${offered.length ? offered.join(", ") : "the one set in Settings > Custom models"}.`);
+}
+
+/**
+ * Sends one prompt to a custom model and returns its answer. `listedOnly`: the question is not
+ * from the app, so it may name only a model on the user's list (mustBeListed).
+ */
+export async function askModel(config: Config, name: string | undefined, prompt: string, options: CompleteOptions & { health?: (id: string) => Health; listedOnly?: boolean } = {}): Promise<Completion & { id: string; model: string; label: string }> {
   const text = prompt.trim();
   if (!text) throw new CustomModelError("Write a question.");
-  const target = findTarget(config, name, options.health);
+  const found = findTarget(config, name, options.health);
+  const target = options.listedOnly ? { ...found, model: mustBeListed(found.config, found.model) } : found;
   if (!target.config.enabled) throw new CustomModelError(`${target.config.label} is turned off. Turn it on in Settings > Custom models.`);
   await keysReady().catch(() => {});
   const answer = await complete({ api: target.config.api, base_url: target.config.base_url, key: keyFor(target.id, target.config.base_url) }, target.model, text.slice(0, 100_000), options);
