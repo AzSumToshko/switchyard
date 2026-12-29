@@ -626,10 +626,13 @@ export class TerminalService {
   /** One terminal's screen (or a process's last lines) for the app's live view. The agent's own place in it does not move. */
   async screenOf(id: string) {
     const entry = this.any(id);
-    if (!("screen" in entry)) return { id, state: entry.state, exitCode: entry.exitCode, text: entry.out.lines.slice(-200).join("\n") };
+    // As in view(): what the live view shows may be seen and kept, so what merely looks like a
+    // secret goes too, besides the values known exactly.
+    const hide = (text: string) => redact(this.clean(entry.owner, text));
+    if (!("screen" in entry)) return { id, state: entry.state, exitCode: entry.exitCode, text: hide(entry.out.lines.slice(-200).join("\n")) };
     if (entry.state === "running") entry.pty.tick();
     await entry.screen.settled();
-    return { id, state: entry.state, exitCode: entry.exitCode, text: entry.screen.screen().join("\n"), cursor: entry.screen.cursor(), cols: entry.screen.cols, rows: entry.screen.rows, title: this.clean(entry.owner, entry.screen.title), fullScreen: entry.screen.fullScreen };
+    return { id, state: entry.state, exitCode: entry.exitCode, text: hide(entry.screen.screen().join("\n")), cursor: entry.screen.cursor(), cols: entry.screen.cols, rows: entry.screen.rows, title: hide(entry.screen.title), fullScreen: entry.screen.fullScreen };
   }
 
   /** The user types into an agent's terminal. The agent is told so when it next looks. */

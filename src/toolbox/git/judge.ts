@@ -2,7 +2,7 @@
 // running anything: the lines a patch adds, a message, the bytes of a file. Kept apart from scan.ts,
 // which runs git, so that the reading can be done in a worker of its own (scanworker.ts): a large
 // change takes seconds to read, and the daemon answers everything else meanwhile.
-import { jwtSpans, netrcPasswordAt, placeholderValue, redact } from "../../reportkit";
+import { dependencyValue, jwtSpans, netrcPasswordAt, placeholderValue, redact } from "../../reportkit";
 import { secretLookingFile } from "./secretnames";
 
 export { placeholderValue };
@@ -335,6 +335,8 @@ export function literalSecret(value: string, before = "", settings: FileKind = f
     }
     // The name of a place a token is kept (TOKEN_KEY = "auth_token"), not the token.
     if (slotName(nameBefore(before)) && SLOT_VALUE.test(inner)) return false;
+    // A header's scheme alone, the token added after it ("Bearer " + token), and a package's version.
+    if (/^\s*(?:bearer|basic|token|digest)\s*$/i.test(inner) || dependencyValue(inner)) return false;
     return inner.length >= 6 && !placeholderValue(inner);
   }
   // A header's scheme (Bearer, Basic, token) stands before the value itself.
@@ -347,6 +349,9 @@ export function literalSecret(value: string, before = "", settings: FileKind = f
   // A path or an address without a password in it.
   if (/^(?:~|\.{1,2})?[\\/][^\s:]*$|^[A-Za-z]:[\\/]|^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(bare)) return false;
   if (/^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
+  // In a triple-quoted value over several lines, a line that is one word is the value itself, and
+  // one with spaces in it is text (a docstring's, a message's).
+  if (around && inTripleQuotes(around.text, around.at)) return !/\s/.test(bare) && !CODE_NAME.test(bare);
   // In YAML a value that starts with "!" is a tag (password: !vault |), and the value comes after it.
   if (settings === "yaml" && /^!{1,2}[A-Za-z][\w.:/-]*$/.test(bare)) return false;
   if (settings && ENV_CALL.test(bare)) return false;
@@ -358,6 +363,13 @@ export function literalSecret(value: string, before = "", settings: FileKind = f
   // A call or an index: what comes before the bracket is a name or a chain of them.
   if (/^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)*\s*[([{<]/.test(bare) || /^[([{]/.test(bare)) return false;
   if (MEMBER_CHAIN.test(bare)) return false;
+  // A name made less or more (!valid, count++): code.
+  if (/^!{1,2}[A-Za-z_$][\w$.]*$|^[A-Za-z_$][\w$.]*(?:\+\+|--)$/.test(bare)) return false;
+  // A name after a name in the environment's style, as code sets it (an object's key with a colon,
+  // a constant with spaces around its equals sign): a variable. Written together with no spaces, as a
+  // .env file writes it, it is the value.
+  const name = CODE_NAME.test(bare) || CODE_WORDS.test(bare);
+  if (name && /(?:^|[^\w.])[A-Z][A-Z0-9_]*(?::|\s=)\s*$/.test(before)) return false;
   if (WRITTEN_HERE.some((rule) => rule.test(before))) return true;
   const place = around ?? { text: before, at: before.length };
   if (netrcPasswordAt(place.text, place.at)) return true;
@@ -393,11 +405,38 @@ export function lineLeaks(line: string, hidden: string, settings: FileKind = fal
       end = line.indexOf(next, at);
       if (end < 0) return true;
     }
-    if (mark !== "[redacted]") return true;
+    if (mark !== "[redacted]") {
+      // The mark's own text written in the line (a comment that names «secret:name»): nothing was hidden there.
+      if (line.slice(at, end) !== mark) return true;
+      at = end + next.length;
+      marked += mark.length + next.length;
+      continue;
+    }
     const before = hidden.slice(Math.max(0, marked - BEFORE), marked);
     if (literalSecret(line.slice(at, end), before, settings, { text: context, at: lead.length + marked })) return true;
     at = end + next.length;
     marked += mark.length + next.length;
+  }
+  return false;
+}
+
+/**
+ * Whether the place `at` in a redacted text starts a line inside a triple-quoted value that a
+ * secret's name is set to, as hideTripleQuoted leaves it: the lines back to the one that opens it
+ * (ending in the quotes) hold only hidden parts. Reads at most what LEAD keeps.
+ */
+function inTripleQuotes(text: string, at: number): boolean {
+  // Only an indent stands before it on its line.
+  let lineStart = at;
+  while (lineStart > 0 && (text[lineStart - 1] === " " || text[lineStart - 1] === "\t")) lineStart--;
+  if (lineStart > 0 && text[lineStart - 1] !== "\n") return false;
+  for (let end = lineStart - 1; end > 0;) {
+    let start = end;
+    while (start > 0 && text[start - 1] !== "\n") start--;
+    const line = text.slice(start, end).replace(/\r$/, "").trim();
+    if (/(?:=|:)\s*(?:[rbuRBU]{1,2})?(?:"""|''')$/.test(line)) return true;
+    if (line && line !== "[redacted]") return false;
+    end = start - 1;
   }
   return false;
 }

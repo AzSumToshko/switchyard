@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { HOME } from "../../config";
 import { inside } from "../../shots";
 import { readJson, writeJson, writeText } from "../../store";
+import { questionWhole } from "../misc";
 import { ToolError, type Caller } from "../outputs";
 import type { Toolbox } from "../service";
 import { windowsVault, type Credential, type Vault } from "./credman";
@@ -325,14 +326,19 @@ export class SecretsBroker implements SecretsService {
       // one line, so it cannot add a line that reads like Switchyard's own warning.
       const purpose = cut(oneLine(this.redact.clean(String(use.purpose ?? "").slice(0, 20_000))), MAX_PURPOSE);
       const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : use.way === "typed" ? `type it into ${use.where}` : "give it to a program";
+      // What is asked first, and who asks last: a long name cannot push the secret or where it goes
+      // out of sight, nor past where a question stops counting as whole.
+      const question = `Use the secret "${meta.name}" to ${verb}? (${caller.label})`;
+      const whole = questionWhole(question);
       ask = this.box.asks.create(caller, {
-        question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
+        question,
         // The warnings first, and what the agent says it is for after them, cut short: a long
         // purpose would otherwise push them past where the detail is cut (src/toolbox/misc.ts).
         detail: [!meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", use.once ? "A web page sets its window's title, so check which site the browser shows." : "", "The agent does not see the value.", purpose && `For: ${purpose}`].filter(Boolean).join("\n"),
         // A secret with no sites could go anywhere next time, and a browser's window could show any
         // site next time, so each such use is its own question.
-        options: meta.hosts.length && !use.once ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
+        // A question too long to count as whole is answered for this one use only.
+        options: meta.hosts.length && !use.once && whole ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
         // A request to act, like a tool's: a phone may allow it once when it is shown whole, never for
         // longer (src/phone-marks.ts), and the voice assistant takes it as an approval, not a question.
         kind: "permission",

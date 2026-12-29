@@ -26,6 +26,12 @@ export interface Caller {
   /** The kind of agent, as far as it is known ("claude", "codex"...). */
   client?: string;
   /**
+   * True only when the call came from the desktop app, proven by the proof it shows
+   * (x-switchyard-owner). Everyone else holding the daemon's token names itself; this is not
+   * something a caller can say.
+   */
+  owner?: boolean;
+  /**
    * Set for the length of one call: aborted when the call is given up (its tools server went away)
    * or its task ended. A tool that waits stops waiting when it fires.
    */

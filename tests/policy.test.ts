@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { ActionLog, actionLine, safeArgs, safeOutcome } from "../src/actionlog";
 import { HOME } from "../src/config";
 import { McpHub, type McpPaths } from "../src/mcphub";
+import { phoneMayAllow } from "../src/phone-marks";
 import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
 import { PolicyService, editsOnly, useArgsDigest } from "../src/policygate";
 import type { Caller } from "../src/toolbox/outputs";
@@ -587,6 +588,27 @@ describe("standing answers and what a question shows", () => {
   };
   const lastAsk = (toolbox: Toolbox) => toolbox.asks.open().at(-1)!;
 
+  test("the tool comes before who asks; a question too long to count as whole offers no standing answer (round 12)", async () => {
+    const { policy, toolbox } = service();
+    // A name a caller gives itself is kept short where the toolbox makes the caller.
+    const named = toolbox.caller("full", { id: "long-name", proof: "s".repeat(48), cwd: `C:\\work\\${"d".repeat(300)}`, client: "c".repeat(500) });
+    expect(named.label.length).toBeLessThanOrEqual(90);
+    expect(named.label).toContain("…");
+    expect(await ask(policy, toolbox, named, "http_request", { url: "https://api.example.com/a" })).toMatchObject({ allow: false });
+    const fits = lastAsk(toolbox);
+    expect(fits.question).toMatch(/^Use "[^"]+"\? \(c+… in d+…\)$/);
+    expect(fits.complete).toBeUndefined();
+    expect(fits.options).toContain("Allow for this session");
+    // A label that reached it longer anyway (a task's title from before titles were kept short).
+    const long: Caller = { key: "session-very-long", label: "Refactor the payment module: ".repeat(30), cwd: "C:\\work\\shop", roots: ["C:\\work\\shop"], client: "claude" };
+    expect(await ask(policy, toolbox, long, "http_request", { url: "https://api.example.com/b" })).toMatchObject({ allow: false });
+    const cut = lastAsk(toolbox);
+    expect(cut.question).toStartWith('Use "');
+    expect(cut.question.length).toBeGreaterThan(600);
+    expect({ complete: cut.complete, options: cut.options }).toEqual({ complete: false, options: ["Allow once", "Deny"] });
+    expect(phoneMayAllow({ title: cut.question, detail: cut.detail, complete: cut.complete })).toBe(false);
+  });
+
   test("a site can be allowed for the session: other addresses there go through, other sites are asked about", async () => {
     const { policy, toolbox } = service();
     const caller = me(toolbox, "sites");
@@ -1123,7 +1145,7 @@ describe("answers bound to what the call acts on", () => {
     done.length = 0;
     const asked = await scripts.tool(caller, { action: "run", name: "pay" }, (tool, args) => policy.gate(`mcp:switchyard-tools:${tool}`, caller, args, 10));
     expect(asked.text).toContain("stopped at step 2");
-    expect(toolbox.asks.open().at(-1)!.question).toContain('use "Click"?');
+    expect(toolbox.asks.open().at(-1)!.question).toStartWith('Use "Click"?');
     expect(done).toEqual(["open https://bank.example.com/"]);
     // Without a judge a script does not run at all.
     await expect(scripts.tool(caller, { action: "run", name: "pay" })).rejects.toThrow("through its tool");

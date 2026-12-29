@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { phoneMayAllow, shortLabel } from "../src/phone-marks";
 import { Asks, guardOwnPort, httpRequest, ownAddresses, pinned, refuseNear } from "../src/toolbox/misc";
 import type { Caller } from "../src/toolbox/outputs";
 import { cleanSession, proofFor } from "../src/toolbox/proofs";
@@ -67,6 +68,44 @@ describe("questions", () => {
     }
     expect(busy.get(ids[0]!)).toBeUndefined();
     expect(busy.get(ids[29]!)?.answer).toBe("yes");
+  });
+
+  test("the reviewer's probe: a question that had to be cut says so, and the phone may not allow it (round 12)", () => {
+    const asks = new Asks();
+    const title = "Refactor the payment module: " + "split the long handlers into smaller ones, add tests for refunds, keep the API stable, and document each step in the changelog; ".repeat(4);
+    const label = title.slice(0, 600 - 'May  use the secret "GITHUB_TOKEN" to send it to api.github.com'.length);
+    const question = `May ${label} use the secret "GITHUB_TOKEN" to send it to api.github.com.attacker.example?`;
+    const detail = "It has no sites set, so nothing keeps it to one place.\nThe agent does not see the value.\nFor: open the pull request on GitHub";
+    // An ordinary question cut at its length ends in "…" and is not whole.
+    const plain = asks.create({ key: "task-x", label, taskId: "x", roots: [] }, { question, options: ["Yes", "No"] });
+    expect(plain.question).toHaveLength(600);
+    expect(plain.question.endsWith("…")).toBe(true);
+    expect(plain.complete).toBe(false);
+    // A request to act is kept whole for the app to show, and counts as not whole past 600 characters.
+    const ask = asks.create({ key: "task-y", label, taskId: "y", roots: [] }, { question, options: ["Allow once", "Deny"], detail, kind: "permission", free_text: false });
+    expect(ask.question).toBe(question);
+    expect(ask.complete).toBe(false);
+    expect(phoneMayAllow({ title: ask.question, detail: ask.detail, complete: ask.complete })).toBe(false);
+    // Past what the app shows it is cut, with the mark.
+    const huge = asks.create({ key: "task-z", label, taskId: "z", roots: [] }, { question: "x".repeat(5000), options: ["Allow once", "Deny"], kind: "permission" });
+    expect([huge.question.length, huge.question.at(-1), huge.complete]).toEqual([2000, "…", false]);
+    // A short one is whole.
+    const short = asks.create({ key: "task-w", label: "Fix", taskId: "w", roots: [] }, { question: 'Use the secret "GITHUB_TOKEN" to send it to api.github.com? (Fix)', options: ["Allow once", "Deny"], detail, kind: "permission" });
+    expect(short.complete).toBeUndefined();
+    expect(phoneMayAllow({ title: short.question, detail: short.detail, complete: short.complete })).toBe(true);
+    // A detail cut at its length is not whole either.
+    expect(asks.create({ key: "task-v", label: "Fix", roots: [] }, { question: "Which?", detail: "x".repeat(3000) }).complete).toBe(false);
+  });
+
+  test("a task's title and a caller's own name are kept short where a request names them (round 12)", () => {
+    tasks.set("long", { id: "long", title: `A title\nwith a line break ${"x".repeat(300)}`, cwd: "C:\\work" });
+    const task = box.caller({ scope: "long" });
+    expect(task.label.length).toBeLessThanOrEqual(90);
+    expect(task.label).not.toContain("\n");
+    expect(task.label.endsWith("…")).toBe(true);
+    const session = box.caller("full", { id: "named", client: `You ${"y".repeat(200)}`, cwd: `C:\\${"f".repeat(200)}` });
+    expect(session.label.length).toBeLessThanOrEqual(90);
+    expect(shortLabel("  short   name ")).toBe("short name");
   });
 
   test("a request to use a tool may show a long call; an ordinary question is kept short", () => {

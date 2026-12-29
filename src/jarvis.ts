@@ -1333,7 +1333,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
         if (!ask) return { say: t.nothingToApprove!, replace: true, failed: true };
         const option = (Array.isArray(ask.options) ? ask.options : []).find((one: unknown) => one === (allow ? TOOL_ANSWERS.allow : TOOL_ANSWERS.deny));
         if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
-        if (allow && !(await shownWhole(ask.question, ask.detail))) return { say: t.onlyOnScreen!, replace: true, failed: true };
+        if (allow && !(await shownWhole(ask.question, ask.detail, ask.complete === false ? false : undefined))) return { say: t.onlyOnScreen!, replace: true, failed: true };
         return { confirm: true, question: toolQuestion(allow, ask, lang), bind: { permission_id: String(ask.id), option_id: option } };
       }
       if (reply.permission_id !== reply.ask_id || (reply.option_id !== TOOL_ANSWERS.allow && reply.option_id !== TOOL_ANSWERS.deny)) return { say: t.requestChanged!, replace: true, failed: true };

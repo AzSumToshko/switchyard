@@ -273,6 +273,34 @@ describe("a request padded to hide what it runs, on the phone's page (round 11)"
   });
 });
 
+describe("a request that takes another's place on the phone's page (round 12)", () => {
+  // The page's sources, read as text: nothing is drawn in these tests (see ui-keyboard.test.ts).
+  const page = (name: string) => readFileSync(join(import.meta.dir, "..", "ui", "src", "phone", name), "utf8").replace(/\r\n/g, "\n");
+
+  test("each request is its own box: keyed by the request, opened for its own text only", () => {
+    // Now and the task's page key the request's card by the request, not by the task.
+    expect(page("Now.tsx")).toMatch(/<Approval key=\{t\.id \+ ":" \+ \(t\.askId \?\? t\.ask \?\? ""\)\}/);
+    expect(page("TaskSheet.tsx")).toMatch(/<Approval key=\{t\.pendingPermission\.id \?\? t\.pendingPermission\.title\}/);
+    expect(page("Asks.tsx")).toMatch(/<AskCard key=\{ask\.id\}/);
+    // "Show all" holds for the text it was pressed for: another request in the same box starts closed.
+    const parts = page("parts.tsx");
+    expect(parts).toContain("const open = openFor === text;");
+    expect(parts).not.toMatch(/const \[open, setOpen\] = useState\(false\)/);
+  });
+
+  test("Allow waits a moment after a request appears or another takes its place, however short it is", () => {
+    const parts = page("parts.tsx");
+    expect(parts).toContain("export const SETTLE_MS = 1000;");
+    // Settled for one request id only: it starts unsettled whenever the id changes.
+    expect(parts).toMatch(/useEffect\(\(\) => \{\n\s+setSettled\(null\);\n\s+const timer = setTimeout\(\(\) => setSettled\(\{ id \}\), SETTLE_MS\);\n\s+return \(\) => clearTimeout\(timer\);\n\s+\}, \[id\]\);/);
+    expect(parts).toContain("return settled !== null && settled.id === id;");
+    // Both places that offer Allow wait for it.
+    expect(parts).toContain("const settled = useSettled(p.id ?? p.title);\n  const read = seen && settled;");
+    expect(page("Asks.tsx")).toContain("const settled = useSettled(ask.id);\n  const read = seen && (!permission || settled);");
+    for (const name of ["parts.tsx", "Asks.tsx"]) expect([name, /disabled=\{[^}]*!read/.test(page(name))]).toEqual([name, true]);
+  });
+});
+
 describe("a phone's pairing, held to its own page", () => {
   test("every call needs the second key the pairing gave the page, besides the cookie", async () => {
     process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";

@@ -1,0 +1,9 @@
+{
+  "login": {
+    "username": "Benutzername",
+    "password": "Passwort",
+    "forgotPassword": "Passwort vergessen?",
+    "token": "Token",
+    "token_expired": "Ihre Sitzung ist abgelaufen."
+  }
+}

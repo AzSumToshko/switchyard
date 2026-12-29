@@ -24,7 +24,8 @@ import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
 import { ToolError, clientAgent, safeKey, type Caller } from "./toolbox/outputs";
 import type { CallerClaim, Toolbox } from "./toolbox/service";
-import { MAX_PERMISSION_DETAIL } from "./toolbox/misc";
+import { MAX_PERMISSION_DETAIL, questionWhole } from "./toolbox/misc";
+import { shortLabel } from "./phone-marks";
 import { allowedWhileFrozen, riskCovers, riskOf, scopeCovers, type CallFacts, type Risk, type Scope, type ToolDef } from "./toolbox/tooldef";
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
@@ -528,11 +529,15 @@ export class PolicyService {
     // The user is shown the whole call. One too long to show is not asked about: it would be allowed unseen.
     const detail = this.detail(capability, args, facts);
     if (detail.length > MAX_PERMISSION_DETAIL) return { state: "denied", error: `This call is too long to show the user in full (${detail.length} characters), and they are not asked to allow what they cannot read. Split it into smaller calls.` };
-    const whole = facts?.always ? undefined : this.forCaller(caller);
-    const scoped = facts?.scope && !facts.always ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
+    // The tool first and who asks last, so a long name cannot push the tool out of sight; a question
+    // too long to count as whole anyway is answered for this one call only (Ask.complete).
+    const question = `Use "${this.title(capability)}"? (${caller.label})`;
+    const standing = questionWhole(question);
+    const whole = facts?.always || !standing ? undefined : this.forCaller(caller);
+    const scoped = facts?.scope && !facts.always && standing ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
     try {
       this.asking = true;
-      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), ...(whole ? [whole] : []), DENY], detail: detail || undefined, free_text: false, kind: "permission" });
+      const made = this.deps.toolbox.asks.create(caller, { question, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), ...(whole ? [whole] : []), DENY], detail: detail || undefined, free_text: false, kind: "permission" });
       this.pending.set(key, { askId: made.id, caller, capability, ...(args && typeof args === "object" ? { args: args as Record<string, unknown> } : {}), ...(facts ? { facts } : {}), risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, exact, ...(facts?.always ? { always: true } : {}) });
       return { state: "waiting", askId: made.id };
     } catch (err) {
@@ -663,7 +668,7 @@ export class PolicyService {
     for (const { askId, caller } of this.pending.values()) {
       const ask = caller.taskId === taskId ? this.deps.toolbox.asks.get(askId) : undefined;
       if (!ask || ask.answer !== undefined) continue;
-      return { id: ask.id, title: ask.question, detail: ask.detail, options: ask.options.map((name) => ({ optionId: name, name, kind: name === ALLOW_ONCE ? "allow_once" : name === DENY ? "reject_once" : "allow_always" })) };
+      return { id: ask.id, title: ask.question, detail: ask.detail, ...(ask.complete === false ? { complete: false } : {}), options: ask.options.map((name) => ({ optionId: name, name, kind: name === ALLOW_ONCE ? "allow_once" : name === DENY ? "reject_once" : "allow_always" })) };
     }
     return undefined;
   }
@@ -841,8 +846,8 @@ export class PolicyService {
     const agent = task?.agent ?? program;
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
     const caller: Caller = task
-      ? { key: `task-${task.id}`, label: task.title, taskId: task.id, cwd: task.cwd, roots: [task.cwd], client: agent }
-      : { key: `session-${safeKey(session || "shared")}`, label: `${programName(program)}${where ? ` in ${where}` : ""}`, cwd: cwd || undefined, roots: cwd ? [cwd] : [], client: program };
+      ? { key: `task-${task.id}`, label: shortLabel(task.title), taskId: task.id, cwd: task.cwd, roots: [task.cwd], client: agent }
+      : { key: `session-${safeKey(session || "shared")}`, label: shortLabel(`${programName(program)}${where ? ` in ${shortLabel(where, 45)}` : ""}`), cwd: cwd || undefined, roots: cwd ? [cwd] : [], client: program };
     const args = shell ? { command: input?.command } : input?.tool_input ?? {};
     const deny = (reason: string, quiet = false) => {
       if (!quiet) this.actions.add({ kind: "hook", tool: capability, risk: this.risk(capability), caller: id ?? caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(name, args, this.hide), ok: false, outcome: reason });

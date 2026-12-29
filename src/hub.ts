@@ -21,7 +21,7 @@ import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
-import { phoneMayAllow } from "./phone-marks";
+import { phoneMayAllow, shortLabel } from "./phone-marks";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
@@ -373,7 +373,9 @@ export class Hub {
 
     const task: Task = {
       id,
-      title: req.title?.trim() || (reviewed ? `Review: ${reviewed.title}` : titleFrom(prompt)),
+      // One line and LABEL_MAX at most, from every caller: the title names the task in the requests
+      // the user is asked to allow, where a long one would push the request itself out of sight.
+      title: shortLabel(req.title?.trim() || (reviewed ? `Review: ${reviewed.title}` : titleFrom(prompt))),
       prompt,
       agent,
       kind: req.kind,
@@ -557,15 +559,18 @@ export class Hub {
    * come from the app: the agent is told so, and that turn goes without what only the app gives
    * (restrain). One `from` "manager" is the agent that delegated the task (its task is `by`): the
    * agent is told it is that agent's, and it goes on with the freedom it already has.
+   * `inApp`: the user wrote it in the app (see inAppTurn).
    */
-  send(id: string, message: string, from?: LogEntry["from"], by?: string): Task {
+  send(id: string, message: string, from?: LogEntry["from"], by?: string, inApp = false): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
     // A paused task goes on with this message instead of the usual "continue".
-    if (task.status === "paused") return this.unpause(id, message, from, by);
+    if (task.status === "paused") return this.unpause(id, message, from, by, inApp);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
+    // Accepted: the turn that starts now carries the user's message alone.
+    this.inAppTurn(task, inApp && !from);
     this.restrainFor(task, from, by);
     // A conversation is checked and reviewed turn by turn: a new message begins the loop again,
     // with the restraint of that message (a program's turn makes a loop whose turns are restrained too).
@@ -621,12 +626,18 @@ export class Hub {
   }
 
   /**
-   * The user, in the app, continues a task: a turn something else asked for that has not run yet
-   * (restrain) is the user's turn now, with the freedom the user gave the task.
+   * The user, in the app, starts a turn of their own (`mine`): a turn something else asked for that
+   * has not run yet (restrain) is the user's now, with the freedom the user gave the task. Called
+   * only where a request has been accepted and the turn that starts carries nothing but what the
+   * user said: never on a way back to waiting (scheduled, or a pause before its time), never for a
+   * request that is refused, and never when what it goes on with came from outside the app (a
+   * program's text added to a task that has not started, kept through a pause, or a program's turn
+   * that was paused): the app's Resume lets that go on, it does not make it the user's. The
+   * assistant's calls for a phone's command, which show the app's proof, are not the user's here
+   * (continuesInApp).
    */
-  continuedInApp(id: string): void {
-    const task = this.tasks.get(id);
-    if (!task?.restrainNext) return;
+  private inAppTurn(task: Task, mine: boolean): void {
+    if (!mine || !task.restrainNext) return;
     task.restrainNext = undefined;
     this.persist(task);
   }
@@ -779,8 +790,9 @@ export class Hub {
   /**
    * Lets a paused task go on: with `message` when given, else with a plain "continue". Asked `from`
    * "program" or "manager", with a message or without, it is told and restrained as `send` does.
+   * `inApp`: the user asked for it in the app (see inAppTurn).
    */
-  unpause(id: string, message?: string, from?: LogEntry["from"], by?: string): Task {
+  unpause(id: string, message?: string, from?: LogEntry["from"], by?: string, inApp = false): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     if (task.status !== "paused") throw new RoutingError(`Task ${id} is not paused.`);
@@ -801,7 +813,9 @@ export class Hub {
     }
     if (outside) this.restrainFor(task, from, by);
     this.log(task, { type: "info", text: outside ? `Resumed ${this.sentBy(from, by)}` : "Resumed by you" });
-    // Never started: it starts now, with anything said meanwhile added to the task.
+    // Never started: it starts now, with anything said meanwhile added to the task. A turn set aside
+    // for a program stays so, also when the user resumes it in the app: what the program added to
+    // the task is in what it starts with.
     if (!task.turns && !task.sessionId && !task.resumePrompt) {
       if (said) task.prompt = `${task.prompt}\n\nAdded before it started${outside ? ` (sent ${this.sentBy(from, by)}, not by the user)` : ""}: ${said}`;
       task.status = "queued";
@@ -815,6 +829,9 @@ export class Hub {
     // What it was about to be told came from outside the app: the app's Resume lets it go on, but
     // does not make that text the user's, so the turn that carries it stays restrained.
     if (pending && task.resumeRestrained && !task.restrainNext) this.restrain(task, "program", undefined, "saved");
+    // The user's own turn: a message of theirs, with nothing a program said waiting before it. A
+    // plain Resume of a program's turn that was paused goes on restrained (parkPaused).
+    else this.inAppTurn(task, inApp && !outside && (pending ? !task.resumeRestrained : Boolean(said)));
     task.resumeRestrained = undefined;
     const told = said ? this.told(said, outside ? from : undefined, by) : undefined;
     const text = pending ? (told ? `${pending}\n\n${told}` : pending) : told ?? (outside ? prompt("resumed-relayed", { who: this.sentBy(from, by) }) : prompt("resumed"));
@@ -847,15 +864,16 @@ export class Hub {
   /**
    * Stops what the agent is doing and tells it `message` instead, in the same session. A task that
    * is not working takes the message the usual way: as a follow-up, or as what it resumes with.
+   * `inApp`: the user said it in the app (see inAppTurn).
    */
-  interrupt(id: string, message: string, from?: LogEntry["from"], by?: string): Task {
+  interrupt(id: string, message: string, from?: LogEntry["from"], by?: string, inApp = false): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     const text = message.trim();
     const outside = from === "program" || from === "manager";
     if (!text) throw new RoutingError("The message is empty.");
-    if (task.status === "paused") return this.unpause(id, text, from, by);
-    if (FINISHED.has(task.status)) return this.send(id, text, from, by);
+    if (task.status === "paused") return this.unpause(id, text, from, by, inApp);
+    if (FINISHED.has(task.status)) return this.send(id, text, from, by, inApp);
     // The turn is over and its work is being recorded; what is said now is a follow-up, said once it has ended.
     if (rt.finishing) throw new RoutingError("It has just finished and its work is being recorded. Send the message in a moment.");
     if (task.status === "scheduled" && !task.turns) {
@@ -866,6 +884,8 @@ export class Hub {
       return task;
     }
     if (task.status === "scheduled" || task.status === "queued") throw new RoutingError("The task is not working yet. Pause it and resume it with the message, or wait until it works.");
+    // The turn it is told this in carries the user's words alone: a program's that waited is replaced.
+    this.inAppTurn(task, inApp && !outside);
     if (outside) this.restrainFor(task, from, by);
     rt.redirect = text;
     rt.redirectFrom = outside ? from : undefined;
@@ -1705,6 +1725,9 @@ export class Hub {
   /** Ends a turn the user paused: the task waits, with its session, until it is resumed. */
   private parkPaused(task: Task, rt: Runtime): void {
     rt.pauseRequested = false;
+    // A turn something other than the app asked for, paused: going on with it later, from wherever,
+    // goes on with what that turn was given (unpause), until the user says something of their own.
+    if (rt.narrow) task.restrainNext = true;
     task.status = "paused";
     task.paused ??= { at: Date.now(), from: "running" };
     task.phase = undefined;
