@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import * as config from "../src/config";
-import { Jarvis, OWNER_PATH, heardAnswer, parseEvent, type ApiCall, type BrainReply, type InstallStatus } from "../src/jarvis";
+import { Jarvis, OWNER_PATH, answerNote, heardAnswer, parseEvent, type ApiCall, type BrainReply, type InstallStatus } from "../src/jarvis";
 import { MEMORY_PATH } from "../src/jarvis-memory";
 
 const until = async (check: () => boolean, ms = 5000) => {
@@ -78,7 +78,8 @@ describe("the text a yes is for", () => {
     expect(h.jarvis.status().reply?.text).toBe(pending.question);
     await h.jarvis.confirm(true);
     const started = h.posted.find((p) => p.path === "/tasks")!;
-    expect(started.body.prompt).toBe(long);
+    // As it was shown, and the one sentence that goes with every task.
+    expect(started.body.prompt).toBe(`${long}\n\n${answerNote("en")}`);
     await h.jarvis.stop();
   });
 
@@ -254,7 +255,7 @@ describe("a yes with something added", () => {
     expect(h.posted).toEqual([]);
     expect(h.prompts).toHaveLength(1); // the brain never saw them
     await h.say("yes");
-    expect(h.posted.map((p) => [p.path, p.body.prompt])).toEqual([["/tasks", "Run the tests"]]);
+    expect(h.posted.map((p) => [p.path, p.body.prompt])).toEqual([["/tasks", `Run the tests\n\n${answerNote("en")}`]]);
     await h.jarvis.stop();
   });
 });

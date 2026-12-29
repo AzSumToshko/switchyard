@@ -689,20 +689,27 @@ export function payloadOf(reply: Pick<BrainReply, "action" | "prompt" | "message
   return undefined;
 }
 
+/**
+ * Added to the instructions of every task she starts, always the same: what comes back is shown on
+ * her display, and its beginning is said. It is not part of the question, which would be longer by
+ * something the user never said.
+ */
+export const answerNote = (lang: Lang): string => `When you are done, your last message is shown to the person who asked for this, and its beginning is read aloud to them. Begin it with the outcome or the answer in one or two plain sentences, in ${lang === "bg" ? "Bulgarian" : "English"}. Anything more follows after that.`;
+
 /** Said aloud of a text to be sent: this much, and the rest is read on the screen. */
 const SPOKEN_TEXT = 160;
 
 /**
  * The question asked before a spoken command sets an agent to work. Jarvis words it itself from
  * what will actually be sent, so what the user says yes to is what happens. On the screen (and on
- * the phone) it holds the whole text, every character of it; `spoken` is the version said aloud,
+ * the phone) it holds the whole text, every character of it but a full stop before the question mark; `spoken` is the version said aloud,
  * which, when the text is long or has more than one line, says the start of it and that the rest
  * is on the screen.
  */
 export function workQuestion(reply: BrainReply, lang: Lang, project?: string, spoken = false, about?: Target): string {
   // The question around the text: "Shall I start Codex in storefront: <text>?"
   const ask = (before: string, value: string | undefined) => {
-    const whole = sendable(value) ?? "";
+    const whole = (sendable(value) ?? "").replace(/(?<![.])\.$/, "");
     if (!spoken) return `${before}: ${whole}?`;
     const said = plain(whole, SPOKEN_TEXT);
     if (said === whole) return `${before}: ${said}?`;
@@ -879,7 +886,7 @@ const INSTRUCTIONS: Record<Lang, string> = {
 - look_up: find something out on the web that you cannot know or that changes: weather, news, scores, prices, opening hours, travel, what a product or person is doing now, anything recent. Set message to the whole question in one sentence, with the place and the date the user means but nothing about them, their projects or their tasks; it goes to a web search. Say only that you are looking, in a few words. Never guess such things with none.
 - open: open a web page in the user's browser or start a program on this computer. Set target to a full https address, or to the program's name as in the Start menu (in English when unsure). For a search on a site give the address of its results, such as https://www.youtube.com/results?search_query=... for music or a video.
 - media: work the music and the sound of this computer. Set target to play_pause, next, previous, louder, quieter, silence (mute or unmute), or volume:<percent>.
-- delegate: start a new task. Set prompt to a clear, complete instruction for the agent, project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. Work that belongs to no project (making a document, working with files or programs on this computer, research that needs more than one quick search) goes to the project "desk". When the user wants an answer back ("find out", "tell me", "check whether"), end the prompt by asking the agent to finish with the answer in two or three plain sentences, with no lists, code or links: its last words are read aloud to the user. If it is about code and you cannot tell which project, use none and ask.
+- delegate: start a new task. Set prompt to a clear, complete instruction for the agent, in the user's own language and as short as it can be: the user hears it and says yes to it word for word. Add nothing they did not ask for. Set project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. Work that belongs to no project (making a document, working with files or programs on this computer, research that needs more than one quick search) goes to the project "desk". How to answer is told to the agent without you, so leave that out. If it is about code and you cannot tell which project, use none and ask.
 - message_task: send a follow-up to a Switchyard task. Set task_id and message.
 - approve or deny: answer the permission request of a task that waits for the user's approval, only when the user says to allow or to refuse it. Set task_id for a task that waits, or ask_id for a request to use a tool (listed under "Requests to use a tool").
 - answer: answer a question an agent has put to the user (listed under "Questions from agents"). Set ask_id, and message to the user's answer; when the question lists choices, message is one of them word for word.
@@ -901,7 +908,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 - look_up: намираш в интернет нещо, което не можеш да знаеш или което се променя: време, новини, резултати, цени, работно време, пътувания, какво става сега с някого или нещо, всичко скорошно. В message напиши целия въпрос с едно изречение, с мястото и датата, които потребителят има предвид, но без нищо за него, проектите или задачите му: това отива в търсачка. В say кажи само с няколко думи, че проверяваш. Никога не гадай такива неща с none.
 - open: отваряш страница в браузъра на потребителя или пускаш програма на този компютър. В target напиши пълен https адрес или името на програмата както е в менюто „Старт“ (на английски, ако не си сигурна). За търсене в сайт дай адреса на резултатите, например https://www.youtube.com/results?search_query=... за музика или клип.
 - media: управляваш музиката и звука на компютъра. В target напиши play_pause, next, previous, louder, quieter, silence (спира или пуска звука) или volume:<процент>.
-- delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента (може на английски), в project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Работа, която не е по никой проект (да се направи документ, да се свърши нещо с файлове или програми на този компютър, проучване, за което едно бързо търсене не стига), отива в проекта „desk“. Когато потребителят иска отговор („разбери“, „кажи ми“, „провери дали“), завърши prompt с молба агентът да приключи с отговора в две-три прости изречения, без списъци, код и връзки: последните му думи се четат на глас на потребителя. Ако е за код и не е ясно кой проект, използвай none и попитай.
+- delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента, на български и колкото може по-кратко: потребителят я чува и казва „да“ точно на нея. Не добавяй нищо, което не е поискал. В project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Работа, която не е по никой проект (да се направи документ, да се свърши нещо с файлове или програми на този компютър, проучване, за което едно бързо търсене не стига), отива в проекта „desk“. Как да отговори, на агента му се казва и без теб, затова не го пиши. Ако е за код и не е ясно кой проект, използвай none и попитай.
 - message_task: изпращаш допълнително съобщение до задача в Switchyard. Попълни task_id и message.
 - approve или deny: отговаряш на искането за разрешение на задача, която чака одобрение – само когато потребителят каже да го разрешиш или да го откажеш. Попълни task_id за задача, която чака, или ask_id за искане за ползване на инструмент (под „Requests to use a tool“).
 - answer: отговаряш на въпрос, който агент е задал на потребителя (под „Questions from agents“). Попълни ask_id, а в message – отговора на потребителя; ако въпросът има изброени възможности, message е една от тях, дума по дума.
@@ -1561,7 +1568,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
       // The desk is made when the first piece of work goes to it.
       if (unlike(sendable(reply.prompt))) return { say: t.changed!, replace: true, failed: true };
       if (project.path === DESK_DIR) mkdirSync(DESK_DIR, { recursive: true });
-      const res = await call("POST", "/tasks", { prompt: sendable(reply.prompt), cwd: project.path, manager: "you", ...(reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? { agent: reply.agent } : {}) });
+      const res = await call("POST", "/tasks", { prompt: `${sendable(reply.prompt)}\n\n${answerNote(lang)}`, cwd: project.path, manager: "you", ...(reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? { agent: reply.agent } : {}) });
       if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true, failed: true };
       return { started: typeof res.data?.id === "string" ? res.data.id : undefined };
     }
