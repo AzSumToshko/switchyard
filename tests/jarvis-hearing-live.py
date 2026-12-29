@@ -30,7 +30,7 @@ voice = jv.Voice("piper", {}, {"bg": "bg_BG-dimitar-medium", "en": "en_GB-alan-m
 
 
 def spoken(text, lang):
-    made = voice._piper_voice(lang)
+    made = voice._piper_voice(voice.piper_voices[lang])
     audio = np.concatenate([chunk.audio_float_array for chunk in made.synthesize(text)])
     rate = made.config.sample_rate
     n = int(len(audio) * jv.SAMPLE_RATE / rate)

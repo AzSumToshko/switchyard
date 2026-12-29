@@ -26,17 +26,69 @@ what a person reads or hears changed.
 Each language has an engine and a voice. `tts` is the engine; `tts_bg` and `tts_en` choose another for
 one language.
 
-- **Piper** runs on this computer and sends nothing out. It has no woman's voice in Bulgarian.
-- **Edge** sounds more natural and is online: what she says is sent to Microsoft to be spoken. Two of
-  its women, Ava and Emma, have a voice that speaks both languages.
+- **On this computer** (`piper`, after the first of them) sends nothing out. Beside Piper's own voices
+  there are the packs below, which have women's voices for Bulgarian.
+- **Edge** is online: what she says is sent to Microsoft to be spoken. Kalina is its only Bulgarian
+  woman. Its voices "for many languages" are listed for English only: in Bulgarian, Ava and Emma were
+  taken for Russian by a language detector in ten sentences of ten.
 - **Windows** uses the one voice Windows has for the language.
 
 By default English is Piper's Amy and Bulgarian is Edge's Kalina, so out of the box **what she says in
 Bulgarian leaves the computer**; `tts_bg = "piper"` keeps it here, with a man's voice (Dimitar).
 `rate`, `pitch` (Edge only) and `volume` shape all of them. The catalogue is `src/jarvis-voices.ts`,
-checked against both services' lists. When she is on and the Piper voice she is set to use is not
-downloaded, the daemon fetches it (about 63 MB, from Hugging Face), and another downloaded voice of
-that language speaks until it is there.
+checked against both services' lists. When she is on and the voice of this computer she is set to use is
+not downloaded, the daemon fetches it, and another downloaded voice of that language speaks until it is
+there. One for the graphics card is several GB, so it comes only when asked for.
+
+### Packs
+
+A pack is a set of files that makes one or more voices, or a model to hear with. `voice/packs.json` names
+every file with its address (at a fixed revision), its size and its SHA-256; the speech service fetches
+them (`voice/packs.py`), goes on where a broken download stopped, and refuses a file that is not the one
+in the list. `ready` in the pack's folder is written last and holds the list's version, so a pack counts
+only when it is whole and current. `voice/engines.py` speaks with them.
+
+Before a pack is loaded it is checked again (`packs.check`): every file that is code or settings by its
+sum, the weights by their size, and a file that is not in the list is refused with the whole pack. The
+speech service, which runs the package, and the process on the graphics card, which runs code that came with
+a model, get only the environment variables they need (`serviceSurroundings` in `src/jarvis.ts`,
+`surroundings` in `voice/engines.py`), so no token, key or password. A variable that a new library needs has
+to be added there. No pack may bring a library for ONNX Runtime to load.
+
+A voice on the graphics card also takes ordinary memory: 7.4 GB while GovorBG's loads. With less than 9 GB
+left to give out it is not begun, because the program that ends for want of memory could be any other.
+Another voice speaks instead, and Settings says why.
+
+| Pack | Voices | Size | Runs on |
+| --- | --- | --- | --- |
+| `glas` | `glas-1`, `glas-2`, `glas-3` (Bulgarian only) | 64 MB | Processor, about 1 s a sentence |
+| `supertonic` | `supertonic-f1`, `-f2`, `-f3`, `-f5` | 400 MB | Processor, about 2 s |
+| `omnivoice` | `omnivoice-a`, `omnivoice-b`, and `-fast` of each | 3.3 GB | NVIDIA card, about 3 s, fast 1 s |
+| `zonos` | `ginevra`, `ximena` | 2.4 GB | NVIDIA card, 4 to 10 s |
+| `govorbg` | none: it hears | 680 MB | Processor, about a third of a second |
+
+The times are from one computer. The voices for the graphics card need PyTorch, so they run in a process
+and a Python environment of their own (`voice/gpu`, `~/.switchyard/voice/venv-gpu`): about 3 GB to
+download and 6.5 GB on the disk, once for both packs, and removed with the last of them. The first
+sentence after a start waits for the model, 15 to 20 seconds. OmniVoice speaks like a sample it is given;
+those samples are made from Glas BG's voices when the pack is set up, never from a recording of a person.
+
+### When a voice cannot speak
+
+Edge has four seconds for its first sound and is asked twice. When the chosen voice still cannot, another
+speaks, for the next two minutes as well, so that she does not go to and fro between two: one of the
+same language that is on this computer, or else Windows' own. That is told, not hidden: `voiceNote` in
+`GET /voice` says who spoke instead and why until the chosen one speaks again, and Settings shows it.
+
+`answer_in` keeps her to one language: with `"bg"` or `"en"` every answer is in it, whichever was spoken
+to her, so one voice speaks them all.
+
+## What she hears with
+
+`model` is one of Whisper's (`large-v3-turbo` and others) or `govorbg`, NVIDIA's Parakeet trained on for
+Bulgarian by GovorBG and converted for the processor. Each is downloaded and removed under Hearing.
+GovorBG cannot be told the names of agents and projects, as Whisper is, so an unusual one may be misheard
+more often. It writes down "Каталина" as "Катерина" at times, so with it she answers to that as well.
 
 A new voice, engine, speed, pitch or loudness reaches the running service between two replies, without
 loading the speech model again; a new name, style or `call_me` needs nothing but a new brain. A change
@@ -125,7 +177,9 @@ check restarts the service.
 | `wake_word` | `"catalina"` | What she wakes to; several with commas |
 | `tts`, `tts_bg`, `tts_en` | `"piper"`, `"edge"`, `""` | The engine (`piper`, `edge`, `windows`, or `off` for all), and another one for a language |
 | `voice_bg`, `voice_en` | Kalina, Ava | Edge voices |
-| `piper_bg`, `piper_en` | Dimitar, Amy | Piper voices |
+| `piper_bg`, `piper_en` | Dimitar, Amy | The voices of this computer: Piper's, or one of a pack |
+| `answer_in` | `""` | The language of every answer: `bg`, `en`, or empty for the one she was spoken to in |
+| `model` | `"large-v3-turbo"` | What she hears with: a Whisper model or `govorbg` |
 | `rate`, `pitch`, `volume` | `0`, `0`, `100` | Percent (-50 to 100), Hz (-50 to 50, Edge only), percent (0 to 100) |
 | `interrupt` | `true` | Listen for stop words while speaking |
 | `chimes` | `true` | The two short sounds |
@@ -148,8 +202,8 @@ turns her on and mutes her, and says where your words go. Below are eight parts:
 | Part | What is there |
 | --- | --- |
 | About her | Her name, what she calls you, the words she answers to, how she talks, the greeting |
-| Voice | Saying answers aloud, a sentence to try, speed, pitch and loudness, and for each language the engine and its voices, each with a sample |
-| Hearing | Microphone, languages, follow-up time, stopping her, the short sounds, the voice check, the speech service and its model |
+| Voice | Saying answers aloud, the language she answers in, a sentence to try, speed, pitch and loudness, and for each language the engine and its voices, each with a sample |
+| Hearing | Microphone, languages, follow-up time, stopping her, the short sounds, the voice check, the speech service and its models |
 | Mind | The model that answers, and memory |
 | Speaking up | News of tasks, quiet hours, reminders |
 | What she may do | Asking before she starts work, permission requests by voice, and what you can ask her |
@@ -157,7 +211,9 @@ turns her on and mutes her, and says where your words go. Below are eight parts:
 | Activity | A field to write to her, and the last exchanges with what came of each |
 
 A sample uses the speed, pitch and loudness on the page, saved or not. A voice that is not on this
-computer can be downloaded there, or just chosen: she then fetches it herself. Renaming her also
+computer can be downloaded there, or just chosen: she then fetches it herself, unless it is one for the
+graphics card. Downloads wait for each other; each can be stopped, and what is here and not in use can be
+removed. The voices of a pack come and go together. Renaming her also
 changes the word she wakes to, where that was her old name. Settings count when saved with Save
 changes; three lists change the daemon at once:
 
@@ -190,8 +246,10 @@ turn her microphone on or off, remember, or set a reminder for it.
 | `POST /voice/stop` | Ends what is being said: `{ stopped }`, false when nothing was |
 | `POST /voice/command` | `{ text, lang?, aloud? }`: a typed command. Answered in `recent` and `reply` of `GET /voice`; said as well only with `aloud: true` |
 | `POST /voice/confirm` | `{ yes }`: the answer on the screen to the question in `pending` |
-| `GET /voice/voices` | `{ voices: [{ id, engine, lang, name, gender, accent, online, installed, sizeMb?, note? }], installing, error? }`. A voice for both languages is there twice |
-| `POST /voice/voices/install` | `{ id }`: fetches one of Piper's voices from the catalogue, no other; `installing` in the list says when it is done |
+| `GET /voice/voices` | `{ voices: [{ id, engine, lang, name, gender, accent, online, installed, sizeMb?, note?, pack?, card? }], models: [{ id, name, sizeMb, note, installed }], downloads: [{ id, pack?, waiting, message, progress }], installing, error? }`. A voice for both languages is there twice |
+| `POST /voice/voices/install` | `{ id }`: fetches a voice of this computer or a model to hear with, from the catalogue and no other, or puts it behind the one being fetched; `downloads` says how it goes. 409 when it does not fit on the disk |
+| `POST /voice/voices/stop` | `{ id }`: ends that download and deletes what it had fetched |
+| `POST /voice/voices/remove` | `{ id }`: deletes it from this computer, with the other voices of its pack. 409 for one in use, or one that another is built on |
 | `POST /voice/preview` | `{ lang, engine, voice, text?, rate?, pitch?, volume? }`: a sample as `{ mime, audio }` (base64 WAV). Never played by the daemon, and the file is deleted. With an Edge voice the text goes to Microsoft |
 | `GET /voice/memory` | `{ enabled, max, sent, facts: [{ id, text, at }] }` |
 | `POST /voice/memory` | `{ text }` adds a fact, `{ id, text }` changes one; 400 with the reason when it is refused |
@@ -227,9 +285,11 @@ The earlier events are unchanged. New ones, and new fields:
 | `spoken { …, stopped }` | `stopped: true` when it was cut off |
 | `listening { mode: "enrol" }` | It waits for a phrase to be read aloud |
 | `enrol { step, ok, reason, done }` | How learning the voice goes |
+| `spoken { …, instead: { voice, why } }` | Another voice than the chosen one spoke, and why |
+| `sample { id, error }` | The sample asked for is in its file, or why not |
 | `final { …, owner }` | `yes`, `no`, `short` or `unknown`; only with the voice check on, while a yes is waited for |
 
-New commands to the service: `voice { tts, tts_bg, …, volume }`, `names { names }`, `enrol`, `cancel_enrol`, and `confirm` (seconds) in
+New commands to the service: `sample { id, voice, lang, text, out, rate, volume }`, `voice { tts, tts_bg, …, volume }`, `names { names }`, `enrol`, `cancel_enrol`, and `confirm` (seconds) in
 `speak`.
 
 ## Testing

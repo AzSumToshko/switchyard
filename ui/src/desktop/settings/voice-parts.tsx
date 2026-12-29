@@ -6,9 +6,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { VoiceConfig } from "../../../../src/config";
 import { Toggle } from "../../components/basics";
+import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { createStore } from "../../lib/store";
-import { nameOf, type PartId } from "../../lib/voice-panel";
+import { downloadVoice, stopDownload } from "../../lib/voice-list";
+import { nameOf, type DownloadInfo, type PartId } from "../../lib/voice-panel";
 import { useSettings } from "./draft";
 import { Row } from "./fields";
 
@@ -96,6 +98,20 @@ export function Segments<T extends string>({ label, items, value, onChange, disa
       ))}
     </div>
   );
+}
+
+/** Download, or Stop while it is under way: the button of a voice or a model that is not here. */
+export function FetchButton({ id, name, download }: { id: string; name: string; download: DownloadInfo | null }) {
+  return download
+    ? <button className="small" aria-label={`Stop downloading ${name}`} onClick={() => void attempt(() => stopDownload(id))}>Stop</button>
+    : <button className="small" aria-label={`Download ${name}`} onClick={() => void attempt(() => downloadVoice(id))}>Download</button>;
+}
+
+/** How far a download is, as a line along the bottom of its card or row. Nothing while it waits for its turn. */
+export function FetchLine({ name, download }: { name: string; download: DownloadInfo | null }) {
+  if (!download || download.waiting) return null;
+  const share = download.progress;
+  return <i className={`her-loading${share === null ? "" : " is-known"}`} role="progressbar" aria-label={`Downloading ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share * 100)} style={share === null ? undefined : { width: `${share * 100}%` }} />;
 }
 
 /** Why the daemon refused, in its own words: it writes them for the user. */

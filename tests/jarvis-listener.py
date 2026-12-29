@@ -363,7 +363,37 @@ try:
     real._edge("Здравей.", "bg")
 except RuntimeError:
     pass
-assert Edge.asked == [("Здравей.", "bg-BG-KalinaNeural", {"rate": "-20%", "pitch": "+15Hz", "volume": "-20%"})], Edge.asked
+# Asked a second time before another voice stands in: it leaves a sentence without an answer now and then.
+assert Edge.asked == [("Здравей.", "bg-BG-KalinaNeural", {"rate": "-20%", "pitch": "+15Hz", "volume": "-20%"})] * 2, Edge.asked
+
+
+class Dawdling(Edge):
+    """As the service is on a bad day: it says that it is at it, and never sends a sound."""
+
+    async def stream(self):
+        import asyncio
+
+        while True:
+            await asyncio.sleep(0.01)
+            yield {"type": "SentenceBoundary"}
+
+
+sys.modules["edge_tts"].Communicate = Dawdling
+late = jv.Voice("edge", {}, {}, "")
+late.use(**settings)
+late.EDGE_FIRST_S = 0.05
+began = time.monotonic()
+late._piper = lambda text, lang: (np.zeros(2400, np.float32), 24_000)
+Edge.asked.clear()
+assert late.speak("Едно.", "bg") == "piper" and late.instead["why"] == "Microsoft's service did not answer in time", late.instead
+assert time.monotonic() - began < 5 and len(Edge.asked) == 2, (time.monotonic() - began, Edge.asked)
+# The voice that stood in stays for a while, and says so; then the online one is asked again, and at once when the settings change.
+assert late.speak("Две.", "bg") == "piper" and len(Edge.asked) == 2 and late.instead["why"] == "Microsoft's service did not answer in time"
+late.edge_back_at = 0.0
+assert late.speak("Три.", "bg") == "piper" and len(Edge.asked) == 4
+late.use(**settings)
+assert late.speak("Четири.", "bg") == "piper" and len(Edge.asked) == 6
+sys.modules["edge_tts"].Communicate = Edge
 
 
 class Offline:
@@ -383,6 +413,209 @@ assert asked == [(1.375, 0.8)], asked
 # Another voice is chosen: the one that is not used any more is let go of.
 real.use(**{**settings, "piper_voices": {"bg": "bg_BG-dimitar-medium", "en": "en_US-kristin-medium"}})
 assert real.loaded == {}
+
+# ---- another voice than the chosen one: a woman's before a man's, never one that takes long to load, and it is said
+import os
+import tempfile
+
+import engines
+import packs
+
+with tempfile.TemporaryDirectory() as models:
+    os.makedirs(os.path.join(models, "piper"))
+    for name in ("bg_BG-dimitar-medium", "en_US-amy-medium"):
+        open(os.path.join(models, "piper", f"{name}.onnx"), "w").close()
+
+    def has(pack):
+        os.makedirs(packs.folder(models, pack), exist_ok=True)
+        with open(os.path.join(packs.folder(models, pack), "ready"), "w") as mark:
+            mark.write(packs.version(pack))
+
+    made = jv.Voice("piper", {}, {"bg": "omnivoice-a", "en": "en_US-kristin-medium"}, models)
+    assert made._stand_in("bg") == "bg_BG-dimitar-medium" and made._stand_in("en") == "en_US-amy-medium"
+    has("omnivoice")
+    assert not made.more.ready("omnivoice-a"), "it builds on Glas BG, which is not here"
+    has("glas")
+    assert made.more.ready("omnivoice-a") and made.more.on_card("omnivoice-a") and not made.more.on_card("glas-2")
+    assert made._stand_in("bg") == "glas-2"
+    said = []
+    made.more.say = lambda name, text, lang, rate, volume: (said.append(name), made_by(name))[1]
+
+    def made_by(name):
+        if name == "omnivoice-a":
+            raise RuntimeError("no graphics card")
+        return np.full(2400, 0.5, np.float32), 24_000
+
+    assert made.speak("Едно. Две.", "bg") == "piper" and "glas-2" in said
+    assert made.instead == {"voice": "glas-2", "why": "no graphics card"}, made.instead
+    # Said as it should be, there is nothing to tell.
+    made.use("piper", {}, {"bg": "glas-3", "en": "en_US-kristin-medium"})
+    assert made.speak("Едно.", "bg") == "piper" and made.instead is None and said[-1] == "glas-3"
+    # The offline voice a language is set to comes first when the online one does not answer.
+    made.use("edge", {}, {"bg": "glas-3", "en": "en_US-kristin-medium"})
+    assert made._stand_in("bg") == "glas-3"
+    # The man everybody starts with was picked by nobody: a woman who is here comes before him.
+    made.use("edge", {}, {"bg": "bg_BG-dimitar-medium", "en": "en_US-amy-medium"})
+    assert made._stand_in("bg") == "glas-2" and made._stand_in("en") == "en_US-amy-medium"
+    # A listing that changed is not here yet.
+    with open(os.path.join(packs.folder(models, "glas"), "ready"), "w") as mark:
+        mark.write("older")
+    assert not made.more.ready("glas-2")
+
+# Quiet voices and loud ones come out alike, and silence stays silence.
+for level in (0.02, 0.4):
+    tone = engines.even(level * np.sin(np.arange(24_000) / 20))
+    assert abs(float(np.sqrt((tone**2).mean())) - 0.1) < 0.005 and np.abs(tone).max() <= 0.95
+assert float(np.abs(engines.even(np.zeros(100))).max()) == 0 and abs(float(np.sqrt((engines.even(np.sin(np.arange(24_000) / 20), 50) ** 2).mean())) - 0.05) < 0.005
+
+# ---- the pack's files: every address names one fixed version, and what is not the listed file is not kept
+import hashlib
+import http.server
+import re
+import zipfile
+
+for name, pack in packs.PACKS.items():
+    for file in pack["files"]:
+        assert re.match(r"https://(huggingface\.co/[\w.-]+/[\w.-]+/resolve/[0-9a-f]{40}/|files\.pythonhosted\.org/packages/|github\.com/AzSumToshko/switchyard/releases/download/voice-models-\d+/)", file["url"]), file
+        assert re.fullmatch(r"[0-9a-f]{64}", file["sha256"]) and file["bytes"] > 0 and ".." not in file["path"], file
+    assert all(need in packs.PACKS for need in pack.get("needs", []))
+assert all(voice["pack"] in packs.PACKS for voice in packs.VOICES.values())
+
+content = os.urandom(700_000)
+asked_for = []
+
+
+class Files(http.server.BaseHTTPRequestHandler):
+    """Breaks off in the middle the first time, and goes on from where it is asked to."""
+
+    def do_GET(self):
+        start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+        asked_for.append(start)
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Length", str(len(content) - start))
+        self.end_headers()
+        self.wfile.write(content[start:start + 300_000] if len(asked_for) == 1 else content[start:])
+        self.close_connection = True
+
+    def log_message(self, *_args):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Files)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+listed = {"path": "a/b.bin", "url": f"http://127.0.0.1:{server.server_port}/b", "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+waited = []
+packs.time = type("Time", (), {"monotonic": staticmethod(time.monotonic), "sleep": staticmethod(waited.append)})
+with tempfile.TemporaryDirectory() as models:
+    packs.PACKS["made-up"] = {"files": [listed]}
+    told = []
+    packs.download(models, "made-up", lambda done, total: told.append((done, total)))
+    with open(os.path.join(packs.folder(models, "made-up"), "a", "b.bin"), "rb") as file:
+        assert file.read() == content
+    assert packs.ready(models, "made-up") and len(asked_for) == 2 and asked_for[1] > 0 and told[-1] == (len(content), len(content)), (asked_for, told)
+    packs.PACKS["made-up"] = {"files": [{**listed, "path": "c.bin", "sha256": "0" * 64}]}
+    assert not packs.ready(models, "made-up")
+    try:
+        packs.download(models, "made-up", lambda *_: None)
+        raise SystemExit("a file that is not the listed one was taken")
+    except RuntimeError as err:
+        assert "not the expected file" in str(err)
+    assert os.listdir(packs.folder(models, "made-up")) and not os.path.exists(os.path.join(packs.folder(models, "made-up"), "c.bin")) and not packs.ready(models, "made-up")
+    # A package that would write outside its folder: up, by a whole path, by a drive, through a link.
+    bad = os.path.join(models, "bad.whl")
+    link = zipfile.ZipInfo("inner")
+    link.external_attr = 0o120777 << 16
+    # A backslash separates folders on Windows alone; elsewhere it is a letter like any other.
+    up = ["..\\outside.py"] if os.name == "nt" else []
+    for entry in ("../outside.py", "a/../../outside.py", *up, os.path.join(models, "outside.py"), "/outside.py", "C:outside.py", link):
+        with zipfile.ZipFile(bad, "w") as package:
+            package.writestr(entry, "x")
+        try:
+            packs._unpack(bad, os.path.join(models, "lib"))
+            raise SystemExit(f"it was unpacked: {entry}")
+        except RuntimeError:
+            assert not os.path.exists(os.path.join(models, "outside.py")) and not os.listdir(models).count("inner")
+
+    # ---- what is loaded as code is looked at again right before: every file by its sum, and none that nobody listed
+    home = packs.folder(models, "code")
+
+    def put(path, data):
+        os.makedirs(os.path.dirname(os.path.join(home, path)), exist_ok=True)
+        with open(os.path.join(home, path), "wb") as file:
+            file.write(data)
+        return {"path": path, "url": "", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    os.makedirs(home)
+    with zipfile.ZipFile(os.path.join(home, "p.whl"), "w") as package:
+        package.writestr("made_up_package/__init__.py", "said = 'listed'")
+    with open(os.path.join(home, "p.whl"), "rb") as file:
+        wheel = put("p.whl", file.read())
+    whole = {"model/config.json": b'{"auto_map": "modeling.Model"}', "model/modeling.py": b"x = 1", "model/big.onnx": b"12345"}
+    packs.PACKS["code"] = {"files": [*(put(path, data) for path, data in whole.items()), {**wheel, "unpack": "lib"}]}
+    packs._unpack(os.path.join(home, "p.whl"), os.path.join(home, "lib"))
+    packs.check(models, "code")
+    package_file = os.path.join("lib", "made_up_package", "__init__.py")
+
+    def refused(what):
+        try:
+            packs.check(models, "code")
+        except RuntimeError as err:
+            assert "not the ones that were downloaded" in str(err)
+            return
+        raise SystemExit(f"it would have been loaded: {what}")
+
+    for path, data in (("model/modeling.py", b"x = 2"), ("model/config.json", b'{"auto_map": "modelinG.Model"}'), ("model/big.onnx", b"1234"), ("p.whl", b"PK"), (package_file, b"said = 'others'")):
+        with open(os.path.join(home, path), "rb") as file:
+            before = file.read()
+        put(path, data)
+        refused(path)
+        put(path, before)
+        packs.check(models, "code")
+    for path in ("model/extra.py", "model/sub/other.json", "lib/onemore.py", "lib/made_up_package/more.pyd"):
+        put(path, b"")
+        refused(path)
+        os.remove(os.path.join(home, path))
+    os.remove(os.path.join(home, package_file))
+    refused("a file that is missing")
+    packs._unpack(os.path.join(home, "p.whl"), os.path.join(home, "lib"))
+    # Something compiled that is not from these files does not get to run.
+    put("lib/made_up_package/__pycache__/__init__.cpython-312.pyc", b"not ours")
+    packs.use_code(models, "code")
+    assert not os.path.exists(os.path.join(home, "lib", "made_up_package", "__pycache__"))
+    import made_up_package
+
+    assert made_up_package.said == "listed"
+    sys.path.remove(os.path.join(home, "lib"))
+    del packs.PACKS["code"]
+
+    # A voice on the graphics card is not begun when that could take the last of the memory.
+    assert engines.room() is None or 0 < engines.room() < 100_000, engines.room()
+    kept = engines.room, engines.gpu_python, engines.Glas
+    begun = []
+
+    def begin(_models):
+        begun.append(1)
+        raise RuntimeError("begun")
+
+    engines.gpu_python, engines.Glas = lambda _models: __file__, begin
+    for left, said in ((engines.ROOM_GB - 1, "free memory"), (engines.ROOM_GB, "begun"), (None, "begun")):
+        engines.room = lambda left=left: left
+        try:
+            engines.OnCard(models, "zonos")
+        except RuntimeError as err:
+            assert said in str(err), (left, err)
+    assert len(begun) == 2
+    engines.room, engines.gpu_python, engines.Glas = kept
+
+    # The process on the graphics card is told nothing it does not need.
+    os.environ.update(SWITCHYARD_TOKEN="t", OPENAI_API_KEY="k", HF_TOKEN="h")
+    given = engines.surroundings(HF_HOME="x")
+    assert not {"SWITCHYARD_TOKEN", "OPENAI_API_KEY", "HF_TOKEN"} & {name.upper() for name in given} and given["HF_HOME"] == "x" and any(name.upper() == "PATH" for name in given), sorted(given)
+    for name in ("SWITCHYARD_TOKEN", "OPENAI_API_KEY", "HF_TOKEN"):
+        del os.environ[name]
+del packs.PACKS["made-up"]
+packs.time = time
+server.shutdown()
 
 # ---- a sample is made by the engine asked for or not at all: nothing else may stand in, or play
 voice = voice_with(breaks)

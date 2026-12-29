@@ -1,5 +1,5 @@
-// The voices the assistant can have, as the daemon lists them (GET /voice/voices), and the
-// downloading of one that runs on this computer. Kept outside the section of Settings that shows
+// The voices the assistant can have and the models she can hear with, as the daemon lists them
+// (GET /voice/voices), and downloading and removing those that run on this computer. Kept outside the section of Settings that shows
 // them, so a download that is under way is still known on the way back to it.
 import { useEffect } from "react";
 import { bridge } from "./bridge";
@@ -21,13 +21,22 @@ export async function readVoices(): Promise<void> {
   }
 }
 
-/** Starts the download of a voice that runs on this computer. What the daemon refuses is thrown. */
-export async function downloadVoice(id: string): Promise<void> {
-  await bridge.post("/voice/voices/install", { id });
-  voiceList.set((s) => ({ answer: s.answer ? { ...s.answer, installing: id, error: undefined } : null }));
+/** Changes what is on this computer, and reads the list again whatever came of it. What the daemon refuses is thrown. */
+async function changeList(path: string, id: string): Promise<void> {
+  try {
+    await bridge.post(path, { id });
+  } finally {
+    await readVoices();
+  }
 }
 
-/** The list, read while `shown`: again every second and a half while a voice is being downloaded, and every five seconds while one is `awaited`, for then the daemon is about to download it by itself. */
+/** Starts the download of a voice or a model, or puts it behind the one under way. */
+export const downloadVoice = (id: string): Promise<void> => changeList("/voice/voices/install", id);
+/** Ends that download; what it had fetched is deleted. */
+export const stopDownload = (id: string): Promise<void> => changeList("/voice/voices/stop", id);
+export const removeVoice = (id: string): Promise<void> => changeList("/voice/voices/remove", id);
+
+/** The list, read while `shown`: again every second and a half while something is being downloaded, and every five seconds while one is `awaited`, for then the daemon is about to download it by itself. */
 export function useVoiceList(shown: boolean, awaited?: (voices: VoiceInfo[]) => boolean): { answer: VoicesAnswer | null; failed: string | null } {
   const state = useStore(voiceList, (s) => s);
   const every = state.answer?.installing ? 1500 : state.answer && awaited?.(state.answer.voices) ? 5000 : 0;

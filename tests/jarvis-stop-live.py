@@ -46,7 +46,7 @@ REPLIES = {"en": "Three are running: the invoice export, the checkout rewrite an
            "bg": "Работят три задачи: експортът на фактури, новата страница за плащане и обновяването на библиотеката. Едната чака одобрение."}
 #          the reply, how loud it comes back, the user's words and the voice they are in, and when
 CASES = [("en", 0.35, None, "", 0), ("bg", 0.35, None, "", 0),
-         ("en", 0, "Спри!", "bg", 1.0), ("bg", 0, "Stop!", "en", 1.0), ("en", 0, "Джарвис, спри!", "bg", 1.0), ("bg", 0, "Тихо!", "bg", 1.0),
+         ("en", 0, "Спри!", "bg", 1.0), ("bg", 0, "Stop!", "en", 1.0), ("en", 0, "Каталина, спри!", "bg", 1.0), ("bg", 0, "Тихо!", "bg", 1.0),
          ("en", 0.35, "Спри!", "bg", 2.0), ("bg", 0.35, "Stop!", "en", 2.0), ("en", 0.05, "Стоп!", "bg", 2.0)]
 over_speakers = []
 for lang, echo, words, lang2, at in CASES:

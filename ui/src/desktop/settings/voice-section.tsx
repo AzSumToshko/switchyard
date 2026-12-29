@@ -3,11 +3,12 @@
 // is not installed. Below that are eight parts, one shown at a time under a strip that stays in sight.
 // Everything here waits for Save changes unless a part says otherwise. The parts are in voice-her,
 // voice-sound, voice-hearing and voice-more; what is worked out before drawing is in lib/voice-panel.ts.
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Toggle } from "../../components/basics";
 import { Icon, type IconName } from "../../components/icons";
 import { JarvisAvatar, useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
 import { StopSpeaking } from "../../components/jarvis-avatar/controls";
+import { toast } from "../../components/overlay";
 import { useStore } from "../../lib/store";
 import { useVoiceReading, voice } from "../../lib/voice";
 import { useVoiceList } from "../../lib/voice-list";
@@ -51,6 +52,14 @@ function Header({ shown }: { shown: boolean }) {
   const status = useStore(voice, (s) => s.status);
   const avatar = useAvatar();
   const { answer } = useVoiceList(shown);
+  // A download that was watched from here is told when it has come; one that failed is said on the page.
+  const under = useRef<string | null>(null);
+  useEffect(() => {
+    const before = under.current;
+    under.current = answer?.installing ?? null;
+    const done = before && before !== under.current ? [...(answer?.voices ?? []), ...(answer?.models ?? [])].find((one) => one.id === before) : null;
+    if (done?.installed) toast(`${done.name} is ready to choose`);
+  }, [answer]);
   const [open, setOpen] = useState(false);
   const on = v.enabled === true;
   // The switch is saved with everything else: until then what she does and what it says differ, and that is said.

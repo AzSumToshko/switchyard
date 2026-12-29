@@ -1418,6 +1418,12 @@ function serve(): void {
     } else if (path === "/voice/voices/install") {
       jarvis.voices.install(String(body.id ?? "")); // answers at once; GET /voice/voices says how it goes
       return { ok: true };
+    } else if (path === "/voice/voices/stop") {
+      jarvis.voices.stop(String(body.id ?? ""));
+      return { ok: true };
+    } else if (path === "/voice/voices/remove") {
+      jarvis.voices.remove(String(body.id ?? "")); // by its name in the catalogue, never a path
+      return { ok: true };
     } else if (path === "/voice/preview") {
       return jarvis.voices.sample(body); // a sound file for whoever asked to play; nothing is played here
     } else if (path === "/voice/install") {
