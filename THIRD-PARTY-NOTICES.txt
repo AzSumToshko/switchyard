@@ -22,9 +22,9 @@ Contents
 1. THE BUN RUNTIME
 ==============================================================================
 
-The daemon's executable (switchyardd.exe) is made with Bun 1.3.11 (https://bun.sh), whose
+The daemon's executable (switchyardd.exe) is made with Bun 1.3.14 (https://bun.sh), whose
 runtime is part of the executable. Bun itself is under the MIT licence; its full list of
-licences is at https://github.com/oven-sh/bun/blob/bun-v1.3.11/LICENSE.md.
+licences is at https://github.com/oven-sh/bun/blob/bun-v1.3.14/LICENSE.md.
 
 Bun links JavaScriptCore and parts of WebKit, which are under the GNU Lesser General Public
 License, version 2 (and 2.1). Bun's changed WebKit is published at
