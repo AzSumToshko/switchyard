@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HOME, VOICE_STYLES, loadConfig, voiceConfig, type VoiceConfig } from "../src/config";
-import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, serviceSurroundings, uvSurroundings, writeServiceFiles, type ServiceHandle } from "../src/jarvis";
+import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, mirror, serviceSurroundings, uvSurroundings, writeServiceFiles, type ServiceHandle } from "../src/jarvis";
 import { CATALOGUE, HEARING, MAX_SAMPLE_CHARS, PACKS_JSON, VoiceError, Voices, modelHere, packVersion, sampleText, speechArgs, windowsLines, type VoicesDeps } from "../src/jarvis-voices";
 import { afterName, greeting, instant, isStop, nameIn, namesOf, otherAlphabet, waitingSentence } from "../src/jarvis-words";
 import { ownerOnly } from "../src/peer";
@@ -451,9 +451,14 @@ describe("the files the speech service is given", () => {
     expect(Object.keys(given).sort()).toEqual(["HTTPS_PROXY", "Path", "SystemRoot", "UV_CACHE_DIR"]);
   });
   test("and the service itself gets what the card, the sound and the internet need, and nobody's keys or passwords", () => {
-    const needed = { Path: "p", SystemRoot: "s", TEMP: "t", CUDA_PATH: "c", CUDA_PATH_V12_8: "c", HTTPS_PROXY: "x", PULSE_SERVER: "u", XDG_RUNTIME_DIR: "r" };
-    const kept = { SWITCHYARD_TOKEN: "t", ANTHROPIC_API_KEY: "k", HF_TOKEN: "h", SHOP_PASS: "p", MY_PATH: "m", PYTHONPATH: "y", PYTHONSTARTUP: "y", SUPERTONIC_MODEL_REPO: "somebody/else" };
+    const needed = { Path: "p", SystemRoot: "s", TEMP: "t", CUDA_PATH: "c", CUDA_PATH_V12_8: "c", HTTPS_PROXY: "x", PULSE_SERVER: "u", XDG_RUNTIME_DIR: "r", LC_ALL: "C", PROCESSOR_ARCHITECTURE: "a", CUDA_VISIBLE_DEVICES: "0", NVIDIA_VISIBLE_DEVICES: "all" };
+    const kept = { SWITCHYARD_TOKEN: "t", ANTHROPIC_API_KEY: "k", HF_TOKEN: "h", SHOP_PASS: "p", MY_PATH: "m", PYTHONPATH: "y", PYTHONSTARTUP: "y", SUPERTONIC_MODEL_REPO: "somebody/else",
+      NVIDIA_API_KEY: "k", NVIDIA_NIM_API_KEY: "k", CUDA_API_TOKEN: "t", PULSE_COOKIE: "c", PIPEWIRE_TOKEN: "t", ALSA_PASS: "p", XDG_API_KEY: "k", LC_API_KEY: "k", PROCESSOR_KEY: "k", HF_ENDPOINT: "https://mirror.example" };
     expect(serviceSurroundings({ ...needed, ...kept })).toEqual(needed);
+  });
+  test("another address for Hugging Face goes only to a run that fetches from there", () => {
+    expect(mirror({ HF_ENDPOINT: "https://mirror.example", HF_TOKEN: "h" })).toEqual({ HF_ENDPOINT: "https://mirror.example" });
+    expect(mirror({ HF_TOKEN: "h" })).toEqual({});
   });
 
   test("hold everything its program imports, in the place it looks", () => {
