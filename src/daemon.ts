@@ -2139,13 +2139,13 @@ function serve(): void {
              */
             const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
             /**
-             * The user, in the app, goes on with the task: a turn set aside for a program is the user's
-             * now. Not when the assistant does it for a phone's command (her calls show the app's proof):
-             * the phone's own routes keep that turn as it was, and so does she for them.
+             * Whether the user, in the app, asks for this turn: the hub then lets a turn set aside for a
+             * program be the user's, once it has accepted the request and only for a turn that carries
+             * the user's words alone (Hub.inAppTurn). Not when the assistant does it for a phone's
+             * command (her calls show the app's proof): the phone's own routes keep that turn as it
+             * was, and so does she for them.
              */
-            const continued = (from: string | undefined) => {
-              if (continuesInApp(from, req.headers)) hub.continuedInApp(id);
-            };
+            const inApp = (from: string | undefined) => continuesInApp(from, req.headers);
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -2158,8 +2158,7 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") {
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.send(id, String(body.message ?? ""), from, by));
+              return json(hub.send(id, String(body.message ?? ""), from, by, inApp(from)));
             }
             if (post && action === "cancel") return json(await hub.cancel(id));
             // The answer names the question it was given for, so a stale click cannot answer the next one.
@@ -2169,14 +2168,12 @@ function serve(): void {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
               // Also without a message: going on is a turn the caller asked for.
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.unpause(id, message, from, by));
+              return json(hub.unpause(id, message, from, by, inApp(from)));
             }
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") {
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.interrupt(id, String(body.message ?? ""), from, by));
+              return json(hub.interrupt(id, String(body.message ?? ""), from, by, inApp(from)));
             }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
             // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
@@ -2192,8 +2189,9 @@ function serve(): void {
               return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
             }
             if (post && action === "resume") {
+              // Going on after a usage limit is going on with what the turn that hit it was asked: it
+              // lifts nothing set aside for a program (inAppTurn).
               const { from, by } = await sender();
-              continued(from);
               return json(hub.resume(id, false, from, by));
             }
             if (post && action === "apply") return json(await hub.apply(id));

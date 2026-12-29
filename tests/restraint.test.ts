@@ -228,16 +228,14 @@ describe("a message that did not come from the app", () => {
     await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
     expect(task.resumeRestrained).toBe(true);
     // The user presses Resume in the app: the program's text still asks before it acts.
-    hub.continuedInApp(task.id);
-    hub.unpause(task.id);
+    hub.unpause(task.id, undefined, undefined, undefined, true);
     await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
     expect(infos(task, "auto-approved: risky")).toBe(0);
     approve(task);
     await ended(task);
     expect(task.resumeRestrained).toBeUndefined();
     // The app's own next message has the freedom the user gave.
-    hub.continuedInApp(task.id);
-    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    hub.send(task.id, "FAKE ask risky\nFAKE say own", undefined, undefined, true);
     await ended(task);
     expect(infos(task, "auto-approved: risky")).toBe(1);
   });
@@ -256,8 +254,7 @@ describe("a message that did not come from the app", () => {
     await until("it to end", () => task.status === "cancelled" && task);
     expect({ prompt: task.resumePrompt, restrained: task.resumeRestrained }).toEqual({ prompt: undefined, restrained: undefined });
     // The user's own message later has the freedom the user gave.
-    hub.continuedInApp(task.id);
-    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    hub.send(task.id, "FAKE ask risky\nFAKE say own", undefined, undefined, true);
     await ended(task);
     expect(infos(task, "auto-approved: risky")).toBe(1);
   });
@@ -365,9 +362,7 @@ describe("the agent's usual options that act unasked (0.23.1 review)", () => {
     // Her call for a phone's command shows the app's proof, so it has no "from"; its header holds it back (src/daemon.ts).
     const forPhone = new Headers({ [FOR_PHONE_HEADER]: "1" });
     expect(continuesInApp(undefined, forPhone)).toBe(false);
-    if (continuesInApp(undefined, forPhone)) hub.continuedInApp(task.id);
-    expect(task.restrainNext).toBe(true);
-    hub.send(task.id, "FAKE ask risky\nFAKE say continue");
+    hub.send(task.id, "FAKE ask risky\nFAKE say continue", undefined, undefined, continuesInApp(undefined, forPhone));
     await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
     expect(infos(task, "auto-approved: risky")).toBe(0);
     approve(task);
@@ -379,18 +374,131 @@ describe("the agent's usual options that act unasked (0.23.1 review)", () => {
     expect(continuesInApp("manager", forPhone)).toBe(false);
   });
 
-  test("a turn set aside for a program, then asked for in the app, is the user's (continuedInApp)", async () => {
+  test("a turn set aside for a program, then asked for in the app, is the user's (inAppTurn)", async () => {
     const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
     await ended(task);
     // A program's turn that did not run (it was paused while it waited, say) leaves the mark behind.
     hub.restrain(task);
     expect(task.restrainNext).toBe(true);
-    hub.continuedInApp(task.id);
+    hub.send(task.id, "FAKE ask risky\nFAKE say free", undefined, undefined, true);
     expect(task.restrainNext).toBeUndefined();
-    hub.send(task.id, "FAKE ask risky\nFAKE say free");
     await ended(task);
     expect(infos(task, "auto-approved: risky")).toBe(1);
     expect(options(task, "mode")).toBe(1);
+  });
+});
+
+describe("the app's message and a program's turn that has not run (round 12)", () => {
+  const options = (task: Task, name: string) => infos(task, `option "${name}"`);
+  /** As the daemon's routes call the hub for the user in the app: no `from`, and inApp. */
+  const app = { send: (id: string, text: string) => hub.send(id, text, undefined, undefined, true), unpause: (id: string, text?: string) => hub.unpause(id, text, undefined, undefined, true), interrupt: (id: string, text: string) => hub.interrupt(id, text, undefined, undefined, true) };
+
+  test("the reviewer's probe: a program's text added to a scheduled task stays restrained after the app pauses and resumes it", async () => {
+    const task = hub.create({ prompt: "FAKE say scheduled", cwd: folder(), manager: "you", agent: "bold", runAt: Date.now() + 3_600_000 });
+    expect(task.status).toBe("scheduled");
+    // Its text on lines of their own, so the fake agent acts on it.
+    hub.interrupt(task.id, "then this:\nFAKE ask risky\nFAKE say done", "program");
+    expect(task.restrainNext).toBe(true);
+    hub.pause(task.id);
+    app.unpause(task.id);
+    // Back to waiting for its time: nothing the user asked for has started.
+    expect({ status: task.status, restrainNext: task.restrainNext }).toEqual({ status: "scheduled", restrainNext: true });
+    hub.startNow(task.id);
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(options(task, "mode")).toBe(0);
+    expect(endedRestrained(task.id)).toBe(true);
+  });
+
+  test("resumed in the app with a message of the user's, it starts with the program's text in it, still restrained", async () => {
+    const task = hub.create({ prompt: "FAKE ask risky\nFAKE say scheduled", cwd: folder(), manager: "you", agent: "bold", runAt: Date.now() + 3_600_000 });
+    hub.interrupt(task.id, "and more", "program");
+    // The app's own words added while it waits change nothing: it is still waiting for its time.
+    app.interrupt(task.id, "mine too");
+    expect({ status: task.status, restrainNext: task.restrainNext }).toEqual({ status: "scheduled", restrainNext: true });
+    hub.pause(task.id);
+    app.unpause(task.id, "go now");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(options(task, "mode")).toBe(0);
+  });
+
+  test("the app's message that is refused while a program's turn waits for a slot lifts nothing", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    hub.hold(true);
+    try {
+      hub.send(task.id, "FAKE ask risky\nFAKE say from program", "program");
+      await until("it to wait for a slot", () => task.status === "queued" && task);
+      // A stale message from the app, and an interruption, are refused: the program's turn stays its own.
+      expect(() => app.send(task.id, "FAKE say mine")).toThrow("still queued");
+      expect(() => app.interrupt(task.id, "FAKE say mine")).toThrow("not working yet");
+      expect(task.restrainNext).toBe(true);
+    } finally {
+      hub.hold(false);
+    }
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(endedRestrained(task.id)).toBe(true);
+  });
+
+  test("Continue pressed while a program's turn is being paused in its wait is refused and lifts nothing; the Resume after carries it restrained", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    hub.hold(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say from program", "program");
+    await until("it to wait for a slot", () => task.status === "queued" && task);
+    hub.pause(task.id);
+    expect(() => app.unpause(task.id)).toThrow("still being paused");
+    expect(task.restrainNext).toBe(true);
+    hub.hold(false);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
+    expect(task.resumeRestrained).toBe(true);
+    // The user's Resume, and a message of the user's with it: the program's text is still in that turn.
+    app.unpause(task.id, "FAKE say and mine");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(endedRestrained(task.id)).toBe(true);
+  });
+
+  test("a program's turn paused while it works goes on restrained after a plain Resume in the app; a message of the user's is theirs", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    hub.send(task.id, "FAKE sleep 30000", "program");
+    await until("it to work", () => task.status === "running" && runtime(task.id).narrow);
+    hub.pause(task.id);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested);
+    expect(task.restrainNext).toBe(true);
+    app.unpause(task.id);
+    await ended(task);
+    expect(endedRestrained(task.id)).toBe(true);
+    // The same, then the user's own words: their turn, with the freedom they gave.
+    hub.send(task.id, "FAKE sleep 30000", "program");
+    await until("it to work", () => task.status === "running" && runtime(task.id).narrow);
+    hub.pause(task.id);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested);
+    app.unpause(task.id, "FAKE ask risky\nFAKE say mine");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
+    expect(endedRestrained(task.id)).toBe(false);
+  });
+
+  test("the app's message that replaces a program's waiting interruption is the user's", async () => {
+    const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", agent: "bold" });
+    await until("it to work", () => task.status === "running" && task.sessionId);
+    hub.interrupt(task.id, "FAKE say from program", "program");
+    expect(task.restrainNext).toBe(true);
+    app.interrupt(task.id, "FAKE ask risky\nFAKE say mine");
+    await until("the user's turn to end", () => task.status === "done" && task.output.includes("mine") && task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
   });
 });
 
@@ -731,8 +839,7 @@ describe("letting a task act unasked from the phone", () => {
     approve(task);
     await ended(task);
     // The user's next turn has the freedom the phone gave.
-    hub.continuedInApp(task.id);
-    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    hub.send(task.id, "FAKE ask risky\nFAKE say own", undefined, undefined, true);
     await ended(task);
     expect(infos(task, "auto-approved: risky")).toBe(1);
   });
