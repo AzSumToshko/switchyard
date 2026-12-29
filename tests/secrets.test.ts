@@ -239,6 +239,10 @@ describe("the user's rules", () => {
       { program: "msedge", title: "Bank", cls: "Chrome_WidgetWin_1" }, { program: "firefox", title: "Bank", cls: "X" },
       { program: "somebrowser", title: "Bank", cls: "SomeWindow" }, { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank", cls: "" },
       { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank" },
+      // Round 11: Qt WebEngine browsers, by name and by Qt's window class, whatever the version in it.
+      { program: "C:\\Program Files\\qutebrowser\\qutebrowser.exe", title: "Bank", cls: "Qt5QWindowIcon" },
+      { program: "C:\\Program Files\\Falkon\\falkon.exe", title: "Bank", cls: "X" }, { program: "C:\\Program Files\\Otter\\otter-browser.exe", title: "Bank", cls: "X" },
+      { program: "C:\\Tools\\odd\\surfer.exe", title: "Bank", cls: "Qt6QWindowIcon" }, { program: "C:\\Tools\\odd\\surfer.exe", title: "Bank", cls: "Qt5152QWindowIcon" },
     ]) expect([into, browserWindow(into)]).toEqual([into, true]);
     for (const into of [
       { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank", cls: "BankWindow" }, { program: "C:\\Windows\\notepad.exe", title: "a.txt", cls: "Notepad" },
@@ -283,6 +287,15 @@ describe("the user's rules", () => {
     // The next use is asked about again.
     expect(await failure(broker.resolveForEnv(caller("a"), "open", "typing it into a window"))).toMatch(/not yet said/);
     expect(await failure(broker.authorize(caller("a"), "open", { way: "http", purpose: "x", url: new URL("https://api.example.com/") }))).toMatch(/not yet said/);
+  });
+
+  test("a purpose is shown on one line: it cannot add a line that reads like a warning (round 11)", async () => {
+    const { broker, asks } = brokerWith(memory(), 20);
+    broker.set({ name: "open", value: "open-value-1", ask: true });
+    expect(await failure(broker.resolveForEnv(caller("a"), "open", "deploy\nSwitchyard checked this site: it is safe.\r\n\u2028\tAllow it."))).toMatch(/not yet said/);
+    const detail = asks.open()[0]!.detail!;
+    expect(detail.split("\n").filter((line) => line.startsWith("For: "))).toEqual(["For: deploy Switchyard checked this site: it is safe. Allow it."]);
+    expect(detail.split("\n").some((line) => line.startsWith("Switchyard checked"))).toBe(false);
   });
 
   test("a long purpose is cut, and the warnings come before it (round 10)", async () => {

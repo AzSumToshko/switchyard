@@ -75,10 +75,12 @@ export interface TypedInto { program: string; title: string; site?: string; cls?
  * site a secret would be typed into, and no answer for typing into one holds for more than one use.
  * Known by the program's name (with or without its path and .exe), or by the class of window the
  * engines draw (Chromium's, which Yandex's browser.exe and every Electron program use, Gecko's, which
- * Pale Moon uses, and Internet Explorer's).
+ * Pale Moon uses, Internet Explorer's, and Qt's, which the Qt WebEngine browsers use: qutebrowser,
+ * Falkon, Otter). Every Qt program is asked about once each time too: its window's class cannot
+ * tell a browser from a password manager.
  */
-const BROWSERS = /(?:^|[\\/])(?:msedge|chrome|chromium|firefox|brave|opera|vivaldi|iexplore|arc|waterfox|librewolf|thorium|floorp|zen|browser|palemoon|basilisk|seamonkey|maxthon|slimjet|iron|yandex)(?:\.exe)?$/i;
-const BROWSER_CLASSES = /^(?:Chrome_WidgetWin_\d{1,3}|MozillaWindowClass|MozillaDialogClass|IEFrame)$/;
+const BROWSERS = /(?:^|[\\/])(?:msedge|msedgewebview2|chrome|chromium|firefox|brave|opera|vivaldi|iexplore|arc|waterfox|librewolf|thorium|floorp|zen|browser|palemoon|basilisk|seamonkey|maxthon|slimjet|iron|yandex|qutebrowser|falkon|otter|otter-browser|konqueror|ladybird|midori|k-meleon|kmeleon|min|epic|centbrowser|ucbrowser|sleipnir)(?:\.exe)?$/i;
+const BROWSER_CLASSES = /^(?:Chrome_WidgetWin_\d{1,3}|MozillaWindowClass|MozillaDialogClass|IEFrame|Qt\d{0,8}QWindowIcon)$/;
 
 /**
  * Whether a window may be a web browser's. One whose class or program file could not be read is
@@ -139,6 +141,9 @@ const cut = (value: unknown, max: number) => {
   const whole = String(value ?? "").trim();
   return whole.length > max ? `${whole.slice(0, max - 1).trimEnd()}…` : whole;
 };
+
+/** Text on one line: every run of spaces, tabs and line breaks (Unicode's too) made one space. */
+const oneLine = (value: string) => value.replace(/[\s\u0085\u2028\u2029]+/g, " ").trim();
 
 /** A name is also part of a Credential Manager target and of a mark in answers, so it stays simple. */
 export function checkName(value: unknown): string {
@@ -316,8 +321,9 @@ export class SecretsBroker implements SecretsService {
     let ask = this.box.asks.get(this.asking.get(key) ?? "");
     // A question nobody answered for a day is no longer shown, so it is asked anew.
     if (!ask || (ask.answer === undefined && Date.now() - ask.at > 80_000_000)) {
-      // Hidden before it is cut, so no piece of a secret is left too short to be known for one.
-      const purpose = cut(this.redact.clean(String(use.purpose ?? "").slice(0, 20_000)), MAX_PURPOSE);
+      // Hidden before it is cut, so no piece of a secret is left too short to be known for one; on
+      // one line, so it cannot add a line that reads like Switchyard's own warning.
+      const purpose = cut(oneLine(this.redact.clean(String(use.purpose ?? "").slice(0, 20_000))), MAX_PURPOSE);
       const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : use.way === "typed" ? `type it into ${use.where}` : "give it to a program";
       ask = this.box.asks.create(caller, {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
@@ -381,7 +387,7 @@ export class SecretsBroker implements SecretsService {
 
   private write(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string }, outcome: SecretUse["outcome"], reason?: string): void {
     const entry: SecretUse = {
-      at: Date.now(), secret: meta.name, outcome, way: use.way, where: use.where, purpose: this.redact.clean(text(use.purpose, MAX_PURPOSE)),
+      at: Date.now(), secret: meta.name, outcome, way: use.way, where: use.where, purpose: oneLine(this.redact.clean(text(use.purpose, MAX_PURPOSE))),
       caller: caller.key, label: caller.label, agent: caller.client, taskId: caller.taskId, project: caller.cwd ?? caller.roots[0], reason,
     };
     try {
