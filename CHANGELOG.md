@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.23.4
+
+An eleventh review looked again at everything; this release closes what it found. Phones do not
+need to pair again.
+
+### Secrets kept out of commits, reports and the phone
+- More ways of writing a secret are recognised and hidden: a default after `||` or `??`, Rails'
+  `secret_key_base`, PowerShell's `ConvertTo-SecureString`, quoted strings with a prefix (`b"…"`,
+  `@"…"`, `r#"…"#`) or in triple quotes, YAML blocks, values in shell scripts, Makefiles and
+  Dockerfiles, `setx`, environment variables set by index, SQL passwords, every cookie in a header,
+  PGP private keys, header pairs, and flags in argument lists or with their value on the next line.
+- Ordinary code is no longer refused: `` `Bearer ${token}` ``, names of storage keys such as
+  `TOKEN_KEY = "auth_token"`, `tokens[0]`, `nextToken()`, form rules, `${{ secrets.X }}` and error
+  messages that mention a token.
+- A large commit or push no longer makes Switchyard stop answering while it is read through for
+  secrets: big ones are read in the background. If that reading fails, nothing is sent.
+- Hiding secrets is faster: a megabyte of ordinary text takes about a fifth of the time it did.
+
+### Phone
+- Allow is offered only once you have read the whole request: scrolled to its end, opened with
+  "Show all", or short enough to fit. Long runs of blank lines or spaces are shown as a count.
+
+### Agents
+- A note an agent saves during a turn you did not start in the app stays in its project; it cannot
+  become a note for every project.
+- Questions to your own models from agents and programs are limited in size, and each agent gets a
+  smaller share, so a stuck one cannot run up a bill.
+- More browsers are known as browsers, so a password is typed into them only after you allow it
+  that once. The reason an agent gives for wanting a secret is shown on one line.
+
+### Releases
+- The practice run of a release also checks the version numbers and the changelog.
+
 ## 0.23.3
 
 A tenth review looked again at everything; this release closes what it found. Phones do not need to

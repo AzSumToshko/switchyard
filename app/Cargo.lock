@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-app"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "dirs 5.0.1",
  "portable-pty",
