@@ -418,14 +418,17 @@ function endTree(child: { pid: number; kill(): void }): void {
  * What the speech service and uv are given of the daemon's own surroundings. People keep keys and
  * passwords there, and the service runs packages that came with a voice or a model, so only names that
  * are known to be needed go along: Windows' and Linux's own, the way to the internet, and for the service
- * the graphics card's libraries and Linux's sound.
+ * the graphics card's libraries and Linux's sound. Each by its name: "everything that begins with NVIDIA_"
+ * is also where NVIDIA_API_KEY is.
  */
-const PLAIN = "systemroot|systemdrive|windir|comspec|os|path|pathext|temp|tmp|tmpdir|userprofile|username|home|homedrive|homepath|localappdata|appdata|programdata|programfiles|number_of_processors|processor_\\w+|lang|lc_\\w+|tz|xdg_\\w+|(http|https|all|no)_proxy|ssl_cert_(file|dir)";
+const PLAIN = "systemroot|systemdrive|windir|comspec|os|path|pathext|temp|tmp|tmpdir|userprofile|username|home|homedrive|homepath|localappdata|appdata|programdata|programfiles|number_of_processors|processor_(architecture|architew6432|identifier|level|revision)|lang|lc_[a-z]+|tz|xdg_((runtime|cache|config|data|state)_(dir|dirs|home)|session_type|current_desktop)|(http|https|all|no)_proxy|ssl_cert_(file|dir)";
 const only = (names: string) => {
   const allowed = new RegExp(`^(${names})$`, "i");
   return (env: Record<string, string | undefined> = process.env): Record<string, string | undefined> => Object.fromEntries(Object.entries(env).filter(([name]) => allowed.test(name)));
 };
-export const serviceSurroundings = only(`${PLAIN}|(curl|requests)_ca_bundle|cuda_\\w+|nvidia_\\w+|ld_library_path|(pulse|pipewire|alsa)_\\w+|dbus_session_bus_address`);
+export const serviceSurroundings = only(`${PLAIN}|(curl|requests)_ca_bundle|cuda_(path(_v\\d+_\\d+)?|home|visible_devices|device_order)|nvidia_(visible_devices|driver_capabilities)|ld_library_path|pulse_(server|runtime_path|sink|source)|pipewire_(remote|runtime_dir)|alsa_(config_path|card)|dbus_session_bus_address`);
+/** Another address for Hugging Face, for where its own cannot be reached. Only for a run that fetches a speech model from there. */
+export const mirror = (env: Record<string, string | undefined> = process.env): Record<string, string> => (env.HF_ENDPOINT ? { HF_ENDPOINT: env.HF_ENDPOINT } : {});
 /** For the part for the graphics card: no address to fetch from but the lock file's. */
 export const uvSurroundings = only(`${PLAIN}|uv_(cache_dir|python_install_dir|native_tls|system_certs|http_timeout)`);
 
@@ -467,7 +470,7 @@ const tooLong = (what: string, ms: number) => `${what} took longer than ${Math.r
 async function runForVoices(args: string[], timeoutMs: number, options: RunOptions = {}): Promise<{ code: number; error: string }> {
   let error = "";
   const began = Date.now();
-  const { code, tail } = await run([PYTHON, writeServiceFiles(), ...args], { PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: options.online ? "0" : "1" }, (line) => {
+  const { code, tail } = await run([PYTHON, writeServiceFiles(), ...args], { PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: options.online ? "0" : "1", ...(options.online ? mirror() : {}) }, (line) => {
     const event = parseEvent(line);
     if (event?.event === "error" || event?.event === "log") error = event.message;
     if (event?.event === "progress") options.onProgress?.(event.done, event.total);
@@ -497,9 +500,10 @@ const cardPart: NonNullable<VoicesDeps["card"]> = {
     const uv = findUv();
     if (!uv) throw new Error("it needs uv, which was not found. Install it from https://docs.astral.sh/uv/ and try again.");
     writeServiceFiles();
-    // Exactly what the lock file names, each package checked against its sum. Compiled now: left to the first
-    // sentence, that took it from half a minute to almost three.
-    const { code, tail } = await run([uv, "sync", "--frozen", "--no-dev", "--no-config", "--compile-bytecode"], { UV_PROJECT_ENVIRONMENT: CARD_VENV, UV_PYTHON: "3.12" }, () => {}, INSTALL_LIMITS.cuda, signal, CARD_DIR, uvSurroundings());
+    // Exactly what the lock file names, each package checked against its sum, and none that would have to be
+    // built here, which runs a program of the package's own. Compiled now: left to the first sentence, that
+    // took it from half a minute to almost three.
+    const { code, tail } = await run([uv, "sync", "--frozen", "--no-dev", "--no-config", "--no-build", "--compile-bytecode"], { UV_PROJECT_ENVIRONMENT: CARD_VENV, UV_PYTHON: "3.12" }, () => {}, INSTALL_LIMITS.cuda, signal, CARD_DIR, uvSurroundings());
     if (code !== 0) throw new Error(`the part for the graphics card could not be set up: ${tail.slice(-3).join(" ").slice(0, 400)}`);
     writeFileSync(CARD_MARK, hashOf(String(CARD_LOCK)));
   },
@@ -556,7 +560,7 @@ export async function installVoice(config: VoiceConfig, status: InstallStatus, l
       if (event?.event !== "progress") return;
       if (event.stage === "model" && event.total) step("model", `Downloading the speech model (${config.model}): ${Math.round(event.done / 1_048_576)} of ${Math.round(event.total / 1_048_576)} MB.`, Math.min(1, event.done / event.total));
       if (event.stage === "voice") step("voices", "Downloading the offline voices.");
-    });
+    }, { ...env, ...mirror() });
     if (result.code !== 0) throw new Error(`Downloading the model failed: ${result.tail.slice(-3).join(" ")}`);
     // Small, and only the voice check needs it: without it everything else still works.
     step("speaker", "Downloading the model for the voice check (27 MB).");
