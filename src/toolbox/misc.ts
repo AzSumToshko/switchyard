@@ -368,6 +368,15 @@ export async function openForUser(
 
 /** The most a request to use a tool may show; a call that needs more is refused rather than shown in part. */
 export const MAX_PERMISSION_DETAIL = 16_000;
+/**
+ * The longest question that counts as whole: what the phone, a notification and the voice are
+ * given. A longer one (Ask.complete) is answered at the computer, which shows a request to act up
+ * to PERMISSION_QUESTION_MAX, and is offered no standing answer.
+ */
+export const QUESTION_MAX = 600;
+const PERMISSION_QUESTION_MAX = 2000;
+/** Whether a question is short enough to count as whole (QUESTION_MAX): a standing answer is offered only then. */
+export const questionWhole = (question: string): boolean => question.trim().length <= QUESTION_MAX;
 
 export interface Ask {
   id: string;
@@ -382,6 +391,12 @@ export interface Ask {
   at: number;
   answer?: string;
   answeredAt?: number;
+  /**
+   * False when the question or its detail is longer than counts as whole, or had to be cut (it then
+   * ends in "…"): the phone and the voice do not allow it (phoneMayAllow), and the app does not
+   * count it as read in full anywhere but at the computer.
+   */
+  complete?: false;
   /**
    * Set where the question is Switchyard's own and not an agent's: a request to use a tool
    * (src/policygate.ts), or the user's turn in a browser. Never taken from an agent. Jarvis reads
@@ -408,15 +423,21 @@ export class Asks {
   }
 
   create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean; kind?: Ask["kind"] }): Ask {
-    const question = String(args.question ?? "").trim().slice(0, 600);
+    // Never cut without a mark: what was cut ends in "…" and the question is not whole (Ask.complete).
+    const asked = String(args.question ?? "").trim();
+    const longest = args.kind === "permission" ? PERMISSION_QUESTION_MAX : QUESTION_MAX;
+    const question = asked.length > longest ? `${asked.slice(0, longest - 1)}…` : asked;
     if (!question) throw new ToolError("Write the question.");
     const options = (args.options ?? []).map((option) => String(option).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
     const open = this.open();
     if (open.filter((ask) => ask.owner === caller.key).length >= 3) throw new ToolError("You already have three questions waiting for the user. Wait for those answers first (ask_user with their id).");
     if (open.length >= MAX_OPEN) throw new ToolError("Too many questions are waiting for the user. Wait for them to answer some first.");
     // A request to use a tool shows the call in full: what is approved is what the user saw.
-    const detail = args.detail?.trim().slice(0, args.kind === "permission" ? MAX_PERMISSION_DETAIL : 2000) || undefined;
-    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail, options, freeText: args.free_text ?? options.length === 0, at: Date.now(), ...(args.kind ? { kind: args.kind } : {}) };
+    const told = args.detail?.trim() ?? "";
+    const room = args.kind === "permission" ? MAX_PERMISSION_DETAIL : 2000;
+    const detail = (told.length > room ? `${told.slice(0, room - 1)}…` : told) || undefined;
+    const whole = questionWhole(asked) && told.length <= room;
+    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail, options, freeText: args.free_text ?? options.length === 0, at: Date.now(), ...(whole ? {} : { complete: false as const }), ...(args.kind ? { kind: args.kind } : {}) };
     this.list = this.trimmed([...this.list, ask], caller.key);
     try {
       this.onAsk(ask);

@@ -255,7 +255,11 @@ claims, 300 messages (a day at most), 300 agents heard of by their hooks.
   save a second note on a subject is shown the first, and what the map draws as "similar".
 - **Who sees what.** A caller sees the notes of its project (`projectRoot`, so an isolated copy
   counts as the project it was made from) and the global ones, never another project's. Agents
-  may not change pinned notes or the journal.
+  may not change pinned notes or the journal. Only a task's turn the app asked for, or the app
+  proven by its proof, writes or changes the global notes; anyone else with the daemon's token (the
+  command line, a tools server, any program) keeps to its project. A note an agent writes is
+  signed with its name as `agent-<name>` unless it is a known agent, so no name it gives itself
+  reads as the user's or Switchyard's.
 - **When.** `hub.memoryBrief` puts pinned and fitting notes in the brief, up to `brief_chars`.
   After a turn that changed files or used many tools, and in which nothing was saved,
   `hub.remember` sends one more message in the same session (phase `remembering`); only the memory

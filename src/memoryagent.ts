@@ -36,7 +36,23 @@ const age = (at: number) => {
   const days = Math.floor((Date.now() - at) / DAY);
   return days < 1 ? "today" : days === 1 ? "yesterday" : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
 };
-const agentName = (client = "") => client.toLowerCase().match(/claude|codex|cursor|zed/)?.[0] ?? (slug(client, 30) || "agent");
+/** The names agents never sign with (agentName); only the app's own routes and Switchyard write them. */
+const RESERVED = new Set(["you", "switchyard", "unknown", ""]);
+/**
+ * The name a note an agent writes is signed with, never one that means someone else: "you",
+ * "switchyard" and "unknown" belong to the user, to Switchyard and to a note nobody vouches for. A
+ * known agent keeps its own name. Any other name a caller gave itself (`claimed`) is
+ * "agent-<name>", so no spelling of a claim (capitals, spaces, letters of another alphabet) is one of
+ * them; a task's agent, which Switchyard knows by the user's own settings, keeps its name unless it
+ * is one of them.
+ */
+export const agentName = (client = "", claimed = true): string => {
+  const known = client.toLowerCase().match(/claude|codex|cursor|zed/)?.[0];
+  if (known) return known;
+  const name = slug(client, 30);
+  if (!name) return "agent";
+  return claimed || RESERVED.has(name) ? `agent-${name}` : name;
+};
 /** What a task reported is quoted in the journal, this long at most. */
 const REPORTED = 220;
 
@@ -55,10 +71,12 @@ export function authorOf(note: Note): string {
   return `${note.by || "unknown"}, an agent`;
 }
 
-/** Said when a turn the app did not ask for saves a note with nowhere but all projects to keep it. */
-const HELD_NO_PROJECT = "This turn was not asked for in the Switchyard app, so what it saves is kept only for its project, and it is not working in a project's folder. Say it in your report instead.";
-/** Said when such a turn asked for a note kept for all projects. */
-const HELD_KEPT = "Kept for this project only: this turn was not asked for in the Switchyard app, so it does not write notes for all projects. The user can widen it in the Memory page.";
+/** Why a caller writes only its project's notes: a task's turn the app did not ask for, or a program that is not the app. */
+const heldWhy = (caller: Caller) => (caller.taskId ? "this turn was not asked for in the Switchyard app" : "notes for all projects are written in the Switchyard app or by tasks it started");
+/** Said when such a caller saves a note with nowhere but all projects to keep it. */
+const heldNoProject = (caller: Caller) => `Not saved: ${heldWhy(caller)}, so what is saved here is kept only for its project, and you are not working in a project's folder. Say it in your report instead.`;
+/** Said when such a caller asked for a note kept for all projects. */
+const heldKept = (caller: Caller) => `Kept for this project only: ${heldWhy(caller)}. The user can widen it in the Memory page.`;
 
 export interface MemorySources {
   config: () => MemoryConfig;
@@ -302,7 +320,11 @@ export class MemoryAgent {
   }
 
   private author(caller: Caller): { by: string; source: string } {
-    return { by: agentName(caller.client), source: caller.taskId ? `task:${caller.taskId}` : caller.key.replace(/^session-/, "session:") };
+    // A task's caller is named by its token, and its client is the task's agent; anyone else names itself.
+    const by = agentName(caller.client, !caller.taskId);
+    // agentName never gives one of these; said again here, where a note is signed, so no later change to it can.
+    if (RESERVED.has(by)) throw new MemoryError("This caller cannot sign a note.");
+    return { by, source: caller.taskId ? `task:${caller.taskId}` : caller.key.replace(/^session-/, "session:") };
   }
 
   search(caller: Caller, args: { query?: string; type?: string; tag?: string; limit?: number }): ToolResult {
@@ -364,7 +386,7 @@ export class MemoryAgent {
     if (!project && args.scope === "project") throw new MemoryError("You are not working in a project's folder, so there is no project to keep it for. Use scope global if it holds everywhere.");
     // A turn something other than the app asked for keeps what it writes in its own project.
     const held = this.heldBack(caller);
-    if (held && !project) throw new MemoryError(HELD_NO_PROJECT);
+    if (held && !project) throw new MemoryError(heldNoProject(caller));
     const narrowed = held && args.scope === "global";
     const target = args.scope === "global" && !held ? "" : project;
     if (!args.force) {
@@ -378,7 +400,7 @@ export class MemoryAgent {
     const { by, source } = this.author(caller);
     const note = this.store.create({ title: args.title, body: args.body, type: args.type, summary: args.summary, tags: args.tags, files: this.relativeFiles(caller, args.files), project: target }, by, source);
     this.noteWrite(caller, note.id);
-    return { text: [`Saved as [[${note.id}]] (${note.type}, ${target ? this.label(target) : "all projects"}).`, narrowed ? HELD_KEPT : "", this.linkAdvice(note, project)].filter(Boolean).join("\n") };
+    return { text: [`Saved as [[${note.id}]] (${note.type}, ${target ? this.label(target) : "all projects"}).`, narrowed ? heldKept(caller) : "", this.linkAdvice(note, project)].filter(Boolean).join("\n") };
   }
 
   edit(caller: Caller, args: { id: string; append?: string; find?: string; replace_with?: string; body?: string; title?: string; summary?: string; type?: string; tags?: string[]; files?: string[]; outdated?: boolean }): ToolResult {
@@ -415,9 +437,16 @@ export class MemoryAgent {
     return { text: `Removed "${note.title}". The user can bring it back from the memory's trash.` };
   }
 
-  /** Whether the caller is a task whose turn something other than the app asked for (MemorySources.heldBack). */
+  /**
+   * Whether the caller writes only its project's notes: a task whose turn something other than the
+   * app asked for (MemorySources.heldBack), or any caller holding the daemon's token that is not the
+   * app proven by its proof (Caller.owner). That token is in a file every agent can read, and the
+   * command line falls back to it when an agent clears its task's variables, so a name it gives
+   * itself says nothing about who it is.
+   */
   private heldBack(caller: Caller): boolean {
-    return Boolean(caller.taskId && this.sources.heldBack?.(caller.taskId));
+    if (caller.taskId) return Boolean(this.sources.heldBack?.(caller.taskId));
+    return caller.owner !== true;
   }
 
   /**
@@ -427,7 +456,7 @@ export class MemoryAgent {
   private changeable(ref: string, project: string, caller?: Caller): Note {
     const note = this.find(ref, project);
     if (note.type === "journal") throw new MemoryError("Switchyard keeps the journal; it is not edited by agents.");
-    if (!note.project && caller && this.heldBack(caller)) throw new MemoryError(`"${note.title}" is kept for all projects, and this turn was not asked for in the Switchyard app, so it may change only this project's notes. If the note is wrong, say so in your report.`);
+    if (!note.project && caller && this.heldBack(caller)) throw new MemoryError(`"${note.title}" is kept for all projects, and ${heldWhy(caller)}, so you may change only this project's notes. If the note is wrong, say so in your report.`);
     const instead = `If it is wrong, tell them in your report, and save what you found as a note of its own that links to [[${note.id}]].`;
     if (pinnedByUser(note)) throw new MemoryError(`The user pinned "${note.title}", so only they change it. ${instead}`);
     if (byUser(note)) throw new MemoryError(`The user wrote "${note.title}", so only they change it. ${instead}`);

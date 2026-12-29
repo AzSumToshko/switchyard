@@ -17,6 +17,45 @@ import { writeJson } from "./store";
 
 export class OutsideError extends Error {}
 
+// ---- going on with a session as a Switchyard task ----
+
+/** A task as far as continuing a session goes: whether it holds that session, and is still at it. */
+interface SessionTask {
+  id: string;
+  status: string;
+  sessionId?: string;
+}
+const ENDED = new Set(["done", "failed", "cancelled", "interrupted"]);
+const busy = (agent: Pick<LiveAgent, "state">) => agent.state === "working" || agent.state === "stalled";
+
+/**
+ * Refuses to continue a session that is at work right now (working, or working and quiet a while:
+ * "stalled"): a second agent would write into the same conversation at the same moment. A task's
+ * own session is continued with a message instead.
+ */
+export function refuseBusySession(sessionId: string, agents: Pick<LiveAgent, "sessionId" | "state">[], tasks: SessionTask[]): void {
+  const task = tasks.find((one) => one.sessionId === sessionId && !ENDED.has(one.status));
+  if (task) throw new OutsideError(`That session belongs to task ${task.id}, which is still ${task.status}. Send it a message instead.`);
+  if (agents.some((agent) => agent.sessionId === sessionId && busy(agent))) {
+    throw new OutsideError("That session is working right now. Wait until it stops, or ask it from where it runs.");
+  }
+}
+
+/**
+ * The session a live agent stands for, when it can be continued as a Switchyard task now: a
+ * sub-agent stands for the session that owns it; one that belongs to a task, has no session to go
+ * on with, or is at work (refuseBusySession) cannot be.
+ */
+export function sessionToContinue(liveId: string, agents: LiveAgent[], tasks: SessionTask[]): LiveAgent & { sessionId: string } {
+  const found = agents.find((agent) => agent.id === liveId);
+  const session = found?.kind === "subagent" ? agents.find((agent) => agent.id === found.parentId) : found;
+  if (!session || session.taskId) throw new OutsideError("That session is no longer live, or it already belongs to a task.");
+  if (!session.sessionId) throw new OutsideError("That session cannot be continued from here.");
+  if (busy(session)) throw new OutsideError("That session is working right now. Wait until it stops, or ask it from where it runs.");
+  refuseBusySession(session.sessionId, agents, tasks);
+  return session;
+}
+
 // ---- taking an idle session off the map ----
 
 const DISMISSED_PATH = join(HOME, "dismissed.json");

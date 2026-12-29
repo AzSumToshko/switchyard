@@ -28,7 +28,7 @@ import { pruneCommitCheckouts, sweepCommitCheckouts } from "./gitops";
 import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
 import { redact } from "./reportkit";
 import { narrowOptions } from "./freedom";
-import { RateLimit } from "./ratelimit";
+import { RateLimit, askShares } from "./ratelimit";
 import { toolboxCamera } from "./reportshots";
 import { TurnWatch, turnOrigin, turnTask } from "./turnlog";
 import { pruneScreens, shotPath } from "./shots";
@@ -36,7 +36,7 @@ import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
 import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
-import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
+import { Dismissals, OutsideError, refuseBusySession, sessionToContinue, stopOutside, stopWait } from "./outside";
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice, continuesInApp } from "./phone-voice";
@@ -869,25 +869,11 @@ function serve(): void {
     watch.watched.delete(id);
     return { dismissed: true, id };
   };
-  /**
-   * Refuses to continue a session that is working right now: a second agent would write into the
-   * same conversation at the same moment. A task's own session is continued with a message instead.
-   */
-  const refuseBusySession = (sessionId: string) => {
-    const task = hub.list().find((one) => one.sessionId === sessionId && !FINISHED_STATES.has(one.status));
-    if (task) throw new RoutingError(`That session belongs to task ${task.id}, which is still ${task.status}. Send it a message instead.`);
-    if (live.peek().some((agent) => agent.sessionId === sessionId && (agent.state === "working" || agent.state === "stalled"))) {
-      throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
-    }
-  };
+  /** Refuses to continue a session that is at work right now, or that a task holds (src/outside.ts). */
+  const refuseBusy = (sessionId: string) => refuseBusySession(sessionId, live.peek(), hub.list());
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
-    const all = liveView(live.peek());
-    const found = all.find((agent) => agent.id === liveId);
-    // A sub-agent is continued by continuing the session that owns it.
-    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
-    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
-    refuseBusySession(session.sessionId);
+    const session = sessionToContinue(liveId, liveView(live.peek()), hub.list());
     return hub.create({
       prompt: "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.",
       title: `Continue: ${session.title}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
@@ -898,12 +884,8 @@ function serve(): void {
    * and is not working right now: from the phone, "do this next" to a Zed or terminal session.
    */
   const continueOutside = (liveId: string, message: string) => {
-    const all = liveView(live.peek());
-    const found = all.find((agent) => agent.id === liveId);
-    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
-    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
-    if (session.state === "working") throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
-    if (!session.sessionId) throw new RoutingError("That session cannot be continued from here.");
+    // The same checks as going on after a limit: not one at work, also when it has been quiet a while.
+    const session = sessionToContinue(liveId, liveView(live.peek()), hub.list());
     const text = message.trim();
     if (!text) throw new RoutingError("Write what it should do next.");
     return hub.create({
@@ -1074,7 +1056,7 @@ function serve(): void {
       phoneKnows = false;
     }
     // What the call will do goes with it: the phone offers Allow outside its page only for words it can show whole.
-    void notify({ kind: "approval", title: "An agent needs your approval", ...approvalWords(ask.id, ask.question, ask.detail), task: ask.from, taskId: ask.taskId });
+    void notify({ kind: "approval", title: "An agent needs your approval", ...approvalWords(ask.id, ask.question, ask.detail, ask.complete), task: ask.from, taskId: ask.taskId });
   };
   // ---- end policy ----
   // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
@@ -1452,23 +1434,10 @@ function serve(): void {
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   /**
    * A question to one of the user's own models is open to every holder of the token and to workers
-   * (the ask tool), and each one occupies the user's model server. So each caller gets its share:
-   * everything that holds the token together, and each worker on its own, a smaller one, with all
-   * the workers together held to one more share, so a worker that delegates cannot multiply its
-   * own. The app is not counted.
+   * (the ask tool), and each one occupies the user's model server: each caller gets its share
+   * (askShares). The app is not counted.
    */
-  const asking = new RateLimit(40, 10 * 60_000, 3);
-  const workerAsking = new RateLimit(20, 10 * 60_000, 2);
-  const allWorkersAsking = new RateLimit(60, 10 * 60_000, 4);
-  /** Counts a question from a caller other than the app; what to call when it is done, or undefined when it is over its share. */
-  const takeAsk = (who: "full" | { scope: string }): (() => void) | undefined => {
-    if (who === "full") return asking.take("token");
-    const own = workerAsking.take(who.scope);
-    if (!own) return undefined;
-    const all = allWorkersAsking.take("workers");
-    if (!all) { own(); return undefined; }
-    return () => { own(); all(); };
-  };
+  const takeAsk = askShares();
   // How often a caller other than the app may fill in the New Task form: once in ten seconds.
   const drafting = new RateLimit(1, 10_000);
   /**
@@ -1996,6 +1965,12 @@ function serve(): void {
           if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
           if (path.startsWith("/custom-models/") && post) {
             server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
+            // Only the app proven by its proof (x-switchyard-owner) asks with the app's limits and
+            // uncounted. A request the connection alone says is from the app is counted with the
+            // token's share, on purpose: the app shows its proof on every call once it has connected,
+            // so only a moment of its start-up is without it; looking up the program behind a
+            // connection for every question would cost more than the share it saves; and run from
+            // source every holder of the token counts as the app by its connection (fromOwnProgram).
             if (path !== "/custom-models/ask" || proven) return json(await customRoute(path, body, proven));
             const done = takeAsk(who);
             if (!done) return json({ error: "Too many questions to your own models in a short time. Wait a few minutes, then ask again." }, 429);
@@ -2011,7 +1986,8 @@ function serve(): void {
             server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
             const call = path.match(/^\/tools\/call\/([\w-]+)$/);
             // The request's signal: a tools server that gives the call up (or ends) stops it here too.
-            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}, req.signal));
+            // Only the app proven by its proof is the owner (Caller.owner): the memory keeps what anyone else writes to its project.
+            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller, who === "full" && proven), body.args ?? {}, req.signal));
             if (path === "/tools/view" && !post) return json(toolbox.view());
             if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
             if (path === "/tools/frame" && !post) {
@@ -2095,7 +2071,7 @@ function serve(): void {
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) {
-            if (body.resumeSession !== undefined) refuseBusySession(String(body.resumeSession));
+            if (body.resumeSession !== undefined) refuseBusy(String(body.resumeSession));
             return json(hub.create(body));
           }
           if (path === "/clear" && post) return json(hub.clearFinished());
@@ -2138,13 +2114,13 @@ function serve(): void {
              */
             const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
             /**
-             * The user, in the app, goes on with the task: a turn set aside for a program is the user's
-             * now. Not when the assistant does it for a phone's command (her calls show the app's proof):
-             * the phone's own routes keep that turn as it was, and so does she for them.
+             * Whether the user, in the app, asks for this turn: the hub then lets a turn set aside for a
+             * program be the user's, once it has accepted the request and only for a turn that carries
+             * the user's words alone (Hub.inAppTurn). Not when the assistant does it for a phone's
+             * command (her calls show the app's proof): the phone's own routes keep that turn as it
+             * was, and so does she for them.
              */
-            const continued = (from: string | undefined) => {
-              if (continuesInApp(from, req.headers)) hub.continuedInApp(id);
-            };
+            const inApp = (from: string | undefined) => continuesInApp(from, req.headers);
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -2157,8 +2133,7 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") {
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.send(id, String(body.message ?? ""), from, by));
+              return json(hub.send(id, String(body.message ?? ""), from, by, inApp(from)));
             }
             if (post && action === "cancel") return json(await hub.cancel(id));
             // The answer names the question it was given for, so a stale click cannot answer the next one.
@@ -2168,14 +2143,12 @@ function serve(): void {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
               // Also without a message: going on is a turn the caller asked for.
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.unpause(id, message, from, by));
+              return json(hub.unpause(id, message, from, by, inApp(from)));
             }
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") {
               const { from, by } = await sender();
-              continued(from);
-              return json(hub.interrupt(id, String(body.message ?? ""), from, by));
+              return json(hub.interrupt(id, String(body.message ?? ""), from, by, inApp(from)));
             }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
             // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
@@ -2191,8 +2164,9 @@ function serve(): void {
               return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
             }
             if (post && action === "resume") {
+              // Going on after a usage limit is going on with what the turn that hit it was asked: it
+              // lifts nothing set aside for a program (inAppTurn).
               const { from, by } = await sender();
-              continued(from);
               return json(hub.resume(id, false, from, by));
             }
             if (post && action === "apply") return json(await hub.apply(id));

@@ -2224,9 +2224,9 @@ export class Remote {
    * request to act (a tool's, a secret's: kind "permission") is allowed once or denied, never for
    * longer, and allowed only when shown whole. Any other question takes any answer it offers.
    */
-  private askRefusal(open: Pick<Ask, "kind" | "question" | "detail">, answer: string): string | undefined {
+  private askRefusal(open: Pick<Ask, "kind" | "question" | "detail" | "complete">, answer: string): string | undefined {
     if (open.kind !== "permission") return undefined;
-    return phoneAnswerRefusal({ title: open.question, detail: open.detail }, answer === DENY ? "deny" : answer === ALLOW_ONCE ? "once" : "standing");
+    return phoneAnswerRefusal({ title: open.question, detail: open.detail, complete: open.complete }, answer === DENY ? "deny" : answer === ALLOW_ONCE ? "once" : "standing");
   }
 
   /**
@@ -2305,7 +2305,7 @@ export class Remote {
       id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600),
       // A request to use a tool goes whole (it is at most MAX_PERMISSION_DETAIL long): what is allowed is what was read.
       detail: ask.detail ? short(ask.detail, ask.kind === "permission" ? 16_000 : 2000) : undefined,
-      complete: ask.kind === "permission" ? phoneMayAllow({ title: ask.question, detail: ask.detail }) : undefined,
+      complete: ask.kind === "permission" ? phoneMayAllow({ title: ask.question, detail: ask.detail, complete: ask.complete }) : undefined,
       options: ask.options, freeText: ask.freeText, at: ask.at, kind: ask.kind,
     }));
   }

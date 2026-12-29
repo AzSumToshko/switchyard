@@ -64,7 +64,10 @@ export function LiveCard({ a, extra }: { a: LiveAgent; extra?: string }) {
  * it fits, it was scrolled to its end, or it was opened whole. Allow waits for that.
  */
 export function RequestText({ text, onSeen }: { text: string; onSeen?: (text: string) => void }) {
-  const [open, setOpen] = useState(false);
+  // Opened for this text only: another request shown in the same place starts closed, and unread.
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const open = openFor === text;
+  const setOpen = (on: boolean) => setOpenFor(on ? text : null);
   const box = useRef<HTMLPreElement>(null);
   const shown = shownRequest(text);
   const long = shown.length > 600 || shown.split("\n").length > 12;
@@ -87,6 +90,24 @@ export function useReadToEnd(detail: string | undefined, boxed: boolean): { read
   return { read: !boxed || seen === detail, onSeen: setSeen };
 }
 
+/** How long Allow waits after a request appears, or another takes its place. */
+export const SETTLE_MS = 1000;
+
+/**
+ * False for a moment (SETTLE_MS) after a request first appears and after another request takes
+ * its place (`id` changes): a tap meant for what was there before, or a double tap, does not
+ * allow a request nobody has looked at yet, however short it is.
+ */
+export function useSettled(id: string | undefined): boolean {
+  const [settled, setSettled] = useState<{ id: string | undefined } | null>(null);
+  useEffect(() => {
+    setSettled(null);
+    const timer = setTimeout(() => setSettled({ id }), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [id]);
+  return settled !== null && settled.id === id;
+}
+
 /** Said under a request that can be denied here, but allowed only at the computer. */
 export const ALLOW_AT_COMPUTER = "Not all of this can be shown here, or it holds hidden characters. Allow it at the computer, or deny it here.";
 
@@ -104,13 +125,16 @@ export function Approval({ taskId, p, head }: { taskId: string; p: Permission; h
   const options = (p.options || []).filter((o) => o.kind !== "allow_always" && (whole || !o.kind.startsWith("allow"))).sort((a, b) => rank(a.kind) - rank(b.kind));
   // Allow waits until the whole request has been on screen: padding must not hide what it runs.
   const boxed = Boolean(p.detail && p.detail !== p.title);
-  const { read, onSeen } = useReadToEnd(p.detail, boxed);
+  const { read: seen, onSeen } = useReadToEnd(p.detail, boxed);
+  // And not in the first moment after it appears or replaces another (useSettled).
+  const settled = useSettled(p.id ?? p.title);
+  const read = seen && settled;
   return (
     <div className="card attn">
       {head || null}
       <div className="t" style={{ marginTop: head ? "8px" : 0 }}>{shownMarks(p.title ?? "")}</div>
       {boxed && p.detail ? <RequestText text={p.detail} onSeen={onSeen} /> : null}
-      {whole ? (read || (options.length && !options.some((o) => o.kind.startsWith("allow"))) ? null : <div className="m" style={gap8}>{READ_TO_END}</div>) : <div className="m" style={gap8}>{ALLOW_AT_COMPUTER}</div>}
+      {whole ? (seen || (options.length && !options.some((o) => o.kind.startsWith("allow"))) ? null : <div className="m" style={gap8}>{READ_TO_END}</div>) : <div className="m" style={gap8}>{ALLOW_AT_COMPUTER}</div>}
       {options.length
         ? <div className="opts">{options.map((o, index) => <button key={index} className={"b " + (o.kind === "allow_once" ? "go" : o.kind.startsWith("reject") ? "no" : "")} disabled={o.kind.startsWith("allow") && !read} onClick={() => answer(o)}>{o.name}</button>)}</div>
         : <div className="btns"><button className="b no" onClick={() => answer({ id: undefined, kind: "reject_once" })}>Deny</button>{whole ? <button className="b go" disabled={!read} onClick={() => answer({ id: undefined, kind: "allow_once" })}>Allow</button> : null}</div>}

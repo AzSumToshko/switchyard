@@ -28,7 +28,7 @@ import { confirmation, instant, type Lang } from "./jarvis-words";
 /**
  * The header her calls to the daemon carry while a phone's command is in hand (PhoneVoice.callHeaders).
  * Her calls show the owner's proof, so the daemon takes them as the app's; with this header a turn
- * she asks for in a task does not lift what was set aside for a program's turn (Hub.continuedInApp),
+ * she asks for in a task does not lift what was set aside for a program's turn (Hub.inAppTurn),
  * as the phone's own routes do not. It can only hold a call back, so it needs no proof of its own.
  */
 export const FOR_PHONE_HEADER = "x-switchyard-for-phone";
@@ -40,7 +40,7 @@ export function forPhone(headers: Headers): boolean {
 
 /**
  * Whether a turn asked for in a task is the user's in the app, so it takes back a turn set aside for
- * a program (Hub.continuedInApp): it is from the app (`from` is unset), and not her call for a phone.
+ * a program (Hub.inAppTurn): it is from the app (`from` is unset), and not her call for a phone.
  */
 export function continuesInApp(from: string | undefined, headers: Headers): boolean {
   return !from && !forPhone(headers);

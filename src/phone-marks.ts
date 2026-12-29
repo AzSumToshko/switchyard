@@ -32,6 +32,19 @@ export function shownMarks(text: string): string {
 }
 
 /**
+ * How long a task's title, or the name a caller gives itself, may be: it is put in requests to act
+ * (src/policygate.ts, the secrets' questions), which are judged by what they show, and a long one
+ * would push what the request is about out of sight or past where the question is cut.
+ */
+export const LABEL_MAX = 90;
+
+/** A title or a caller's name on one line, at most `max` long, ending in "…" when it was cut. */
+export function shortLabel(text: unknown, max = LABEL_MAX): string {
+  const line = String(text ?? "").replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/**
  * True when a request may be allowed from the phone: every argument is in its detail, uncut
  * (`complete`, permissionDetail in src/hub.ts), and neither its title nor its detail holds a hidden
  * character. Anything else is allowed at the computer, or denied.
