@@ -38,16 +38,17 @@ export function useAvatar(): Avatar {
   return avatar;
 }
 
-function Orb({ avatar, onFail }: { avatar: Avatar; onFail: () => void }) {
+function Orb({ avatar, onFail, onReady }: { avatar: Avatar; onFail: () => void; onReady: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<Renderer | null>(null);
   const skew = useStore(voice, (s) => s.skew);
   // Read by the effect that starts the drawing, which must not start again at every change.
   const first = useRef(avatar);
   const fail = useRef(onFail);
+  const ready = useRef(onReady);
   useEffect(() => {
     const element = canvas.current!;
-    const made = createRenderer(element, first.current, () => fail.current());
+    const made = createRenderer(element, first.current, () => fail.current(), () => ready.current());
     if (!made) { fail.current(); return; }
     renderer.current = made;
     made.resize();
@@ -71,15 +72,19 @@ function Orb({ avatar, onFail }: { avatar: Avatar; onFail: () => void }) {
   return <canvas ref={canvas} className="jarvis-canvas" aria-hidden="true" />;
 }
 
-/** The picture alone: what it shows is said in words beside it, by whoever puts it on a page. */
-export function JarvisAvatar({ avatar, size }: { avatar: Avatar; size: number }) {
+/** The picture alone: what it shows is said in words beside it, by whoever puts it on a page. `drawn`: never in 3D, for a small picture on a page that has to be there at once. */
+export function JarvisAvatar({ avatar, size, drawn = false }: { avatar: Avatar; size: number; drawn?: boolean }) {
   const calm = useCalm();
   // In a browser (the dev server) ?flat shows the drawing a computer without a graphics card gets.
   const [flat, setFlat] = useState(() => !inApp && new URLSearchParams(location.search).has("flat"));
+  // The 3D picture takes a while to be made; until then the drawing stands in its place.
+  const [ready, setReady] = useState(false);
   const skew = useStore(voice, (s) => s.skew);
+  const only = calm || flat || drawn;
   return (
     <span className={`jarvis-avatar is-${avatar.state}`} style={{ width: size, height: size }}>
-      {calm || flat ? <FlatJarvis avatar={avatar} now={Date.now() - skew} still={calm} /> : <Orb avatar={avatar} onFail={() => setFlat(true)} />}
+      {only || !ready ? <FlatJarvis avatar={avatar} now={Date.now() - skew} still={calm} /> : null}
+      {only ? null : <Orb avatar={avatar} onFail={() => setFlat(true)} onReady={() => setReady(true)} />}
     </span>
   );
 }

@@ -115,7 +115,7 @@ export function DisplayWindow() {
   return (
     <div className={`display is-${avatar.state}${only && asking ? " is-asking" : ""}`}>
       <header className="display-bar" onPointerDown={drag}>
-        <JarvisAvatar avatar={avatar} size={30} />
+        <JarvisAvatar avatar={avatar} size={30} drawn />
         <div className="grow"><strong className="truncate">{name}</strong><span className="display-state" role="status">{FACES[avatar.state].title}</span></div>
         {count > 1 && !only ? (
           <div className="display-turn" role="group" aria-label="Cards">
@@ -128,7 +128,7 @@ export function DisplayWindow() {
       </header>
       {only && asking ? null : (
         <main className="display-scroll" ref={body} tabIndex={0} aria-label="What she shows">
-          {card && !only ? <CardBody key={card.id} card={card} /> : only ? null : <p className="display-empty">Nothing to show yet. Ask {name} something.</p>}
+          {card && !only ? <CardBody key={card.id} card={card} /> : only || !view ? null : <p className="display-empty">Nothing to show yet. Ask {name} something.</p>}
         </main>
       )}
       {asking ? <Question status={status!} /> : null}

@@ -24,6 +24,7 @@ export interface Renderer {
   stop(): void;
 }
 
+/** Starts making a program for the graphics card. Nothing about it may be asked before it is made (`made` in createRenderer): the page stands still until the answer comes. */
 function program(gl: WebGL2RenderingContext, vertex: string, fragment: string): { use: WebGLProgram; at: (name: string) => WebGLUniformLocation | null } {
   const made = gl.createProgram();
   if (!made) throw new Error("no program");
@@ -36,16 +37,23 @@ function program(gl: WebGL2RenderingContext, vertex: string, fragment: string): 
     gl.deleteShader(shader);
   }
   gl.linkProgram(made);
-  if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
-    const why = gl.getAttachedShaders(made)?.map((shader) => gl.getShaderInfoLog(shader)).filter(Boolean).join("\n") || gl.getProgramInfoLog(made);
-    throw new Error(`Jarvis's picture did not compile: ${why}`);
-  }
   const places = new Map<string, WebGLUniformLocation | null>();
   return { use: made, at: (name) => { if (!places.has(name)) places.set(name, gl.getUniformLocation(made, name)); return places.get(name)!; } };
 }
 
-/** Null when this computer cannot draw it, or could only do so on the processor. `onLost` is called if the graphics card is taken away later. */
-export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost: () => void): Renderer | null {
+/** Throws when the program did not compile. */
+function check(gl: WebGL2RenderingContext, { use }: { use: WebGLProgram }): void {
+  if (gl.getProgramParameter(use, gl.LINK_STATUS)) return;
+  const why = gl.getAttachedShaders(use)?.map((shader) => gl.getShaderInfoLog(shader)).filter(Boolean).join("\n") || gl.getProgramInfoLog(use);
+  throw new Error(`Jarvis's picture did not compile: ${why}`);
+}
+
+/**
+ * Null when this computer cannot draw it, or could only do so on the processor. `onLost` is called
+ * when it turns out later that it cannot, or the graphics card is taken away; `onReady` before the
+ * first picture, which can take seconds on a busy computer: the programs are made in the background.
+ */
+export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost: () => void, onReady: () => void): Renderer | null {
   // Drawn by the processor this would cost more than it is worth all day, so in the app the flat
   // picture is shown instead. In a browser (the dev server) it is allowed, to look at it anywhere.
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: inApp });
@@ -58,6 +66,9 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     console.warn(err);
     return null;
   }
+  const background = gl.getExtension("KHR_parallel_shader_compile");
+  /** Whether the programs are made. Asked this way the graphics card answers at once. */
+  const made = () => !background || [orb, sparks].every((one) => gl.getProgramParameter(one.use, background.COMPLETION_STATUS_KHR));
   gl.bindVertexArray(gl.createVertexArray());
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -66,6 +77,7 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
   let skew = 0;
   let visible = true;
   let stopped = false;
+  let ready = false;
   let frame = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last = 0;
@@ -159,6 +171,21 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     if (stopped || !visible) return;
+    if (!ready) {
+      if (!made()) { timer = setTimeout(plan, 60); return; }
+      try {
+        check(gl!, orb);
+        check(gl!, sparks);
+      } catch (err) {
+        console.warn(err);
+        stopped = true;
+        onLost();
+        return;
+      }
+      ready = true;
+      changedAt = performance.now();
+      onReady();
+    }
     const settled = performance.now() - changedAt > SETTLE_MS;
     // A voice moves the picture whatever the state, a question's included.
     const rate = !settled || avatar.speech ? 60 : FRAMES[avatar.state];
@@ -192,7 +219,7 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
       if (canvas.width === side && canvas.height === side) return;
       canvas.width = canvas.height = side;
       // A new size empties the canvas, and a settled picture would not be drawn again by itself.
-      if (!stopped) draw(performance.now());
+      if (!stopped && ready) draw(performance.now());
     },
     seen(now) {
       if (now === visible) return;

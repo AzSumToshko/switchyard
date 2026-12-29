@@ -19,6 +19,8 @@
 .jarvis-avatar.is-error { --jarvis-state: #ff5a5f; }
 .jarvis-avatar.is-muted { --jarvis-state: #c9a9b6; }
 .jarvis-canvas, .jarvis-flat { display: block; width: 100%; height: 100%; }
+/* While the 3D picture is being made the drawing stands there, and the canvas lies over it. */
+.jarvis-flat + .jarvis-canvas { position: absolute; inset: 0; }
 
 .jarvis-button, .jarvis-button:hover { height: auto; min-height: 0; padding: 0; border: none; border-radius: 50%; background: transparent; box-shadow: none; flex: none; cursor: pointer; touch-action: none; user-select: none; }
 .jarvis-button[aria-disabled="true"] { cursor: default; }

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::PoisonError;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 pub const WINDOW: &str = "display";
@@ -90,6 +90,7 @@ fn show(app: &AppHandle) {
         return;
     }
     CLOSING.store(false, Ordering::SeqCst);
+    let (x, y) = below_the_screens(app);
     let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("display.html".into()))
         .title("Catalina")
         .inner_size(WIDTH, HEIGHT)
@@ -99,33 +100,103 @@ fn show(app: &AppHandle) {
         .shadow(true)
         .skip_taskbar(true)
         .always_on_top(true)
-        // It comes up while the user may be typing: it must not take the keyboard.
+        // It comes up while the user may be typing: it must not take the keyboard. On Windows the
+        // toolkit keeps that promise only for a window that is visible from the start: its show()
+        // makes a window the active one, whatever was said here. So it is there from the start, out
+        // of sight, and is moved in once its page is there; it is never an empty white box.
         .focused(false)
-        // Shown once its page is there, so it is never an empty white box.
-        .visible(false)
+        .visible(cfg!(windows))
+        .position(x, y)
         .on_page_load(|window, load| {
             if load.event() == PageLoadEvent::Finished {
-                let _ = window.show();
+                bring_in(&window);
             }
         })
         .build();
-    match built {
-        Ok(window) => {
-            place(&window);
-            // Where and how large the user left it, when it has been open before.
-            let _ = window.restore_state(StateFlags::SIZE | StateFlags::POSITION);
-        }
-        Err(err) => crate::applog!("could not open Catalina's display: {err}"),
+    if let Err(err) = built {
+        crate::applog!("could not open Catalina's display: {err}");
     }
 }
 
-/// The top right corner of the main screen: her small window and the gauge start at the bottom.
+/// Where the window waits until its page is there: under the lowest screen, its top at the edge.
+/// The toolkit takes a place that touches a screen, that edge included; a window that is to be on
+/// no screen at all it puts wherever Windows likes, in plain sight.
+fn below_the_screens(app: &AppHandle) -> (f64, f64) {
+    let bottom = |monitor: &Monitor| monitor.position().y + monitor.size().height as i32;
+    let lowest = app.available_monitors().unwrap_or_default().into_iter().max_by_key(bottom);
+    lowest.map_or((0.0, 0.0), |monitor| (f64::from(monitor.position().x) / monitor.scale_factor(), f64::from(bottom(&monitor)) / monitor.scale_factor()))
+}
+
+fn bring_in(window: &WebviewWindow) {
+    let waiting = window.outer_position().ok();
+    // Where and how large the user left it. Before anything else moves it: every move is remembered
+    // as the place it was left at.
+    let _ = window.restore_state(StateFlags::SIZE | StateFlags::POSITION);
+    // It has not moved: never open before, or left on a screen that is gone.
+    if window.outer_position().ok() == waiting {
+        place(window);
+    }
+    keep_on_screen(window);
+    #[cfg(not(windows))]
+    let _ = window.show();
+}
+
+/// Where a window is and how large, in the screen's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// `window` made small enough for `area` and moved until all of it is there.
+fn inside(area: Place, window: Place) -> Place {
+    let (width, height) = (window.width.min(area.width), window.height.min(area.height));
+    Place { x: window.x.min(area.x + area.width - width).max(area.x), y: window.y.min(area.y + area.height - height).max(area.y), width, height }
+}
+
+/// What a screen has room for: all of it but the taskbar.
+fn room(monitor: &Monitor) -> Place {
+    let area = monitor.work_area();
+    Place { x: area.position.x, y: area.position.y, width: area.size.width as i32, height: area.size.height as i32 }
+}
+
+/// Where the window starts the first time, on a screen with this much room: the top right corner,
+/// since her small window and the gauge start at the bottom. A large scale leaves little room, so
+/// it is made smaller where it has to be.
+fn first_place(room: Place, scale: f64) -> Place {
+    let pixels = |length: f64| (length * scale).round() as i32;
+    let margin = pixels(MARGIN);
+    let free = Place { x: room.x + margin, y: room.y + margin, width: room.width - 2 * margin, height: room.height - 2 * margin };
+    inside(free, Place { x: free.x + free.width - pixels(WIDTH), y: free.y, width: pixels(WIDTH), height: pixels(HEIGHT) })
+}
+
 fn place(window: &WebviewWindow) {
-    let Some(monitor) = window.primary_monitor().ok().flatten() else { return };
-    let (area, scale) = (monitor.work_area(), monitor.scale_factor());
-    let x = f64::from(area.position.x) + f64::from(area.size.width) - (WIDTH + MARGIN) * scale;
-    let y = f64::from(area.position.y) + MARGIN * scale;
-    let _ = window.set_position(PhysicalPosition::new(x.max(f64::from(area.position.x)), y));
+    if let Some(monitor) = window.primary_monitor().ok().flatten() {
+        move_to(window, first_place(room(&monitor), monitor.scale_factor()));
+    }
+}
+
+/// The place it was left at may be from a larger screen, or one that is gone.
+fn keep_on_screen(window: &WebviewWindow) {
+    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
+    let (Some(monitor), Ok(at), Ok(size)) = (monitor, window.inner_position(), window.inner_size()) else { return };
+    let now = Place { x: at.x, y: at.y, width: size.width as i32, height: size.height as i32 };
+    let fitted = inside(room(&monitor), now);
+    if fitted != now {
+        move_to(window, fitted);
+    }
+}
+
+/// A window has an edge around it that is not seen, for resizing it. What is seen is put at `place`.
+fn move_to(window: &WebviewWindow, place: Place) {
+    let _ = window.set_size(PhysicalSize::new(place.width.max(1) as u32, place.height.max(1) as u32));
+    let edge = match (window.inner_position(), window.outer_position()) {
+        (Ok(inner), Ok(outer)) => (inner.x - outer.x, inner.y - outer.y),
+        _ => (0, 0),
+    };
+    let _ = window.set_position(PhysicalPosition::new(place.x - edge.0, place.y - edge.1));
 }
 
 /// Closed by the user in a way the page does not see (Alt+F4): the daemon is told, or "show me
@@ -159,5 +230,21 @@ mod tests {
         // A daemon that was restarted has shown nothing yet.
         assert_eq!(next(&mut seen, false, 0), Move::Close);
         assert_eq!(next(&mut seen, true, 13), Move::Open);
+    }
+
+    #[test]
+    fn it_is_wholly_on_the_screen() {
+        // 1920 by 1080 with a taskbar at the bottom: its usual size, in the top right corner.
+        let room = Place { x: 0, y: 0, width: 1920, height: 1040 };
+        assert_eq!(first_place(room, 1.0), Place { x: 1436, y: 24, width: 460, height: 600 });
+        // 2980 by 1440 at 250 percent, the taskbar on the left: 600 high would end below the screen.
+        let small = Place { x: 175, y: 0, width: 2805, height: 1440 };
+        assert_eq!(first_place(small, 2.5), Place { x: 1770, y: 60, width: 1150, height: 1320 });
+        // Left somewhere on a larger screen, then opened on this one.
+        assert_eq!(inside(room, Place { x: 2200, y: 900, width: 700, height: 1300 }), Place { x: 1220, y: 0, width: 700, height: 1040 });
+        assert_eq!(inside(room, Place { x: -80, y: 100, width: 460, height: 600 }), Place { x: 0, y: 100, width: 460, height: 600 });
+        // Where it was left and all of it to be seen: it stays.
+        let left = Place { x: 1460, y: 440, width: 460, height: 600 };
+        assert_eq!(inside(room, left), left);
     }
 }
