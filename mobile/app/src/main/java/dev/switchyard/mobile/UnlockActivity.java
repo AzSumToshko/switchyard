@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.widget.Button;
 
 import java.util.ArrayDeque;
 
@@ -27,6 +28,8 @@ import java.util.ArrayDeque;
  * arrives through onNewIntent and is queued, and each is dealt with in turn once the phone is unlocked.
  */
 public class UnlockActivity extends Activity {
+    /** How long a question's yes stays off after it appears: as long as the phone page's (SETTLE_MS). */
+    private static final long SETTLE_MS = 1000;
     private final ArrayDeque<Intent> waiting = new ArrayDeque<>();
     /** True while Android shows the unlock and the answer is not back yet. */
     private boolean unlocking;
@@ -122,6 +125,7 @@ public class UnlockActivity extends Activity {
                 next();
             })
             .show();
+        settle(asking);
     }
 
     /** Shows what an Allow is for, in full, and sends it only on "Allow this". */
@@ -151,6 +155,20 @@ public class UnlockActivity extends Activity {
                 next();
             })
             .show();
+        settle(asking);
+    }
+
+    /**
+     * Keeps a question's yes off for its first moment. The next queued question appears as soon as
+     * one is answered, with its yes in the same place: a double tap would otherwise allow it unread.
+     */
+    private static void settle(AlertDialog dialog) {
+        Button yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (yes == null) return;
+        yes.setEnabled(false);
+        yes.postDelayed(() -> {
+            if (dialog.isShowing()) yes.setEnabled(true);
+        }, SETTLE_MS);
     }
 
     /** Sends one answer in the background. */
