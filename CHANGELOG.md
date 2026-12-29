@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.24.0
+
+Bulgarian voices for Catalina, and a thirteenth review's fixes. Phones do not need to pair again;
+the Android app goes to 0.22.5.
 
 ### Catalina's voices and hearing
 - Women's voices for Bulgarian that run on this computer, to download in Settings: three of Glas BG
@@ -16,6 +19,52 @@
   not loaded when the computer is short of memory: it takes more than 7 GB for a moment.
 - Microsoft's voices for many languages are no longer offered for Bulgarian, which Ava and Emma
   spoke with a Russian sound. If you had chosen one, it stays until you choose another.
+
+
+### Steadier
+- The app's service is built with Bun 1.3.14. The version before could stop the service without
+  warning while matching some kinds of text.
+
+### Reports and the terminal
+- A secret that wraps onto the next row of a terminal is hidden as a whole.
+- More kinds of keys and addresses are hidden: database addresses without a scheme, npm tokens,
+  Telegram bot addresses, signed cloud storage links, and Linear, Slack app, Vault and GitLab
+  runner tokens.
+- A report of a very large change says that it was cut short, and its list of files is whole.
+- A GitHub address keeps its host and path when only its token is hidden.
+
+### Commits
+- Ordinary lines such as `self.api_key = api_key`, and placeholders in READMEs and example files,
+  are no longer taken for secrets. Real keys still are.
+- A commit made from the app without pushing is checked again once it is made, and undone if a
+  secret came in meanwhile.
+- Comments and pull requests on GitHub are allowed per repository, not for every repository at once.
+
+### Computer control
+- Opening Office's macro editor or macro list, or typing a formula that reaches the internet into a
+  spreadsheet, counts as running a command: "Allow in Excel" no longer covers it.
+- More programs that run whatever they are given count as command windows (IDLE, gvim, Emacs,
+  Sublime Text, RStudio, Spyder, Thonny).
+- Copying files to and from Switchyard's own desktop checks each place again right before writing.
+
+### Asking before acting
+- A tool you turned off, or any tool while all agents are stopped, stays refused when a busy
+  computer hands Switchyard's check the tool's details late.
+
+### Custom models
+- Agents and programs can ask only for the models you chose in Settings. The app can still use any.
+
+### Memory
+- A note for all projects that was not made through Switchyard stays out of task briefs until you
+  trust it on the Memory page.
+- A program without a session's proof can change or forget only the notes it saved itself.
+
+### Phone
+- On Android, each Allow and Continue waits a second before it can be pressed.
+
+### Releases
+- A release is made only from a version tag, and only from a draft its own run made, holding
+  exactly the release's files.
 
 ## 0.23.5
 
