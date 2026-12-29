@@ -9,7 +9,7 @@ import { answerAlone, speakable } from "../src/jarvis-words";
 import { Jarvis, brainRunner, normaliseReply, routeAction, type ApiCall, type BrainReply } from "../src/jarvis";
 import { Display, cardContent, webAddress, type Card } from "../src/jarvis-display";
 import { foundIn, lookupPrompt, type Found } from "../src/jarvis-lookup";
-import { drastic, linuxMedia, mediaOf, openPage, pageOf, presses } from "../src/jarvis-open";
+import { drastic, linuxMedia, mediaOf, openForUser, openPage, pageOf, presses } from "../src/jarvis-open";
 import { ownerOnly } from "../src/peer";
 import { hostOf, plainText, shownCard, whence } from "../ui/src/windows/display/cards";
 import { deedOf, refusedNote } from "../ui/src/components/jarvis-avatar/words";
@@ -143,11 +143,46 @@ describe("pages, programs and media keys", () => {
     expect(pageOf("https://www.youtube.com/")!.name).toBe("youtube.com");
   });
 
+  test("a known site is its own host and not all that is below it, and nothing is sent along but its own search", () => {
+    for (const target of [
+      // Hosts of a known domain that run, collect or show what anybody put there.
+      "https://script.google.com/macros/s/abc/exec?d=secret", "https://script.google.com/macros/s/abc/exec", "https://docs.google.com/forms/d/e/abc/formResponse?entry.1=secret&submit=Submit", "https://sites.google.com/view/somebody", "https://gist.github.com/somebody/1",
+      // On to another site, however it is written.
+      "https://www.google.com/amp/s/evil.example/page", "https://www.google.com/amp/s/evil%2Eexample/page", "https://www.linkedin.com/redir/redirect?url=//evil.example", "https://www.linkedin.com/redir/redirect?url=%2f%2Fevil.example", "https://www.linkedin.com/redir/redirect?url=%252F%252Fevil.example",
+      "https://www.linkedin.com/redir/redirect?url=evil.example", "https://www.youtube.com/redirect?q=evil.example", "https://google.com//evil.example", "https://www.google.com/search?q=x&btnI=1", "https://www.google.com/search?q=%2F%2Fevil.example", "https://youtube.com/#//evil.example",
+      // Something of the user's to a place on a known site that takes it.
+      "https://chatgpt.com/?q=secret", "https://x.com/intent/post?text=secret", "https://youtube.com/results?search_query=a&note=secret", "https://google.com/anything?q=secret",
+    ]) expect(pageOf(target), target).toMatchObject({ known: false });
+    for (const target of [
+      "https://www.google.com/search?q=100%25+wool", "https://www.google.bg/search?q=котки&tbm=isch", "https://www.google.com/maps/search/pizza+near+me/", "https://www.google.com/maps/search/?api=1&query=Sofia", "https://maps.google.com/?q=Sofia", "https://mail.google.com/mail/u/0/", "https://m.youtube.com/watch?v=abc",
+      "https://music.youtube.com/search?q=Metallica", "https://bg.wikipedia.org/wiki/София", "https://en.wikipedia.org/w/index.php?search=Sofia", "https://open.spotify.com/search/Metallica", "https://www.amazon.de/s?k=lamp", "https://github.com/search?q=bun&type=repositories", "https://www.imdb.com/find/?q=Heat",
+    ]) expect(pageOf(target), target).toMatchObject({ known: true });
+  });
+
   test("the address is one argument of the system's own handler, never a line for a shell", () => {
     const started: string[][] = [];
     openPage("https://a.example/?a=1&b=2", (argv) => started.push(argv));
     expect(started[0]!.at(-1)).toBe("https://a.example/?a=1&b=2");
     expect(started[0]!.join(" ")).not.toMatch(/cmd|powershell/i);
+    // By its full path: a file of that name earlier on the PATH is not run in its place.
+    if (process.platform === "win32") expect(started[0]![0]).toMatch(/^[a-z]:\\.*\\System32\\rundll32\.exe$/i);
+  });
+
+  test("what she opens is written down, and what was only looked up is not", async () => {
+    const notes: unknown[] = [], pages: string[] = [];
+    const deps = { note: (...one: unknown[]) => void notes.push(one), page: (url: string) => void pages.push(url), start: async (program: string) => (program === "broken" ? Promise.reject(new Error("It did not start.")) : program === "nosuch" ? {} : { name: "Spotify" }) };
+    expect(await openForUser({ url: "https://www.youtube.com/" }, deps)).toEqual({ name: "youtube.com" });
+    expect(await openForUser({ program: "spotify", start: false }, deps)).toEqual({ name: "Spotify" });
+    expect(await openForUser({ program: "nosuch", start: true }, deps)).toEqual({});
+    expect(await openForUser({ program: "spotify", start: true }, deps)).toEqual({ name: "Spotify" });
+    await expect(openForUser({ program: "broken", start: true }, deps)).rejects.toThrow("did not start");
+    await expect(openForUser({ url: "file:///C:/Windows" }, deps)).rejects.toThrow("Nothing to open");
+    expect(pages).toEqual(["https://www.youtube.com/"]);
+    expect(notes).toEqual([
+      ["open_for_user", { target: "https://www.youtube.com/" }, true, "Catalina opened it for you."],
+      ["app_launch", { name: "Spotify" }, true, "Catalina started it for you."],
+      ["app_launch", { name: "broken" }, false, "Catalina could not start it: It did not start."],
+    ]);
   });
 
   test("the keys: a level is counted up from silence, and anything else is no key", () => {
@@ -198,6 +233,27 @@ describe("carrying it out", () => {
     const { posts, call } = recorder();
     expect(await routeAction(reply({ action: "open", target: "youtube.com" }), "en", call, [], false, true, { unsure: true })).toMatchObject({ confirm: true });
     expect(posts).toEqual([]);
+  });
+
+  test("a program named like an address is that program, where there is one; its yes never opens a site", async () => {
+    const node = recorder({ "/voice/open": { status: 200, data: { name: "Node.js" } } });
+    expect(await routeAction(reply({ action: "open", target: "node.js" }), "en", node.call, [])).toEqual({ say: "Node.js." });
+    expect(node.posts.at(-1)!.body).toEqual({ program: "Node.js", start: true });
+    // In a voice that is not surely the owner's it is asked about, by its name; a yes to that is for the program alone.
+    const asked = await routeAction(reply({ action: "open", target: "node.js" }), "en", node.call, [], false, true, { unsure: true });
+    expect(asked).toMatchObject({ confirm: true, question: "Shall I start Node.js?", bind: { target: "Node.js" } });
+    const gone = recorder({ "/voice/open": { status: 200, data: {} } });
+    expect(await routeAction(reply({ action: "open", ...asked.bind }), "en", gone.call, [], true)).toMatchObject({ failed: true });
+    expect(gone.posts.every((post) => !post.body.url)).toBe(true);
+    // Only the whole name counts, and a site everybody knows is not looked for among the programs.
+    const near = recorder({ "/voice/open": { status: 200, data: { name: "Shop.example Helper" } } });
+    expect(await routeAction(reply({ action: "open", target: "shop.example" }), "en", near.call, [])).toMatchObject({ confirm: true, bind: { target: "https://shop.example/" } });
+    const site = recorder();
+    await routeAction(reply({ action: "open", target: "youtube.com" }), "en", site.call, []);
+    expect(site.posts).toEqual([{ path: "/voice/open", body: { url: "https://youtube.com/" } }]);
+    // Where programs cannot be looked up, it is an address.
+    const none = recorder({ "/voice/open": { status: 400, data: { error: "no" } } });
+    expect(await routeAction(reply({ action: "open", target: "shop.example" }), "en", none.call, [])).toMatchObject({ confirm: true, question: expect.stringContaining("https://shop.example/") });
   });
 
   test("a program is looked up before it is named or started; one that removes things is asked about", async () => {
@@ -376,6 +432,13 @@ describe("a command from beginning to end", () => {
     await until(() => night.said().length === 2);
     night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "done", output: "All pass." });
     expect(night.jarvis.display.glance().open).toBe(true);
+    // One the user stopped came back with nothing, and is not waited for any longer.
+    const shown = night.jarvis.display.view().cards.length;
+    night.hear("fix the tests in shop");
+    await until(() => night.said().length === 3);
+    night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "cancelled", output: "Half of it." });
+    night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "done", output: "All pass." });
+    expect(night.jarvis.display.view().cards).toHaveLength(shown);
     await night.jarvis.stop();
   });
 });

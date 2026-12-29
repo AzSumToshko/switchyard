@@ -110,6 +110,16 @@ test("her voices are listed; what cannot be fetched or tried out is refused with
   expect((await call("GET", "/voice/voices", undefined, {})).status).toBe(401);
 });
 
+test("her display starts empty, and what cannot be opened is refused", async () => {
+  expect((await call("GET", "/voice/display")).data).toMatchObject({ open: false });
+  for (const path of ["/voice/display", "/voice/cards"]) expect([path, (await call("GET", path, undefined, {})).status]).toEqual([path, 401]);
+  expect((await call("POST", "/voice/display", { open: true })).status).toBe(400);
+  expect((await call("POST", "/voice/open", { url: "file:///C:/Windows" })).status).toBe(400);
+  // Only looked up: nothing is started, whatever this computer has.
+  expect((await call("POST", "/voice/open", { program: "no such program 5f1c", start: false })).data.name).toBeUndefined();
+  expect((await call("POST", "/voice/media", { target: "eject" })).status).toBe(400);
+});
+
 test("an agent's token reaches none of it", async () => {
   // The stand-in agent asks with the token a worker is really given; "../" leaves its own /coord routes.
   const { id } = (await call("POST", "/tasks", { prompt: ["FAKE coord peers {}", ...POSTS.map((path) => `FAKE coord ..${path} {}`)].join("\n"), cwd: work, agent: "alpha" })).data;
@@ -123,4 +133,4 @@ test("an agent's token reaches none of it", async () => {
   expect(task.output).not.toContain("[coord peers] A worker"); // the token itself is good
   for (const path of POSTS) expect([path, (await call("POST", path, {}, {})).status]).toEqual([path, 401]);
 });
-const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget", "/voice/voices/install", "/voice/voices/stop", "/voice/voices/remove", "/voice/preview"];
+const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget", "/voice/voices/install", "/voice/voices/stop", "/voice/voices/remove", "/voice/preview", "/voice/display", "/voice/open", "/voice/media"];

@@ -1422,7 +1422,14 @@ async function openThat(reply: BrainReply, t: Record<string, string>, call: ApiC
   const named = (words: string, name: string) => words.replace("{what}", () => name);
   const refused = (res: { status: number; data: any }) => ({ say: res.status === 403 && res.data?.error ? String(res.data.error) : `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true, failed: true });
   const target = (reply.target ?? "").trim();
-  const page = pageOf(target);
+  let page = pageOf(target);
+  // "Node.js" and "Paint.NET" read like addresses. One that is a program's whole name in the Start
+  // menu is that program; and a yes to a bare name was a yes to a program, since a page is always
+  // asked about by its full address.
+  if (page && !page.known && !/[:/]/.test(target)) {
+    const there = confirmed ? undefined : await call("POST", "/voice/open", { program: target, start: false });
+    if (confirmed || (there!.status < 400 && String(there!.data?.name ?? "").toLowerCase() === target.toLowerCase())) page = undefined;
+  }
   if (page) {
     // What cannot be read in the question is not opened on a yes to it.
     if (page.url.length > 300) return { say: t.cannotOpen!, replace: true, failed: true };
@@ -2644,6 +2651,7 @@ export class Jarvis {
   /** A task ended: what it came back with is shown when it was asked for at this computer. The words are the agent's, and the card says so. */
   ended(task: { id: string; title: string; status: string; agent?: string; output?: string; error?: string }): void {
     if (!this.toShow.delete(task.id) || this.config.display === false || !this.config.enabled) return;
+    if (task.status === "cancelled") return; // stopped by the user: there is nothing it came back with
     const failed = task.status !== "done";
     const content = cardContent({ title: task.title, text: (failed ? task.error : answerAlone(task.output)) || answerAlone(task.output) || task.error });
     if (!content) return;

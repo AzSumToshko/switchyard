@@ -29,4 +29,5 @@ openStartPage();
 // The title bar is drawn above the app, not inside it: it belongs to the window, whatever page is
 // open. It comes after the app in the page so that Tab reaches the page first and the window's
 // buttons last (styles/desktop.css puts it back on top).
+document.body.dataset.page = "index"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<><App /><TitleBar /></>);

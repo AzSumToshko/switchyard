@@ -40,9 +40,10 @@ import { Dismissals, OutsideError, refuseBusySession, sessionToContinue, stopOut
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice, continuesInApp } from "./phone-voice";
+import { safeArgs } from "./actionlog";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
-import { media, mediaOf, openPage, pageOf } from "./jarvis-open";
+import { media, mediaOf, openForUser } from "./jarvis-open";
 import { VoiceError } from "./jarvis-voices";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
@@ -1279,7 +1280,7 @@ function serve(): void {
       // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
       jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, agent: label(task.agent), detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
     }
-    if (["done", "failed"].includes(task.status)) jarvis.ended({ id: task.id, title: task.title, status: task.status, agent: label(task.agent), output: task.output, error: task.error });
+    if (["done", "failed", "cancelled"].includes(task.status)) jarvis.ended({ id: task.id, title: task.title, status: task.status, agent: label(task.agent), output: task.output, error: task.error });
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -1384,15 +1385,12 @@ function serve(): void {
       return jarvis.display.view();
     } else if (path === "/voice/open") {
       // For her alone (openThat in src/jarvis.ts asks first where it has to): a web page, or a program of the Start menu.
-      const page = typeof body.url === "string" ? pageOf(body.url) : undefined;
-      if (page) {
-        openPage(page.url);
-        return { name: page.name };
-      }
-      const program = String(body.program ?? "").trim().slice(0, 100);
-      if (!program) throw new RoutingError("Nothing to open.");
       try {
-        return await desktopService(toolbox).startForUser(program, body.start === true);
+        return await openForUser(body, {
+          start: (program, start) => desktopService(toolbox).startForUser(program, start),
+          // Written down with what the agents do, so that the record of this computer has all of it.
+          note: (tool, args, ok, outcome) => policy.actions.add({ kind: "call", tool, caller: "you", args: safeArgs(tool, args), ok, outcome }),
+        });
       } catch (err) {
         throw new RoutingError((err as Error).message);
       }

@@ -118,13 +118,15 @@ check restarts the service.
   `src/jarvis-display.ts`, `app/src/display_window.rs`, `ui/src/windows/display`)
 - **Looking things up.** The weather, news, a price, opening hours: she says that she is looking and
   comes back with the answer, usually in 10 to 25 seconds. The search is a second Claude Code with web
-  search and no other tool. It is told the question, the date, the time and the time zone, and nothing
-  of the user's projects or tasks, because a web page can say anything; what it brings back is said
+  search and no other tool. It gets the question, the date, the time and the time zone, and not the
+  state of Switchyard, because a web page can say anything. The question is worded by her brain, which
+  is told to leave out the user, their projects and their tasks. What the search brings back is said
   and shown, and never read as a decision. With a custom model as the brain it runs only when Claude
   may step in (`brain_fallback`). (`src/jarvis-lookup.ts`)
-- **Opening things.** A web page, or a program from the Start menu. Well-known sites open at once;
-  any other address is shown and asked about first, since an address can carry something out of here,
-  and so is a program whose name says it removes or resets something. (`src/jarvis-open.ts`)
+- **Opening things.** A web page, or a program from the Start menu. Well-known sites open at once
+  as a plain page or with their own search; any other address, theirs or not, is shown and asked about
+  first, since an address can carry something out of here. So is a program whose name says it removes
+  or resets something. What she opens is in the record of actions on the Computer page. (`src/jarvis-open.ts`)
 - **Music and sound.** Play or pause, next, previous, louder, quieter, mute, or a level ("volume to
   thirty"). On Windows these are the media keys; on Linux `playerctl`, and `wpctl` or `pactl`.
 - **The desk.** Work that belongs to no project ("find out when the shop opens") starts in

@@ -3,17 +3,65 @@
 //
 // The address and the name come from a model that has read titles and texts other programs wrote,
 // so they are not trusted. An address is where something could be carried out of here ("open
-// example.com/?tasks=..."): only the sites below are opened at once, and every other address is
-// shown and asked about first. A program is only ever one the Start menu has, started as a click
+// example.com/?tasks=..."): only the sites below are opened at once, as a plain page or with their
+// own search, and every other address is shown and asked about first. A program is only ever one the Start menu has, started as a click
 // there starts it, with nothing added to it.
+import { system32 } from "./config";
 import { webAddress } from "./jarvis-display";
+import { plain } from "./jarvis-words";
 
-/** Sites most people mean by their name. Their subdomains count (maps.google.com). */
-const KNOWN = [
+/**
+ * Sites most people mean by their name: each host exactly as it stands here, with or without
+ * "www.". Never a whole domain with all below it, since some hosts there run or collect what
+ * anybody put on them (script.google.com, a form on docs.google.com).
+ */
+const KNOWN = new Set([
   "google.com", "google.bg", "youtube.com", "gmail.com", "wikipedia.org", "openstreetmap.org", "github.com", "gitlab.com", "stackoverflow.com", "npmjs.com", "pypi.org", "developer.mozilla.org",
   "chatgpt.com", "claude.ai", "spotify.com", "netflix.com", "twitch.tv", "imdb.com", "facebook.com", "messenger.com", "instagram.com", "whatsapp.com", "x.com", "reddit.com", "linkedin.com", "discord.com", "tiktok.com",
   "amazon.com", "amazon.de", "booking.com", "airbnb.com", "outlook.com", "office.com", "microsoft.com", "abv.bg", "olx.bg", "emag.bg", "mobile.bg", "imot.bg", "dnevnik.bg", "dir.bg", "mediapool.bg", "btvnovinite.bg", "nova.bg", "bnt.bg", "sinoptik.bg", "bdz.bg",
-];
+  "maps.google.com", "mail.google.com", "calendar.google.com", "m.youtube.com", "music.youtube.com", "open.spotify.com", "en.wikipedia.org", "bg.wikipedia.org",
+]);
+
+/**
+ * The only addresses with something after a "?" that are opened without asking: a known site's own
+ * search and its player, each with the words it takes there. What stands behind a "?" is where
+ * something could be sent along, and where a site is told which other one to go on to.
+ */
+const GOOGLE: [path: string, words: string[]][] = [["/search", ["q", "tbm", "udm", "hl"]], ["/maps", ["q"]], ["/maps/search", ["api", "query"]], ["/maps/dir", ["api", "origin", "destination", "travelmode"]]];
+const YOUTUBE: [path: string, words: string[]][] = [["/results", ["search_query"]], ["/watch", ["v", "list", "t"]], ["/playlist", ["list"]]];
+const SEARCHES: Record<string, [path: string, words: string[]][]> = {
+  "google.com": GOOGLE, "google.bg": GOOGLE, "maps.google.com": [["/", ["q"]], ["/maps", ["q"]]],
+  "youtube.com": YOUTUBE, "m.youtube.com": YOUTUBE, "music.youtube.com": [["/search", ["q"]], ["/watch", ["v", "list"]]],
+  "wikipedia.org": [["/w/index.php", ["search"]]], "en.wikipedia.org": [["/w/index.php", ["search"]]], "bg.wikipedia.org": [["/w/index.php", ["search"]]],
+  "github.com": [["/search", ["q", "type"]]], "stackoverflow.com": [["/search", ["q"]]], "npmjs.com": [["/search", ["q"]]], "pypi.org": [["/search", ["q"]]],
+  "openstreetmap.org": [["/search", ["query"]]], "reddit.com": [["/search", ["q"]]], "imdb.com": [["/find", ["q"]]], "netflix.com": [["/search", ["q"]]],
+  "amazon.com": [["/s", ["k"]]], "amazon.de": [["/s", ["k"]]], "booking.com": [["/searchresults.html", ["ss"]]],
+};
+
+/** An address as it reads once every %2F in it is a slash, also one hidden twice over. */
+function unwrapped(text: string): string {
+  let now = text;
+  for (let i = 0; i < 5; i++) {
+    try {
+      const next = decodeURIComponent(now);
+      if (next === now) break;
+      now = next;
+    } catch {
+      break; // a "%" of the text itself
+    }
+  }
+  return now;
+}
+
+/** Whether an address of a known site stays on it and carries nothing but what was searched for. */
+function staysThere(name: string, { pathname, search, searchParams, hash }: URL): boolean {
+  // "https:" or "//" inside an address is another address.
+  if (hash || /https?:|[\\/]{2}/i.test(unwrapped(pathname + search))) return false;
+  const path = pathname.replace(/(.)\/$/, "$1");
+  if (search) return SEARCHES[name]?.some(([at, words]) => at === path && [...searchParams.keys()].every((word) => words.includes(word))) === true;
+  // A part of the path that reads like a host is one too, as in google.com/amp/s/example.com.
+  return !unwrapped(path).split("/").some((part) => /\.\p{L}[\p{L}\p{N}-]+(:\d+)?$/u.test(part));
+}
 
 export interface Page {
   url: string;
@@ -30,13 +78,11 @@ export function pageOf(target: string | undefined): Page | undefined {
   const bare = !/^[a-z][a-z0-9+.-]*:/i.test(said) || /^[\w.-]+:\d+(\/|$)/.test(said);
   const url = webAddress(bare ? `https://${said}` : said);
   if (!url) return undefined;
-  const { hostname, protocol, pathname, search, port } = new URL(url);
+  const address = new URL(url);
+  const { hostname, protocol, port } = address;
   if (bare && !hostname.includes(".")) return undefined; // "spotify" is a program's name, not an address
   const name = hostname.replace(/^www\./, "");
-  const site = KNOWN.some((one) => name === one || name.endsWith(`.${one}`));
-  // A known site can send the browser on to another one, with whatever stands in the address.
-  const onward = /https?(:|%3a)/i.test(pathname + search) || /^\/(url|l\.php|redirect|away)\b/i.test(pathname);
-  return { url, name: port ? `${name}:${port}` : name, known: site && !port && protocol === "https:" && !onward };
+  return { url, name: port ? `${name}:${port}` : name, known: KNOWN.has(name) && !port && protocol === "https:" && staysThere(name, address) };
 }
 
 export type MediaKey = "play_pause" | "next" | "previous" | "louder" | "quieter" | "silence";
@@ -104,8 +150,35 @@ export async function media(what: { key: MediaKey } | { volume: number }): Promi
 
 /** Hands an address to the user's browser: through the system's handler for them, as one argument and never through a shell. */
 export function openPage(url: string, start: (argv: string[]) => void = (argv) => Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).unref()): void {
-  if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", url]);
+  if (process.platform === "win32") start([system32("rundll32.exe"), "url.dll,FileProtocolHandler", url]);
   else start([process.platform === "darwin" ? "open" : "xdg-open", url]);
+}
+
+/**
+ * Opens a page (`url`) or a program of the Start menu (`program`) for the user, and notes what was
+ * opened. With `start` not true a program is only looked up: nothing is opened, so nothing is noted.
+ */
+export async function openForUser(
+  body: { url?: unknown; program?: unknown; start?: unknown },
+  deps: { start: (program: string, start: boolean) => Promise<{ name?: string; among?: string[] }>; note: (tool: string, args: object, ok: boolean, outcome: string) => void; page?: (url: string) => void },
+): Promise<{ name?: string; among?: string[] }> {
+  const page = typeof body.url === "string" ? pageOf(body.url) : undefined;
+  if (page) {
+    (deps.page ?? openPage)(page.url);
+    deps.note("open_for_user", { target: page.url }, true, "Catalina opened it for you.");
+    return { name: page.name };
+  }
+  const program = String(body.program ?? "").trim().slice(0, 100);
+  if (!program) throw new Error("Nothing to open.");
+  const start = body.start === true;
+  try {
+    const found = await deps.start(program, start);
+    if (start && found.name) deps.note("app_launch", { name: found.name }, true, "Catalina started it for you.");
+    return found;
+  } catch (err) {
+    if (start) deps.note("app_launch", { name: program }, false, `Catalina could not start it: ${plain((err as Error).message, 200)}`);
+    throw err;
+  }
 }
 
 /** A program whose name says it takes something away or resets it is asked about, though it is in the Start menu. */

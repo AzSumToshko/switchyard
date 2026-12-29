@@ -92,5 +92,5 @@ reloaded. `bun dev/shot.ts <url> <out.png> [WxH]` takes a picture of a page.
 ## Adding a window
 
 Add `desktop/<name>.html` with a root element and a module script, its entry under
-`src/windows/<name>/`, the window itself in `app/src/main.rs`, and a capability file naming the
+`src/windows/<name>/` (which sets `document.body.dataset.page` to the name, for the build to check), the window itself in `app/src/main.rs`, and a capability file naming the
 commands it may call.

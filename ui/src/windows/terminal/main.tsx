@@ -13,4 +13,5 @@ import { TerminalWindow } from "./TerminalWindow";
 restoreColours();
 followColours();
 startPrefs();
+document.body.dataset.page = "terminal"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><TerminalWindow /></ErrorBoundary>);

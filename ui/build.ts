@@ -9,7 +9,7 @@
 //                      daemon carries it as text (src/remote.ts) and allows exactly these scripts
 //                      to run by their hash, so nothing injected into the page can.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const root = import.meta.dir;
 const dist = join(root, "dist");
@@ -40,10 +40,12 @@ async function bundle(entrypoints: string[], outdir: string, dev: boolean, split
     throw new Error("The interface did not build.");
   }
   for (const page of entrypoints) {
-    // A page linked to a script that is not its own opens as an empty window, and nothing else says so.
+    // A page linked to a script that is not its own opens as an empty window or as another one, and
+    // nothing else says so. Each page's script names it: document.body.dataset.page = "<name>".
     const name = basename(page);
+    const own = basename(dirname(page)) === "phone" ? "phone" : basename(page, ".html");
     const script = readFileSync(join(outdir, name), "utf8").match(/<script\b[^>]*\bsrc="([^"]+)"/)?.[1];
-    if (!script || !readFileSync(join(outdir, script), "utf8").includes('getElementById("root")')) throw new Error(`The build gave ${name} a script that does not start it.`);
+    if (!script || !new RegExp(`\\.dataset\\.page\\s*=\\s*["'\`]${own}["'\`]`).test(readFileSync(join(outdir, script), "utf8"))) throw new Error(`The build gave ${name} a script that is not its own (one with document.body.dataset.page = "${own}").`);
   }
 }
 

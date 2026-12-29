@@ -12,4 +12,5 @@ import { DisplayWindow } from "./DisplayWindow";
 restoreColours();
 followColours();
 startPrefs();
+document.body.dataset.page = "display"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><DisplayWindow /></ErrorBoundary>);

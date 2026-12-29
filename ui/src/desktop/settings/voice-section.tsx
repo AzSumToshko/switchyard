@@ -26,7 +26,7 @@ const LIVE = ["listening", "heard", "thinking", "speaking", "muted"];
 const MORE = [
   "Listening and speech recognition happen on this computer, and nothing is recorded.",
   "What you say after her name is sent as text to the model that understands it: Claude, or one of your own (Mind).",
-  "A question about the weather, news or prices goes to Claude and from there to a web search: the question alone, not your tasks or the conversation.",
+  "A question about the weather, news or prices goes to Claude and from there to a web search. She is told to send the question alone, with nothing about you or your tasks.",
   "What she answers is spoken on this computer, or by Microsoft where you chose an online voice (Voice).",
   "Stopping work and putting the computer to sleep always ask first.",
 ];

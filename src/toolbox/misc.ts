@@ -6,6 +6,7 @@ import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { system32 } from "../config";
 import { guard, release } from "../procguard";
 import { captureScreen } from "../shots";
 import { prettyBody } from "./browser";
@@ -312,7 +313,7 @@ export async function openForUser(
       throw new ToolError(`"${target}" is not an address.`);
     }
     // Through the system's handler for web addresses, never through a shell that would read & or | in it.
-    if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", url]);
+    if (process.platform === "win32") start([system32("rundll32.exe"), "url.dll,FileProtocolHandler", url]);
     else start([process.platform === "darwin" ? "open" : "xdg-open", url]);
     return { text: `Opened ${url} in the user's browser.` };
   }
@@ -359,7 +360,7 @@ export async function openForUser(
       throw new ToolError(`No editor was found on this computer's PATH (zed, code or cursor), and ${basename(full)} is not a file that is only looked at. Pass with: "default" to open it with the program Windows has for it; the user is asked each time.`);
     }
   }
-  if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", full]);
+  if (process.platform === "win32") start([system32("rundll32.exe"), "url.dll,FileProtocolHandler", full]);
   else start([process.platform === "darwin" ? "open" : "xdg-open", full]);
   return { text: `Opened ${full} with the program the user has for it.` };
 }

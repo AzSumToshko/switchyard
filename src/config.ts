@@ -1061,6 +1061,9 @@ export function notifyAddressOk(address: string): boolean {
   return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
 }
 
+/** A program of Windows itself by its full path, so that no other file of that name on the PATH is run in its place. */
+export const system32 = (name: string): string => join(process.env.SystemRoot ?? "C:\\Windows", "System32", name);
+
 /** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
 export function viaShell(cmd: string, args: string[]): Launch {
   if (!/\.(cmd|bat)$/i.test(cmd)) return { cmd, args };
