@@ -17,6 +17,18 @@
 - Microsoft's voices for many languages are no longer offered for Bulgarian, which Ava and Emma
   spoke with a Russian sound. If you had chosen one, it stays until you choose another.
 
+### Catalina shows, finds and opens
+- A display of her own: she says the gist, and a recipe, a list, figures or what a task came back
+  with stand in a window that opens by itself and does not take the keyboard. "Hide it" and "show me
+  that again" work. It can be turned off in Settings, under On screen.
+- She looks things up on the web: the weather, news, a price, opening hours, with where it was found.
+- She opens web pages and programs from the Start menu. An address she does not know is asked about
+  first.
+- Play, pause, next, louder, quieter, mute, or "volume to thirty".
+- With the voice check on and no voice learned, no spoken yes could ever count, and nothing said why.
+  Now she says so and opens the place to learn it.
+- A phone that writes to her sees the same cards in the answer.
+
 ## 0.23.5
 
 A twelfth review looked again at everything; this release closes what it found. Phones do not need

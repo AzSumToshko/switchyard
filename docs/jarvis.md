@@ -109,6 +109,24 @@ check restarts the service.
   three newest finished ones said at their end and how many files they changed, and the questions
   agents wait on, so "what did it do?" and "what does it want?" have answers. (`routeAction` and
   `summarize` in `src/jarvis.ts`)
+- **Her display** (`display`, on by default). She says the gist; a list, figures, steps, what she found
+  on the web and what a task came back with stand on a card in a window of its own. It opens by itself
+  at the top right, above the other windows, and does not take the keyboard. "Hide it" and "show me
+  that again" work, and a question that needs a press is shown there with Yes and No. A task's result
+  waits in the quiet hours unless the user spoke or typed to her here in the last 15 minutes. The last
+  twelve cards are kept, in memory only. With the setting off everything is only said. (`Display` in
+  `src/jarvis-display.ts`, `app/src/display_window.rs`, `ui/src/windows/display`)
+- **Looking things up.** The weather, news, a price, opening hours: she says that she is looking and
+  comes back with the answer, usually in 10 to 25 seconds. The search is a second Claude Code with web
+  search and no other tool. It is told the question, the date, the time and the time zone, and nothing
+  of the user's projects or tasks, because a web page can say anything; what it brings back is said
+  and shown, and never read as a decision. With a custom model as the brain it runs only when Claude
+  may step in (`brain_fallback`). (`src/jarvis-lookup.ts`)
+- **Opening things.** A web page, or a program from the Start menu. Well-known sites open at once;
+  any other address is shown and asked about first, since an address can carry something out of here,
+  and so is a program whose name says it removes or resets something. (`src/jarvis-open.ts`)
+- **Music and sound.** Play or pause, next, previous, louder, quieter, mute, or a level ("volume to
+  thirty"). On Windows these are the media keys; on Linux `playerctl`, and `wpctl` or `pactl`.
 - **The desk.** Work that belongs to no project ("find out when the shop opens") starts in
   `voice/desk` under the Switchyard home, made the first time it is used. The brain knows it as the
   project "desk".
@@ -164,7 +182,8 @@ check restarts the service.
   short to judge, so it takes a longer one ("yes, please do it now") or the Yes on the screen. Any
   doubt (no voiceprint, no model, an error) needs the screen. It is a hurdle for others in the room,
   not a lock: a good recording could pass. The threshold was tried on synthesised English and
-  Bulgarian voices, not yet on many people.
+  Bulgarian voices, not yet on many people. While it is on and no voice was learned, no spoken yes can
+  count: she says so, opens the place to learn it, and Settings shows a warning.
 
 ## Settings (`[voice]` in config.toml)
 
@@ -187,6 +206,7 @@ check restarts the service.
 | `memory` | `false` | Remember what the user asks to |
 | `reminders` | `false` | Say reminders at their time |
 | `announce` | `false` | Say when tasks finish, fail or need approval. Work started by voice is told when it ends even with this off |
+| `display` | `true` | Show answers on her display |
 | `quiet_from`, `quiet_to` | `"22:00"`, `"08:00"` | No news between these; both `""` = always. Reminders keep their time |
 | `owner_check` | `false` | A spoken yes counts only in the owner's voice |
 | `approve` | `false` | A command may allow or refuse a permission request, once, after a yes; Catalina asks by herself when a task needs approval |
@@ -207,7 +227,7 @@ turns her on and mutes her, and says where your words go. Below are eight parts:
 | Mind | The model that answers, and memory |
 | Speaking up | News of tasks, quiet hours, reminders |
 | What she may do | Asking before she starts work, permission requests by voice, and what you can ask her |
-| On screen | Her window, and what each of her faces means |
+| On screen | Her display, her small window, and what each of her faces means |
 | Activity | A field to write to her, and the last exchanges with what came of each |
 
 A sample uses the speed, pitch and loudness on the page, saved or not. A voice that is not on this
@@ -239,13 +259,20 @@ check. `DEMO=1 bun dev/ui-dev.ts` has made-up answers for all three (`dev/demo-v
 All need the daemon's own token (the desktop app). A worker's token is refused, and the phone page has
 none of them. A paired phone writes to her through routes of its own (`/api/voice`,
 `src/phone-voice.ts`): always silently, and held to what the phone may do by itself, so she does not
-turn her microphone on or off, remember, or set a reminder for it.
+turn her microphone on or off, remember, or set a reminder for it, nor open things, change the sound or
+use the display at the computer. A card made for a phone's command is shown on that phone and not on
+the computer.
 
 | Route | |
 | --- | --- |
 | `POST /voice/stop` | Ends what is being said: `{ stopped }`, false when nothing was |
 | `POST /voice/command` | `{ text, lang?, aloud? }`: a typed command. Answered in `recent` and `reply` of `GET /voice`; said as well only with `aloud: true` |
 | `POST /voice/confirm` | `{ yes }`: the answer on the screen to the question in `pending` |
+| `GET /voice/display` | `{ rev, open, at, question }`: whether her display should be on the screen. The app opens the window when `at` is new to it. With `?since=<rev>` the answer waits for the next change |
+| `POST /voice/display` | `{ open, id? }`: hides it, or brings it back at a card; 400 when there is nothing to show |
+| `GET /voice/cards` | The same with `id` (the card in front) and `cards: [{ id, at, kind, state, lang, asked, title, facts: [{ label, value }], text, sources: [{ title, url }], taskId?, agent? }]`, oldest first. `kind` is `answer`, `web` or `task`; `state` is `working`, `ready` or `failed`. All of it is data: drawn as text, never as HTML. `?since=` works here too |
+| `POST /voice/open` | `{ url }` opens a page in the browser. `{ program, start }` finds a program of the Start menu and starts it with `start: true`; `{ name }`, or `{}` when there is none. Used by her alone, which asks first where she has to |
+| `POST /voice/media` | `{ target }`: `play_pause`, `next`, `previous`, `louder`, `quieter`, `silence` or `volume:0` to `volume:100` |
 | `GET /voice/voices` | `{ voices: [{ id, engine, lang, name, gender, accent, online, installed, sizeMb?, note?, pack?, card? }], models: [{ id, name, sizeMb, note, installed }], downloads: [{ id, pack?, waiting, message, progress }], installing, error? }`. A voice for both languages is there twice |
 | `POST /voice/voices/install` | `{ id }`: fetches a voice of this computer or a model to hear with, from the catalogue and no other, or puts it behind the one being fetched; `downloads` says how it goes. 409 when it does not fit on the disk |
 | `POST /voice/voices/stop` | `{ id }`: ends that download and deletes what it had fetched |
@@ -266,9 +293,10 @@ turn her microphone on or off, remember, or set a reminder for it.
 says why the last one was not taken (`short`, `different`) or why it ended (`silence`, `muted`, …).
 
 `GET /voice` also has `speaking` (show a Stop button), `interrupted: { at, by }` and, in `pending`,
-`refused` (`short`, `no` or `unknown`): a yes was said but not taken, so point at the Yes button.
+`refused` (`short`, `no`, `unknown` or `unlearned`): a yes was said but not taken, so point at the Yes button.
+`learned` is false while the voice check is on and no voice was learned.
 `pending.action` says what the yes would do (`delegate`, `approve`, `deny`, `answer`, …). `recent` is
-the last twelve exchanges, oldest first, `{ at, heard, reply, action, outcome }`; `heard` is empty where
+the last twelve exchanges, oldest first, `{ at, heard, reply, action, outcome, card }`; `card` is the id of what she showed with it, `heard` is empty where
 Catalina spoke first, and `outcome` says what became of the action: `asked` (a question before doing
 it), `done` or `failed` (the reply says why). `show` is `{ at, target }`, the page (`map`, `code`, …) or `task:<id>` a command last
 asked to see: the main window opens it and comes to the front when `at` is new to it
@@ -293,6 +321,10 @@ New commands to the service: `sample { id, voice, lang, text, out, rate, volume 
 `speak`.
 
 ## Testing
+
+`bun dev/brain-choices.ts` puts everyday commands to the real brain and prints what it decides, without
+doing any of it. The display with made-up cards: `DEMO=1 bun dev/ui-dev.ts`, then
+`/display.html?display=web|answer|task|working|failed|long|question|empty`.
 
 `bun test tests/jarvis*.test.ts tests/extras-voice.test.ts` makes no sound and opens no microphone; the
 service's own logic runs with the installed voice's Python, and is skipped where there is none. With

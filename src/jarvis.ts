@@ -990,8 +990,8 @@ export async function askClaude(prompt: string, system: string, model: string, t
 }
 
 /** Finds something out on the web: about ten seconds. The question is all it is told (src/jarvis-lookup.ts). */
-export async function askTheWeb(question: string, lang: Lang, model: string, env: Record<string, string> = {}, signal?: AbortSignal, timeoutMs = 90_000): Promise<Found> {
-  const result = await runClaude(brainRunner.lookup(lookupPrompt(lang), model), question, timeoutMs, env, signal);
+export async function askTheWeb(question: string, lang: Lang, model: string, formal = false, env: Record<string, string> = {}, signal?: AbortSignal, timeoutMs = 90_000): Promise<Found> {
+  const result = await runClaude(brainRunner.lookup(lookupPrompt(lang, formal), model), question, timeoutMs, env, signal);
   if (result?.is_error) throw new Error(String(result.result ?? "Claude reported an error.").slice(0, 300));
   let answer = result?.structured_output;
   try {
@@ -1755,6 +1755,8 @@ export class Jarvis {
   private learnShownAt = 0;
   /** When a command was last spoken (typed ones do not count). */
   private spokeAt = 0;
+  /** When a command last came from this computer, spoken or typed: someone is there to look at the display. */
+  private hereAt = 0;
   /** The command in hand was typed, or its question was: it is answered on the screen and not aloud. */
   private quiet = false;
   /** The state to go back to after thinking when the speech service is not running. */
@@ -2452,6 +2454,7 @@ export class Jarvis {
     this.quiet = quiet;
     this.opening = "";
     if (!quiet) this.spokeAt = Date.now();
+    if (this.origin === COMPUTER) this.hereAt = Date.now();
     const t = this.phrases(lang);
     const names = this.names;
     // With the voice check on, words not surely in the owner's voice change nothing by themselves:
@@ -2578,7 +2581,7 @@ export class Jarvis {
     const card = this.show({ title: question, facts: [], text: "", sources: [], kind: "web", state: "working", lang, asked: heard });
     const find = async (): Promise<{ say: string; ok: boolean }> => {
       try {
-        const ask = this.deps.lookUp ?? ((what: string, language: Lang, chosen: string, signal: AbortSignal) => askTheWeb(what, language, chosen, this.deps.claudeEnv?.() ?? {}, signal));
+        const ask = this.deps.lookUp ?? ((what: string, language: Lang, chosen: string, signal: AbortSignal) => askTheWeb(what, language, chosen, this.config.style === "formal", this.deps.claudeEnv?.() ?? {}, signal));
         const found = await ask(question, lang, model, abort.signal);
         if (card !== undefined) this.display.settle(card, { ...(found.card ?? { text: found.say }), title: found.card?.title || question, state: "ready" });
         return { say: found.say, ok: true };
@@ -2633,8 +2636,8 @@ export class Jarvis {
     const failed = task.status !== "done";
     const content = cardContent({ title: task.title, text: (failed ? task.error : task.output) || task.output || task.error });
     if (!content) return;
-    // A window that comes up by itself is a notice like any other: not in the quiet hours. "Show me" brings it.
-    const quiet = quietNow(this.config.quiet_from, this.config.quiet_to, new Date());
+    // A window that comes up by itself is a notice like any other: in the quiet hours only while they are still there. "Show me" brings it.
+    const quiet = quietNow(this.config.quiet_from, this.config.quiet_to, new Date()) && Date.now() - this.hereAt >= STILL_THERE_MS;
     this.display.put(COMPUTER, { ...content, kind: "task", state: failed ? "failed" : "ready", lang: this.usualLang, asked: "", taskId: task.id, agent: plain(task.agent, 40) }, quiet);
   }
 

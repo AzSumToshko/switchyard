@@ -110,13 +110,15 @@ describe("the display", () => {
 
 describe("the web search", () => {
   test("it has the search and no other tool, and is told nothing of Switchyard", () => {
-    const argv = brainRunner.lookup(lookupPrompt("bg", new Date("2026-12-29T20:00:00Z"), "Europe/Sofia"), "sonnet");
+    const argv = brainRunner.lookup(lookupPrompt("bg", false, new Date("2026-12-29T20:00:00Z"), "Europe/Sofia"), "sonnet");
     expect(argv[argv.indexOf("--tools") + 1]).toBe("WebSearch");
     expect(argv[argv.indexOf("--allowedTools") + 1]).toBe("WebSearch");
     expect(argv).toContain("--strict-mcp-config");
     expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("");
     const system = argv[argv.indexOf("--system-prompt") + 1]!;
-    expect(system).toContain("Answer in Bulgarian");
+    expect(system).toContain("Answer in Bulgarian, everything of it, and speak to the person as „ти“");
+    expect(lookupPrompt("bg", true)).toContain("as „Вие“:");
+    expect(lookupPrompt("en", true)).not.toContain("Вие");
     expect(system).toContain("29 December 2026");
     expect(system).not.toMatch(/switchyard|task_id|project/i);
     // The brain, which decides, has none.
@@ -341,7 +343,7 @@ describe("a command from beginning to end", () => {
     await h.jarvis.stop();
   });
 
-  test("a task asked for here ends with a card; any other task does not, and in the quiet hours it waits", async () => {
+  test("a task asked for here ends with a card; any other task does not, and in the quiet hours it waits once they are gone", async () => {
     const h = make(() => ({ say: "Starting.", action: "delegate", project: "shop", prompt: "Fix the tests" }), { voice: { confirm_tasks: false, quiet_from: "", quiet_to: "" } });
     await h.start();
     h.hear("fix the tests in shop");
@@ -359,8 +361,20 @@ describe("a command from beginning to end", () => {
     await night.start();
     night.hear("fix the tests in shop");
     await until(() => night.said().length === 1);
-    night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "failed", error: "It stopped." });
+    // An hour after they last said anything.
+    const real = Date.now;
+    Date.now = () => real() + 60 * 60_000;
+    try {
+      night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "failed", error: "It stopped." });
+    } finally {
+      Date.now = real;
+    }
     expect(night.jarvis.display.view()).toMatchObject({ open: false, cards: [{ state: "failed", text: "It stopped." }] });
+    // Still there: it comes up.
+    night.hear("fix the tests in shop");
+    await until(() => night.said().length === 2);
+    night.jarvis.ended({ id: "new1", title: "Fix the tests", status: "done", output: "All pass." });
+    expect(night.jarvis.display.glance().open).toBe(true);
     await night.jarvis.stop();
   });
 });
