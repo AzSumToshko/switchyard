@@ -155,8 +155,24 @@ const MARKS = /(\[redacted private key\]|\[redacted\]|«secret:[^»\n]*»)/;
  * Token shapes that are secrets whatever stands around them. A JSON web token is found as redact()
  * finds it (jwtSpans), right after a "-" too (x-eyJ...).
  */
-const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,})|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/;
+const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,}|lin_api_[A-Za-z0-9]{32,}|xapp-\d-[A-Za-z0-9-]{30,}|hv[sbr]\.[A-Za-z0-9_-]{24,}|gl(?:rt|dt)-[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/;
 const tokenShaped = (text: string) => TOKEN_SHAPE.test(text) || jwtSpans(text).length > 0;
+
+/** The prefix of a token whose shape says what it is, and what follows it. */
+const TOKEN_PREFIX = /^(?:gh[pousr]_|github_pat_|glpat-|gl(?:rt|dt)-|npm_|xox[abposre]-|AKIA|ASIA|AIza|sk-(?:ant-|proj-|live-|test-)?|(?:rk|pk|sk)_(?:live|test)_|whsec_|hf_|lin_api_|xapp-\d-|hv[sbr]\.)(.+)$/;
+
+/**
+ * A token's prefix with a placeholder after it, as a template of settings (.env.example) writes
+ * it: sk_test_xxxxxxxx, ghp_<your-token>, sk-proj-your-key-here, AKIAIOSFODNN7EXAMPLE. A key of
+ * random characters mixes small and capital letters and digits; one that does is taken for real,
+ * whatever words are in it.
+ */
+function placeholderToken(text: string): boolean {
+  const rest = TOKEN_PREFIX.exec(closersOff(text.replace(/^[rbuf@$]{0,2}["'`]/i, "").replace(/["'`]+(?=[;,)\]}]*$)/, "")))?.[1];
+  // One word, holding no other token: "sk_test_xxxx sk_live_<a real key>" is a key.
+  if (!rest || /\s/.test(rest) || tokenShaped(rest) || !placeholderValue(rest)) return false;
+  return !(/[a-z]/.test(rest) && /[A-Z]/.test(rest) && /\d/.test(rest));
+}
 
 /**
  * A value kept encrypted beside its name, which is meant to be committed: SOPS (ENC[AES256_GCM,...])
@@ -213,8 +229,26 @@ const WRITTEN_HERE = [
   /(?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s"':]+:$/,
   /[;"']\s*(?:password|pwd)\s*=\s*$/i,
   /(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/,
-  /^\s*[\w-]+(?:\.[\w-]+)+\s*[=:]\s*$/,
+  // npm's token set from the command line: npm config set //registry/:_authToken x.
+  /(?:^|[\s"'/:])_authToken[ \t]+["']?$/,
 ];
+
+/** A dotted setting (spring.datasource.password=): the name, and what stands between it and the value. */
+const DOTTED_SETTING = /^\s*(?:[\w-]+\.)+([\w-]+)(\s*)[=:]\s*$/;
+
+/**
+ * Whether `before` ends in a dotted setting the value is written into. A name as code writes it
+ * (`name`) is taken for a variable when the equals sign has a space before it or the name is the
+ * field's own (self.api_key = api_key, this.apiKey=apiKey;, client.APIKey = apiKey): that is a
+ * field set from a variable in code, not a setting.
+ */
+function dottedSetting(before: string, bare: string, name: boolean): boolean {
+  const found = DOTTED_SETTING.exec(before);
+  if (!found) return false;
+  if (!name) return true;
+  const plain = (word: string) => word.toLowerCase().replace(/[_-]/g, "");
+  return !(found[2] || plain(found[1]!) === plain(bare.replace(/!$/, "")));
+}
 
 /** How much of what stands before a value the rules read: what says how it is written is just before it. */
 const BEFORE = 512;
@@ -292,10 +326,14 @@ function lastWord(before: string): string {
   return before.slice(start);
 }
 
-/** `text` without the closing marks at its end (;,)]}), taken off one by one: a long run of them is read once. */
+/**
+ * `text` without the closing marks at its end (;,)]}), taken off one by one: a long run of them is
+ * read once. A backquote too, as Markdown closes code with it, and the marks of a sentence after it
+ * (a value in prose, then "):" or "`).").
+ */
 function closersOff(text: string): string {
   let end = text.length;
-  while (end > 0 && ";,)]}".includes(text[end - 1]!)) end--;
+  while (end > 0 && ";,)]}`.:".includes(text[end - 1]!)) end--;
   return text.slice(0, end);
 }
 
@@ -314,11 +352,14 @@ function closersOff(text: string): string {
  */
 export function literalSecret(value: string, before = "", settings: FileKind = false, around?: { text: string; at: number }): boolean {
   const text = value.trim();
-  if (tokenShaped(text)) return true;
+  // A template's placeholder in a token's shape (sk_test_xxxxxxxx) is no token.
+  if (tokenShaped(text)) return !placeholderToken(text);
   // Only the end of what stands before is read: that is where it says how the value is written.
   if (before.length > BEFORE) before = before.slice(-BEFORE);
   // The password of an address (scheme://user:password@host): redact() hid only the password.
   if (before.includes("://") && /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/?#'"<>@]*:?$/i.test(lastWord(before))) return !placeholderValue(text);
+  // The password of a Go or MySQL address without a scheme (user:password@tcp(host)/db).
+  if (around && /^\[redacted\]@(?:tcp|udp|unix)\(/.test(around.text.slice(around.at, around.at + 20)) && /[\w.-]:$/.test(before)) return !placeholderValue(text);
   if (SEALED.test(text.replace(/^[rbuf@$]{0,2}["'`]/i, ""))) return false;
   // A string named as a type in TypeScript is no value: type Token = 'access' | 'refresh'.
   if (!settings && before.includes("type") && TYPE_ALIAS.test(before.slice(-300))) return false;
@@ -370,7 +411,7 @@ export function literalSecret(value: string, before = "", settings: FileKind = f
   // .env file writes it, it is the value.
   const name = CODE_NAME.test(bare) || CODE_WORDS.test(bare);
   if (name && /(?:^|[^\w.])[A-Z][A-Z0-9_]*(?::|\s=)\s*$/.test(before)) return false;
-  if (WRITTEN_HERE.some((rule) => rule.test(before))) return true;
+  if (WRITTEN_HERE.some((rule) => rule.test(before)) || dottedSetting(before, bare, name)) return true;
   const place = around ?? { text: before, at: before.length };
   if (netrcPasswordAt(place.text, place.at)) return true;
   if (CMDLET.test(bare)) return false;

@@ -101,6 +101,8 @@ const TOKEN_SHAPES = new RegExp(String.raw`\b(?:` + [
   String.raw`hf_[A-Za-z0-9]{30,}`, String.raw`tskey-[A-Za-z0-9-]{16,}`, String.raw`SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`,
   String.raw`ya29\.[A-Za-z0-9_-]{20,}`, String.raw`GOCSPX-[A-Za-z0-9_-]{20,}`, String.raw`1\/\/0[A-Za-z0-9_-]{30,}`,
   String.raw`pypi-[A-Za-z0-9_-]{50,}`, String.raw`dop_v1_[a-f0-9]{40,}`, String.raw`shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}`, String.raw`dckr_pat_[A-Za-z0-9_-]{20,}`,
+  // Linear's API keys, Slack's app-level tokens, HashiCorp Vault's tokens, GitLab's runner and deploy tokens.
+  String.raw`lin_api_[A-Za-z0-9]{32,}`, String.raw`xapp-\d-[A-Za-z0-9-]{30,}`, String.raw`hv[sbr]\.[A-Za-z0-9_-]{24,}`, String.raw`gl(?:rt|dt)-[A-Za-z0-9_-]{20,}`,
 ].join("|") + ")", "g");
 
 /**
@@ -1128,13 +1130,14 @@ function hideFlags(text: string): string {
  * A value that stands for one to be filled in: empty, xxx, changeme, <your key>, ${X}, %X%,
  * your-key-here, made-up, fake-token, the name of what it stands for (password, token), a word in
  * brackets ([stored]), or text left out (password=…). Sentence marks after it
- * (API_TOKEN=<your-token>.) are read as the sentence's.
+ * (API_TOKEN=<your-token>.) are read as the sentence's, and so is the backquote that ends code in
+ * Markdown (`API_TOKEN=<your-token>`).
  */
 export function placeholderValue(value: string): boolean {
   let text = value.trim();
   // Taken off one by one from the end: a long run of them is read once.
   let end = text.length;
-  while (end > 1 && ".,;:!?".includes(text[end - 1]!)) end--;
+  while (end > 1 && ".,;:!?`".includes(text[end - 1]!)) end--;
   if (end < text.length && end > 0) text = text.slice(0, end);
   if (!text || /^(.)\1*$/s.test(text)) return true;
   if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%\s]+%|\$[A-Za-z_]\w*|\$\([^)]*\)|\[[A-Za-z][A-Za-z _-]{0,40}\])$/.test(text)) return true;
@@ -1572,11 +1575,36 @@ function redactPiece(text: string): string {
   return redactPieceAfterNetrc(hideNetrc(redactPieceBeforeNetrc(text)));
 }
 
+/**
+ * Go's and MySQL's addresses without a scheme: user:password@tcp(host:3306)/db. Read back from each
+ * "@tcp(" to the start of its word, so a long text costs its length. A value put in (%s, ${x}, {x})
+ * is no password written here.
+ */
+function hideDsnPasswords(text: string): string {
+  if (!/@(?:tcp|udp|unix)\(/.test(text)) return text;
+  const stops = " \t\r\n@\"'`/()<>";
+  let out = "";
+  let done = 0;
+  for (const found of text.matchAll(/@(?:tcp|udp|unix)\(/g)) {
+    const at = found.index;
+    let start = at;
+    while (start > done && at - start < 400 && !stops.includes(text[start - 1]!)) start--;
+    // user:password, the user a plain name, the password anything up to the "@".
+    const colon = text.indexOf(":", start);
+    if (colon < 0 || colon >= at - 1 || !/^[\w.-]{1,100}$/.test(text.slice(start, colon))) continue;
+    const password = text.slice(colon + 1, at);
+    if (/^[%{$]/.test(password) || password.startsWith(HIDDEN)) continue;
+    out += text.slice(done, colon + 1) + HIDDEN;
+    done = at;
+  }
+  return out + text.slice(done);
+}
+
 function redactPieceBeforeNetrc(text: string): string {
   const hidden = HIDDEN;
   // Well-known token shapes, wherever they appear; then a JSON web token, signed or not: an
   // unsigned one ends in a bare dot and still carries its claims (jwtSpans).
-  const shown = hideJwts(text.replace(TOKEN_SHAPES, hidden), hidden)
+  const shown = hideDsnPasswords(hideJwts(text.replace(TOKEN_SHAPES, hidden), hidden))
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // The sign-in part of an address, up to the last "@" before the path, since a password may
@@ -1589,8 +1617,14 @@ function redactPieceBeforeNetrc(text: string): string {
       if (tokenLike(user)) return `${scheme}${hidden}@`;
       return colon < 0 || colon === userinfo.length - 1 || userinfo.slice(colon + 1).startsWith(hidden) ? all : `${scheme}${user}:${hidden}@`;
     })
+    // A Telegram bot's token in its address: /bot<id>:<token>/sendMessage. The id is not the secret.
+    .replace(/(\/bot\d{6,}:)[A-Za-z0-9_-]{30,}/g, `$1${hidden}`)
+    // npm's token set from the command line, its value after a space: npm config set //registry/:_authToken x.
+    .replace(/((?:^|[\s"'/:])_authToken[ \t]+)(?![$%]|\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
     // A shared access signature in an address: ...?sv=2022&sig=….
     .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
+    // A signed address of Google Cloud Storage or S3 works for anyone who holds it, until it ends.
+    .replace(/([?&]x-(?:goog|amz)-signature=)(?!\[redacted\])[^\s&#"'<>]+/gi, `$1${hidden}`)
     // A key or token given as a query parameter of an address: ?key=..., &access_token=..., &code=...
     .replace(/([?&](?:key|api[_-]?key|access[_-]?token|id[_-]?token|token|auth|signature|code|client[_-]?secret|secret|password|pwd)=)(?!\[redacted\])[^\s&#"'<>]+/gi, `$1${hidden}`)
     // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x". An x- name is
@@ -1606,7 +1640,9 @@ function redactPieceBeforeNetrc(text: string): string {
       return `${name}${gap}${hidden}${value.slice(kept.length)}`;
     })
     // In a template (`Bearer ${token}`) a value put in is code, not the secret: it is left as it is.
-    .replace(/\b(authorization|proxy-authorization|(?<![\w-])x-[\w-]*(?:token|key|secret)|api-key)(["'`]?\s*[:=]\s*["'`]?)((?:(?:bearer|basic|token)\s+)?)([^\s"'`,;]+)/gi, (all, name: string, gap: string, scheme: string, value: string) =>
+    // An x- name in the sign-in part of an address (https://x-access-token:T@github.com) is a user
+    // name; the rule for addresses above hid its password.
+    .replace(/\b(authorization|proxy-authorization|(?<![\w-])x-[\w-]*(?:token|key|secret)(?<!:\/\/[^\s/@]{0,200})|api-key)(["'`]?\s*[:=]\s*["'`]?)((?:(?:bearer|basic|token)\s+)?)([^\s"'`,;]+)/gi, (all, name: string, gap: string, scheme: string, value: string) =>
       (gap.endsWith("`") && /^(?:\$\{[^}]*\})+$/.test(value) ? all : `${name}${gap}${hidden}`))
     // A token after its scheme on the same line, with a digit in it: "Bearer authentication" in prose
     // and YAML's "scheme: bearer" before the next line are words.
@@ -1636,14 +1672,17 @@ function redactPieceAfterNetrc(text: string): string {
     // and a name that says what the secret is like (PASSWORD_MIN_LENGTH, TOKEN_URL) holds none either.
     // The name is looked over first and then taken whole, so a long name costs no more than its length.
     .replace(/\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)|(?:[A-Z0-9]*_)+?(?:KEY|PASS|PASSPHRASE|SK|PAT|PW|PWD|DSN|AUTH)(?![A-Z0-9]))([A-Z][A-Z0-9_]*)(\s*(?:::=|:=|\?=|\+=|[=:])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g,
-      (all: string, name: string, separator: string, value: string, at: number, whole: string) => (plainEnvValue(name, value, whole.charAt(at + all.length)) ? all : `${name}${separator}${hidden}`));
+      (all: string, name: string, separator: string, value: string, at: number, whole: string) => (plainEnvValue(name, value, whole.charAt(at + all.length)) ? all : `${name}${separator}${hidden}${statementEnd(value)}`));
   // And in code, JSON, ini files, connection strings and addresses: token=..., "password": "...",
   // ?api_key=..., aws_secret_access_key = ..., AccountKey=...;, Pwd=... (not the mark «secret:name»).
   // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
   // A type named before the value first (password: str = "x"): the type alone would pass for a declaration.
   const named = (match: RegExpExecArray, whole: string) => {
     const [all, head, value] = match as unknown as [string, string, string];
-    return plainCodeValue(head, value, whole.charAt(match.index - 1), whole, match.index, match.index + all.length) ? all : `${head}${hidden}`;
+    // The sign-in part of an address whose password is already hidden (https://x-access-token:…@github.com/x):
+    // the host and path after it are no part of the value.
+    if (value.startsWith(`${HIDDEN}@`)) return all;
+    return plainCodeValue(head, value, whole.charAt(match.index - 1), whole, match.index, match.index + all.length) ? all : `${head}${hidden}${statementEnd(value)}`;
   };
   const coded = hideMoreLiterals(atKeywords(atKeywords(settings, TYPED_SECRET, named, true), CODE_SECRET, named));
   // Command-line flags (--token x, --db_password x) and XML settings (<password>x</password>,
@@ -1681,6 +1720,14 @@ function redactPieceAfterNetrc(text: string): string {
     .replace(/(\bmongo(?:sh|dump|restore|export|import|stat|top|files)?\b[^\n|;&]{0,200}?\s-p\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
     // Apache's htpasswd -b takes the password last: htpasswd -b file user <password>.
     .replace(/(\bhtpasswd(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*b[A-Za-z]*\s+(?:-[A-Za-z]+\s+)*(?:"[^"\n]+"|[^\s"']+)\s+(?:"[^"\n]+"|[^\s"']+)\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`);
+}
+
+/** The ";" that ends a statement after a bare value (apiKey;): kept after what is hidden, as it is no part of the value. */
+function statementEnd(value: string): string {
+  if (/^["'`]/.test(value) || !value.endsWith(";")) return "";
+  let end = value.length;
+  while (end > 1 && value[end - 1] === ";") end--;
+  return value.slice(end);
 }
 
 /** Whether a cookie header's value holds a cookie: a name, "=" and a value (session=x). */
