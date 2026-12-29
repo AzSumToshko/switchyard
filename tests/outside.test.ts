@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LiveAgent } from "../src/live";
-import { Dismissals, OutsideError, type ProcessAccess, runsCommand, stopOutside, stopWait } from "../src/outside";
+import { Dismissals, OutsideError, type ProcessAccess, refuseBusySession, runsCommand, sessionToContinue, stopOutside, stopWait } from "../src/outside";
 import type { ProcessEntry } from "../src/procs";
 import { claudeWait, classifyCommand, codexWait, shownWait, taskWaits } from "../src/waits";
 
@@ -203,6 +203,31 @@ describe("stopping one command", () => {
     expect(runsCommand("node server.js", "bun test tests/a.test.ts")).toBe(false);
     // A shell with nothing to say about what it runs is not taken for any command.
     expect(runsCommand("bash.exe -c -l", "bun test")).toBe(false);
+  });
+});
+
+describe("going on with a session as a Switchyard task (round 12)", () => {
+  test("a session at work is not continued, also when it has been quiet a while (stalled), from the phone's message or after a limit", () => {
+    for (const state of ["working", "stalled"] as const) {
+      expect(() => sessionToContinue("claude:s1", [agent({ state })], [])).toThrow("working right now");
+      // A sub-agent stands for its session.
+      expect(() => sessionToContinue("claude:s1/x", [agent({ state }), agent({ id: "claude:s1/x", kind: "subagent", parentId: "claude:s1", state: "waiting" })], [])).toThrow("working right now");
+      // Another live entry of the same session at work counts too.
+      expect(() => sessionToContinue("claude:s1", [agent({ state: "waiting" }), agent({ id: "claude:s1b", state })], [])).toThrow("working right now");
+    }
+    expect(sessionToContinue("claude:s1", [agent({ state: "waiting" })], []).sessionId).toBe("s1");
+    expect(sessionToContinue("claude:s1", [agent({ state: "limited" })], []).sessionId).toBe("s1");
+  });
+
+  test("a session a task still holds, one that belongs to a task, and one with no session are refused", () => {
+    expect(() => sessionToContinue("claude:s1", [agent({ state: "waiting" })], [{ id: "t1", status: "queued", sessionId: "s1" }])).toThrow("belongs to task t1");
+    expect(sessionToContinue("claude:s1", [agent({ state: "waiting" })], [{ id: "t1", status: "done", sessionId: "s1" }]).id).toBe("claude:s1");
+    expect(() => sessionToContinue("claude:s1", [agent({ state: "waiting", taskId: "t2" } as Partial<LiveAgent>)], [])).toThrow("already belongs to a task");
+    expect(() => sessionToContinue("claude:s1", [agent({ state: "waiting", sessionId: "" })], [])).toThrow("cannot be continued from here");
+    expect(() => sessionToContinue("nope", [agent({})], [])).toThrow(OutsideError);
+    // A task started to continue a session by its id is held to the same.
+    expect(() => refuseBusySession("s1", [agent({ state: "stalled" })], [])).toThrow("working right now");
+    expect(() => refuseBusySession("s1", [agent({ state: "waiting" })], [])).not.toThrow();
   });
 });
 

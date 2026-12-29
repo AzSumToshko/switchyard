@@ -36,7 +36,7 @@ import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
 import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
-import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
+import { Dismissals, OutsideError, refuseBusySession, sessionToContinue, stopOutside, stopWait } from "./outside";
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice, continuesInApp } from "./phone-voice";
@@ -869,25 +869,11 @@ function serve(): void {
     watch.watched.delete(id);
     return { dismissed: true, id };
   };
-  /**
-   * Refuses to continue a session that is working right now: a second agent would write into the
-   * same conversation at the same moment. A task's own session is continued with a message instead.
-   */
-  const refuseBusySession = (sessionId: string) => {
-    const task = hub.list().find((one) => one.sessionId === sessionId && !FINISHED_STATES.has(one.status));
-    if (task) throw new RoutingError(`That session belongs to task ${task.id}, which is still ${task.status}. Send it a message instead.`);
-    if (live.peek().some((agent) => agent.sessionId === sessionId && (agent.state === "working" || agent.state === "stalled"))) {
-      throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
-    }
-  };
+  /** Refuses to continue a session that is at work right now, or that a task holds (src/outside.ts). */
+  const refuseBusy = (sessionId: string) => refuseBusySession(sessionId, live.peek(), hub.list());
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
-    const all = liveView(live.peek());
-    const found = all.find((agent) => agent.id === liveId);
-    // A sub-agent is continued by continuing the session that owns it.
-    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
-    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
-    refuseBusySession(session.sessionId);
+    const session = sessionToContinue(liveId, liveView(live.peek()), hub.list());
     return hub.create({
       prompt: "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.",
       title: `Continue: ${session.title}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
@@ -898,12 +884,8 @@ function serve(): void {
    * and is not working right now: from the phone, "do this next" to a Zed or terminal session.
    */
   const continueOutside = (liveId: string, message: string) => {
-    const all = liveView(live.peek());
-    const found = all.find((agent) => agent.id === liveId);
-    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
-    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
-    if (session.state === "working") throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
-    if (!session.sessionId) throw new RoutingError("That session cannot be continued from here.");
+    // The same checks as going on after a limit: not one at work, also when it has been quiet a while.
+    const session = sessionToContinue(liveId, liveView(live.peek()), hub.list());
     const text = message.trim();
     if (!text) throw new RoutingError("Write what it should do next.");
     return hub.create({
@@ -2089,7 +2071,7 @@ function serve(): void {
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) {
-            if (body.resumeSession !== undefined) refuseBusySession(String(body.resumeSession));
+            if (body.resumeSession !== undefined) refuseBusy(String(body.resumeSession));
             return json(hub.create(body));
           }
           if (path === "/clear" && post) return json(hub.clearFinished());
