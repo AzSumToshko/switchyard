@@ -69,6 +69,16 @@ export function readSnapshot(home: string): HookSnapshot | undefined {
   }
 }
 
+/** A refusal in the shape the program reads from its hook. */
+export function refusal(program: string, event: string, reason: string): object {
+  return program === "cursor" ? { permission: "deny", user_message: reason, agent_message: reason } : { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } };
+}
+
+/** Whether the user's rules could refuse or question any tool: then a call the hook cannot read must not simply go ahead. */
+export function restricts(snapshot: HookSnapshot): boolean {
+  return snapshot.frozen !== undefined || snapshot.rules.some((rule) => rule.value !== "on") || snapshot.servers.some((one) => one.off || one.agents !== undefined || one.projectKeys !== undefined);
+}
+
 /**
  * The answer to a hook from the copy of the rules: a refusal or a question in the program's own
  * format, or undefined to say nothing. Only what the user set is applied; Switchyard's own tools
@@ -106,7 +116,7 @@ export function fallbackVerdict(program: string, event: string, input: any, snap
   }
   const cwd = typeof input?.cwd === "string" && input.cwd ? input.cwd : Array.isArray(input?.workspace_roots) ? String(input.workspace_roots[0] ?? "") : "";
   const key = cwd ? keyOf(projectRoot(cwd)) : undefined;
-  const deny = (reason: string) => (program === "cursor" ? { permission: "deny", user_message: reason, agent_message: reason } : { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } });
+  const deny = (reason: string) => refusal(program, event, reason);
 
   if (snapshot.frozen !== undefined && !builtin?.looks) return deny(`The user stopped all agents${snapshot.frozen ? ` (${snapshot.frozen})` : ""}. Until they let you go on, only tools that look at this computer work. Wait, and do not try to get around it.`);
   if (server && (server.off || (server.agents && !server.agents.includes(program)) || (server.projectKeys && key && !server.projectKeys.includes(key)))) {

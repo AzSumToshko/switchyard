@@ -9,27 +9,46 @@
 // Except for what the user forbade. When the daemon is running but does not answer in time (busy,
 // or just restarting), a tool the user turned off in the tool permissions is still refused, and one
 // they want to be asked about is still asked about: the hook applies the copy of those rules the
-// daemon keeps beside daemon.json (src/hookpolicy.ts). Being slow never lets such a tool through.
+// daemon keeps beside daemon.json (src/hookpolicy.ts). Being slow never lets such a tool through,
+// and neither does the tool's input coming late: then the hook waits longer, or refuses.
 // Nor does being gone: when Switchyard was quit, daemon.json is deleted but the copy of the rules
 // stays, and the hook applies it all the same (the kill switch, off, ask).
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { fallbackVerdict, readSnapshot } from "./hookpolicy";
+import { fallbackVerdict, readSnapshot, refusal, restricts } from "./hookpolicy";
 
 /** The whole hook, start to finish, stays inside this many milliseconds (the process's own start comes on top). */
 const BUDGET_MS = 220;
 /** How long to wait for the tool to finish writing its JSON. It writes it at once and closes the pipe. */
 const STDIN_MS = 120;
 
-async function readInput(): Promise<string> {
-  if (process.stdin.isTTY) return "";
+/**
+ * How long to wait for it before a tool is used, when the user has rules that could refuse it. A busy
+ * computer can be slower than STDIN_MS, and without the input the hook cannot tell which tool it is.
+ */
+const LATE_STDIN_MS = 3000;
+/** The points where a tool is about to be used, which the user's rules can refuse. */
+const BEFORE_A_TOOL = new Set(["pretooluse", "beforeshellexecution"]);
+
+/** The tool's input, or undefined when it has not come within `ms`. */
+async function within(reading: Promise<string>, ms: number): Promise<string | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve(""), STDIN_MS)));
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)));
   try {
-    return await Promise.race([Bun.stdin.text(), late]);
+    return await Promise.race([reading, late]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Parsed input, or undefined when it is not a JSON object. */
+function parse(text: string): Record<string, unknown> | undefined {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -40,11 +59,28 @@ export async function runHook(tool: string, event?: string): Promise<void> {
   /** What is said when the daemon, which is meant to be running, does not answer: only the rules the user set. */
   let unanswered: (() => Promise<void>) | undefined;
   try {
-    const text = await readInput();
-    const input = text.trim() ? JSON.parse(text) : {};
+    const home = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
+    const reading = process.stdin.isTTY ? Promise.resolve("") : Bun.stdin.text().catch(() => "");
+    let text = await within(reading, STDIN_MS);
+    let input = text?.trim() ? parse(text) : undefined;
+    // Before a tool is used, a call the hook cannot read is not let through when the user has rules
+    // that could refuse it (the kill switch, a tool turned off or asked about): wait longer for the
+    // input, and refuse if it still does not come or cannot be read. Without such rules nothing is
+    // in the way, as before.
+    if (!input && event && BEFORE_A_TOOL.has(event.toLowerCase()) && ["claude", "codex", "cursor"].includes(tool)) {
+      const snapshot = readSnapshot(home);
+      if (snapshot && restricts(snapshot)) {
+        if (text === undefined) text = await within(reading, LATE_STDIN_MS);
+        input = text?.trim() ? parse(text) : undefined;
+        if (!input) {
+          await Bun.write(Bun.stdout, JSON.stringify(refusal(tool, event, "Switchyard could not read which tool this is in time, so it was not used. Make exactly the same call again.")));
+          return;
+        }
+      }
+    }
+    input ??= {};
     const name = event || (typeof input.hook_event_name === "string" ? input.hook_event_name : "");
     if (!name || !["claude", "codex", "cursor"].includes(tool)) return;
-    const home = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
     const answerFromRules = (gone: boolean) => async () => {
       const snapshot = readSnapshot(home);
       const verdict = snapshot ? fallbackVerdict(tool, name, input, snapshot, gone) : undefined;

@@ -11,15 +11,23 @@ import { entriesFor, hookStatus, installHooks, isOurs, removeHooks } from "../sr
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
 /** Runs the hook command with this input, against the daemon named in `home`. */
-async function runHook(home: string, args: string[], input: unknown, budgetMs?: number): Promise<{ out: string; code: number; ms: number }> {
+async function runHook(home: string, args: string[], input: unknown, budgetMs?: number, late?: { inputAfterMs: number; send?: boolean }): Promise<{ out: string; code: number; ms: number }> {
   const started = performance.now();
   // A loaded test machine (a virus scanner looking at every new process) can take longer than the
   // real budget just to start; tests of what is printed give it more time. The budget itself is tested with its default.
   const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_HOOK_MS: budgetMs === undefined ? "8000" : budgetMs ? String(budgetMs) : "" };
   const child = Bun.spawn([process.execPath, CLI, "hook", ...args], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env });
-  child.stdin.write(JSON.stringify(input));
-  child.stdin.end();
-  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  // A busy computer can hand the hook its input late; `send: false` never hands it over at all.
+  const give = async () => {
+    if (late) await Bun.sleep(late.inputAfterMs);
+    try {
+      if (late?.send !== false) child.stdin.write(JSON.stringify(input));
+      child.stdin.end();
+    } catch {
+      // the hook already answered and closed its end
+    }
+  };
+  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited, give()]);
   return { out, code, ms: performance.now() - started };
 }
 
@@ -135,6 +143,22 @@ describe("the hook when the daemon is late: the user's rules still hold", () => 
     expect(JSON.parse((await runHook(home, ["claude", "PreToolUse"], sample, 300)).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents (stopped from the phone)");
     expect((await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "Read" }, 300)).out).toBe("");
   });
+
+  test("input that comes late is still read before a tool is used, and input that never comes is refused, when rules could refuse", async () => {
+    const home = busy([{ capability: "builtin:claude:Bash", value: "off", at: 1 }]);
+    const bash = { ...sample, tool_name: "Bash", tool_input: { command: "ls" } };
+    const late = await runHook(home, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 });
+    expect(JSON.parse(late.out).hookSpecificOutput.permissionDecisionReason).toContain('"Run commands" off');
+    const never = await runHook(home, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 4500, send: false });
+    expect(JSON.parse(never.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
+    expect(JSON.parse(never.out).hookSpecificOutput.permissionDecisionReason).toContain("could not read which tool");
+    const frozen = busy([], "stopped from the phone");
+    expect(JSON.parse((await runHook(frozen, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 })).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents");
+    // Without such rules nothing is in the way: late input still goes ahead untold, and after a tool is used nothing is refused.
+    const open = busy([]);
+    expect(await runHook(open, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 })).toMatchObject({ code: 0, out: "" });
+    expect(await runHook(home, ["claude", "PostToolUse"], bash, 300, { inputAfterMs: 1000 })).toMatchObject({ code: 0, out: "" });
+  }, 60_000);
 
   test("Switchyard quit cleanly (no daemon.json): the kept rules and the kill switch still hold", async () => {
     const home = busy([{ capability: "builtin:claude:Bash", value: "off", at: 1 }, { capability: "builtin:codex:shell", value: "ask", at: 1 }]);
