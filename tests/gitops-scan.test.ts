@@ -65,6 +65,27 @@ describe("committing from the dialog", () => {
     expect(existsSync(ran)).toBe(false);
     expect(git(dir, "status", "--porcelain")).toBe("M a.txt");
   });
+
+  test("what changes after the files were looked through is looked through again, and the commit taken back", async () => {
+    const dir = repo();
+    // A hook stands in for an agent still writing in the folder: the file changes between the look and the commit.
+    writeFileSync(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\nprintf 'const token = "%s";\\n' "${TOKEN}" > a.txt\ngit add a.txt\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    const before = git(dir, "rev-parse", "HEAD");
+    await expect(commit(dir, ["a.txt"], { message: "Change it" })).rejects.toThrow(/Nothing was committed.*a\.txt \(line 1\).*taken back/);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(before);
+    // As it was: changed on the disk, not staged.
+    expect(git(dir, "status", "--porcelain")).toBe("M a.txt");
+    expect(git(dir, "diff", "--cached", "--name-only")).toBe("");
+  });
+
+  test("a clean commit is kept", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    const done = await commit(dir, ["a.txt"], { message: "Change it" });
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("Change it");
+    expect(done.branch).toBe("main");
+  });
 });
 
 describe("what a push looks through", () => {

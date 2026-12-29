@@ -253,6 +253,7 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
       if (found) throw new GitError(`Nothing was committed: the changes ${found}`);
     }
     result = name ? await commitBeside(info, name, message) : await commitHere(info, message, info.branch);
+    if (!name && !request.push) await checkMade(info, true);
   } else {
     // What the commit would hold is looked through before anything happens: before the branch is
     // made and the user switched to it, and before any hook runs.
@@ -260,6 +261,8 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
     if (found) throw new GitError(`Nothing was committed: the changes ${found}`);
     if (name) await must(info.root, ["git", "switch", "-c", name], "Could not create the branch");
     result = await commitHere(info, message, name || info.branch);
+    // A push looks through what it sends (below); a commit kept here is looked through now.
+    if (!request.push) await checkMade(info, false);
   }
   const branch = result.branch;
 
@@ -338,6 +341,28 @@ async function commitHere(info: RepoInfo, message: string, branch: string): Prom
   // --only commits exactly these paths, even if the user has other changes staged. The repository's hooks run, never skipped.
   await must(info.root, ["git", "--literal-pathspecs", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
   return { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
+}
+
+/**
+ * Looks through the commit commitHere just made, and takes it back when it holds a secret or could
+ * not be looked through. The files were looked through before (scanAside) and then staged again
+ * from the disk: an agent still at work in the folder may have changed them in between, and a hook
+ * may have added to them. Taken back, the files are as they were: changed on the disk, not staged.
+ */
+async function checkMade(info: RepoInfo, fromPhone: boolean): Promise<void> {
+  let found: string | undefined;
+  try {
+    found = await secretsFound(await (await scanner()).scanCommits(info.root, ["-1", "HEAD"]), fromPhone);
+  } catch (error) {
+    found = `could not be looked through for secrets (${String((error as Error)?.message ?? error)}).`;
+  }
+  if (!found) return;
+  const first = !(await run(info.root, ["git", "rev-parse", "--verify", "--quiet", "HEAD~1"])).ok;
+  const undone = await run(info.root, ["git", ...(first ? ["update-ref", "-d", "HEAD"] : ["reset", "-q", "--soft", "HEAD~1"])]);
+  if (undone.ok) await run(info.root, ["git", "--literal-pathspecs", "reset", "-q", "--", ...info.files]);
+  throw new GitError(undone.ok
+    ? `Nothing was committed: as they were committed, the changes ${found} The files changed after they were looked through; the commit was taken back.`
+    : `The commit was made, but as it was made the changes ${found} Taking it back failed: look at the last commit before it is pushed.`);
 }
 
 /** How long making the temporary checkout and the commit itself (hooks, signing) may take. */
