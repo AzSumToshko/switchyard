@@ -234,7 +234,7 @@ export class Toolbox {
    * it someone else. Any other caller holds the daemon's own token and names itself, proven by its
    * tools server's secret (see bind); its key is what keeps its browser apart from the others'.
    */
-  caller(who: "full" | { scope: string }, claim: CallerClaim = {}): Caller {
+  caller(who: "full" | { scope: string }, claim: CallerClaim = {}, owner = false): Caller {
     if (who !== "full") {
       const task = this.hub.get(who.scope);
       const roots = [task?.cwd, task?.worktree?.path, task?.worktree?.repo, task?.projectRoot].filter((folder): folder is string => Boolean(folder));
@@ -247,7 +247,7 @@ export class Toolbox {
     const cwd = typeof claim.cwd === "string" && claim.cwd ? claim.cwd : undefined;
     const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
-    return { key: `session-${id}`, label: `${claim.client || "An agent"}${where ? ` in ${where}` : ""}`, cwd, roots, client: claim.client };
+    return { key: `session-${id}`, label: `${claim.client || "An agent"}${where ? ` in ${where}` : ""}`, cwd, roots, client: claim.client, ...(owner ? { owner: true } : {}) };
   }
 
   /**

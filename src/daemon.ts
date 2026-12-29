@@ -2011,7 +2011,8 @@ function serve(): void {
             server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
             const call = path.match(/^\/tools\/call\/([\w-]+)$/);
             // The request's signal: a tools server that gives the call up (or ends) stops it here too.
-            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}, req.signal));
+            // Only the app proven by its proof is the owner (Caller.owner): the memory keeps what anyone else writes to its project.
+            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller, who === "full" && proven), body.args ?? {}, req.signal));
             if (path === "/tools/view" && !post) return json(toolbox.view());
             if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
             if (path === "/tools/frame" && !post) {
