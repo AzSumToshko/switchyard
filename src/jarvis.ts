@@ -410,7 +410,22 @@ function endTree(child: { pid: number; kill(): void }): void {
   else child.kill();
 }
 
-async function run(argv: string[], env: Record<string, string>, onLine: (line: string) => void, timeoutMs?: number, signal?: AbortSignal, cwd = APP_DIR, around: Record<string, string | undefined> = process.env): Promise<{ code: number; tail: string[] }> {
+/**
+ * What the speech service and uv are given of the daemon's own surroundings. People keep keys and
+ * passwords there, and the service runs packages that came with a voice or a model, so only names that
+ * are known to be needed go along: Windows' and Linux's own, the way to the internet, and for the service
+ * the graphics card's libraries and Linux's sound.
+ */
+const PLAIN = "systemroot|systemdrive|windir|comspec|os|path|pathext|temp|tmp|tmpdir|userprofile|username|home|homedrive|homepath|localappdata|appdata|programdata|programfiles|number_of_processors|processor_\\w+|lang|lc_\\w+|tz|xdg_\\w+|(http|https|all|no)_proxy|ssl_cert_(file|dir)";
+const only = (names: string) => {
+  const allowed = new RegExp(`^(${names})$`, "i");
+  return (env: Record<string, string | undefined> = process.env): Record<string, string | undefined> => Object.fromEntries(Object.entries(env).filter(([name]) => allowed.test(name)));
+};
+export const serviceSurroundings = only(`${PLAIN}|(curl|requests)_ca_bundle|cuda_\\w+|nvidia_\\w+|ld_library_path|(pulse|pipewire|alsa)_\\w+|dbus_session_bus_address`);
+/** For the part for the graphics card: no address to fetch from but the lock file's. */
+export const uvSurroundings = only(`${PLAIN}|uv_(cache_dir|python_install_dir|native_tls|system_certs|http_timeout)`);
+
+async function run(argv: string[], env: Record<string, string>, onLine: (line: string) => void, timeoutMs?: number, signal?: AbortSignal, cwd = APP_DIR, around = serviceSurroundings()): Promise<{ code: number; tail: string[] }> {
   if (signal?.aborted) throw new Error(INSTALL_STOPPED);
   const child = Bun.spawn(argv, { cwd, env: { ...around, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
   guard(child.pid, "voice install");
@@ -456,10 +471,6 @@ async function runForVoices(args: string[], timeoutMs: number, options: RunOptio
   if (code !== 0 && Date.now() - began >= timeoutMs) error = "it took too long";
   return { code, error: error || (code ? (tail.at(-1) ?? "").slice(0, 300) : "") };
 }
-
-/** What uv is given of the daemon's own surroundings when it makes the part for the graphics card: no key or token, and no other place to fetch from than the lock file's. */
-const FOR_UV = /^(systemroot|systemdrive|windir|comspec|os|path|pathext|temp|tmp|tmpdir|userprofile|home|homedrive|homepath|localappdata|appdata|programdata|programfiles|number_of_processors|processor_\w+|lang|lc_all|xdg_\w+|uv_cache_dir|uv_python_install_dir|(http|https|all|no)_proxy|ssl_cert_(file|dir))$/i;
-export const uvSurroundings = (env: Record<string, string | undefined> = process.env): Record<string, string | undefined> => Object.fromEntries(Object.entries(env).filter(([name]) => FOR_UV.test(name)));
 
 /** What the voices on the graphics card run in: several GB, set up when the first of them is downloaded and deleted with the last. */
 const cardPart: NonNullable<VoicesDeps["card"]> = {
@@ -512,7 +523,8 @@ export async function installVoice(config: VoiceConfig, status: InstallStatus, l
     step("python", "Setting up Python and the speech packages. The first time this downloads about 300 MB.");
     const timed = async (what: string, ms: number, argv: string[], onLine: (line: string) => void, extra: Record<string, string> = env) => {
       const began = Date.now();
-      const done = await run(argv, extra, onLine, ms, signal);
+      // uv keeps the user's own settings for it, which may be the only way to the internet from where they are.
+      const done = await run(argv, extra, onLine, ms, signal, APP_DIR, argv[0] === uv ? process.env : undefined);
       if (done.code !== 0 && Date.now() - began >= ms) throw new Error(tooLong(what, ms));
       return done;
     };
@@ -573,7 +585,7 @@ export async function sayOnce(config: VoiceConfig, text: string, lang: Lang, sig
   const script = writeServiceFiles();
   // --say=…, so a text that starts with a dash is still a text.
   const child = Bun.spawn([PYTHON, script, `--say=${text}`, "--lang", lang, "--models-dir", MODELS_DIR, ...speechArgs(config)], {
-    cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, signal,
+    cwd: APP_DIR, env: { ...serviceSurroundings(), PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, signal,
   });
   guard(child.pid, "voice");
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -595,7 +607,7 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
     const script = writeServiceFiles();
     const args = [PYTHON, script, "--models-dir", MODELS_DIR, ...listeningArgs(config), ...speechArgs(config), ...(muted ? ["--muted"] : [])];
     // HF_HUB_OFFLINE: the models are already here; the running service has no reason to go online.
-    const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+    const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...serviceSurroundings(), PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
     guard(child.pid, "voice");
     const pump = async (stream: ReadableStream<Uint8Array>, each: (line: string) => void) => {
       const reader = lineReader(each);

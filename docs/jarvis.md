@@ -50,8 +50,10 @@ only when it is whole and current. `voice/engines.py` speaks with them.
 
 Before a pack is loaded it is checked again (`packs.check`): every file that is code or settings by its
 sum, the weights by their size, and a file that is not in the list is refused with the whole pack. The
-process on the graphics card, which runs code that came with a model, gets only the environment variables
-it needs, so no token or key.
+speech service, which runs the package, and the process on the graphics card, which runs code that came with
+a model, get only the environment variables they need (`serviceSurroundings` in `src/jarvis.ts`,
+`surroundings` in `voice/engines.py`), so no token, key or password. A variable that a new library needs has
+to be added there. No pack may bring a library for ONNX Runtime to load.
 
 A voice on the graphics card also takes ordinary memory: 7.4 GB while GovorBG's loads. With less than 9 GB
 left to give out it is not begun, because the program that ends for want of memory could be any other.
