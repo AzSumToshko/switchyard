@@ -63,10 +63,10 @@ export interface ToolDef {
  * program on the screen, a folder, or the program a command starts.
  */
 export interface Scope {
-  kind: "site" | "app" | "folder" | "program";
-  /** The place itself: an origin, a program's name, a folder's full path, a program's name. */
+  kind: "site" | "app" | "folder" | "program" | "repo";
+  /** The place itself: an origin, a program's name, a folder's full path, a program's name, a GitHub repository (owner/name). */
   value: string;
-  /** In the words of an answer: "on github.com", "in Notepad", "in C:\\work", "for npm commands". */
+  /** In the words of an answer: "on github.com", "in Notepad", "in C:\\work", "for npm commands", "in acme/shop". */
   label: string;
   /** Tools that share answers for the place: all that act on the user's screen, or in their own browser. */
   family?: string;
@@ -92,6 +92,11 @@ export interface CallFacts {
    * act unasked too: open_for_user handing a file that may run to the program Windows has for it.
    */
   always?: boolean;
+  /**
+   * An answer for more than once covers only the call's place (`scope`): none for the whole tool is
+   * offered. Posting on GitHub as the user is one: an answer for any repository and any text is too much.
+   */
+  placeOnly?: boolean;
   /** What the call was judged on that its run keeps to, so nothing else is acted on in the moment between. */
   bind?: Bind;
 }
@@ -132,6 +137,8 @@ export interface Bind {
   restore?: { id: string; original: string; held: string };
   /** A pull request: the repository, and the branches from and into, as the user was asked about them. */
   pr?: { slug: string; head: string; base: string } | "unknown";
+  /** The GitHub repository (owner/name) a comment goes to, as the user was asked about it. */
+  repo?: string;
 }
 
 /**
