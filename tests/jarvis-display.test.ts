@@ -5,6 +5,7 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
 import * as config from "../src/config";
+import { answerAlone, speakable } from "../src/jarvis-words";
 import { Jarvis, brainRunner, normaliseReply, routeAction, type ApiCall, type BrainReply } from "../src/jarvis";
 import { Display, cardContent, webAddress, type Card } from "../src/jarvis-display";
 import { foundIn, lookupPrompt, type Found } from "../src/jarvis-lookup";
@@ -382,6 +383,14 @@ describe("a command from beginning to end", () => {
 describe("her window", () => {
   const cards = [1, 2, 3].map((id): Card => ({ ...card({ title: `Card ${id}` }), id, at: id }));
   const view = { rev: 5, open: true, at: 9, question: false, id: 3, cards };
+
+  test("a task's card, and what is said of it, begin with the answer and not with a notice of the agent's program", () => {
+    const output = '> **MCP server "Local Figma MCP" failed to start:** Its tools are unavailable in this session.\n> **MCP server "Other" needs you to sign in.**\n\nТрите имена са Мърка, Сомби и Луна.\n\n- **Мърка**: кратко';
+    expect(answerAlone(output)).toBe("Трите имена са Мърка, Сомби и Луна.\n\n- **Мърка**: кратко");
+    expect(speakable(output)).toStartWith("Трите имена са");
+    // A quotation that is the agent's own stays.
+    expect(answerAlone("> To be or not to be\n\nis the line.")).toBe("> To be or not to be\n\nis the line.");
+  });
 
   test("shows the card she put up, the one turned to, and the new one when another comes", () => {
     expect(shownCard(view, null)).toMatchObject({ card: { id: 3 }, index: 2, count: 3 });

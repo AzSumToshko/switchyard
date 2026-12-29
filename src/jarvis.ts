@@ -26,7 +26,7 @@ import { KeptBrains, type BrainStarter } from "./jarvis-brain";
 import { Display, cardContent, type Card, type CardContent } from "./jarvis-display";
 import { LOOKUP_SCHEMA, foundIn, lookupPrompt, type Found } from "./jarvis-lookup";
 import { drastic, mediaOf, pageOf } from "./jarvis-open";
-import { activeTasks, confirmation, corrected, expectedNames, greeting, instant, instantAnswer, isStop, moreThanYes, nameIn, namesOf, notRunning, plain, waitingSentence, wordsOf, type InstantKind, type Lang } from "./jarvis-words";
+import { activeTasks, answerAlone, confirmation, corrected, expectedNames, greeting, instant, instantAnswer, isStop, moreThanYes, nameIn, namesOf, notRunning, plain, waitingSentence, wordsOf, type InstantKind, type Lang } from "./jarvis-words";
 import { Memory, memoryRequest, type MemoryRequest } from "./jarvis-memory";
 import { Reminders, Spokesman, quietNow, reminderIn, spokenTime, type News } from "./jarvis-reminders";
 import { Signals } from "./jarvis-signals";
@@ -2645,7 +2645,7 @@ export class Jarvis {
   ended(task: { id: string; title: string; status: string; agent?: string; output?: string; error?: string }): void {
     if (!this.toShow.delete(task.id) || this.config.display === false || !this.config.enabled) return;
     const failed = task.status !== "done";
-    const content = cardContent({ title: task.title, text: (failed ? task.error : task.output) || task.output || task.error });
+    const content = cardContent({ title: task.title, text: (failed ? task.error : answerAlone(task.output)) || answerAlone(task.output) || task.error });
     if (!content) return;
     // A window that comes up by itself is a notice like any other: in the quiet hours only while they are still there. "Show me" brings it.
     const quiet = quietNow(this.config.quiet_from, this.config.quiet_to, new Date()) && Date.now() - this.hereAt >= STILL_THERE_MS;

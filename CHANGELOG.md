@@ -28,6 +28,9 @@
 - With the voice check on and no voice learned, no spoken yes could ever count, and nothing said why.
   Now she says so and opens the place to learn it.
 - A phone that writes to her sees the same cards in the answer.
+- When she asks whether to start a task, she says it in your language and in fewer words.
+- Her 3D picture is made in the background. A page with it no longer stands still at its start, for
+  seconds on a busy computer.
 
 ## 0.23.5
 

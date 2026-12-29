@@ -15,12 +15,15 @@ export function plain(text: unknown, max = 80): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
+/** An agent's answer without what its program put before it: that one of the user's MCP servers did not start is no part of the answer. */
+export const answerAlone = (text: unknown): string => String(text ?? "").replace(/^(?:\s*> \*\*MCP server [^\n]*(?:\n|$))+\s*/, "");
+
 /**
  * An agent's written answer as something to say: no code, addresses, tables or Markdown marks,
  * and no more than a few whole sentences. Empty when nothing sayable is left.
  */
 export function speakable(text: unknown, max = 400): string {
-  const said = String(text ?? "")
+  const said = answerAlone(text)
     .replace(/```[\s\S]*?(```|$)/g, " ") // a block of code is looked at, not listened to
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
