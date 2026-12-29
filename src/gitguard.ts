@@ -117,8 +117,9 @@ export function filterGuardSync(cwd: string, env: Record<string, string | undefi
 // The editor reads a repository many times a second (a file's text at HEAD, the status), and
 // listing the filters doubled what each read cost. So the list may be kept, for as long as nothing
 // git would read it from has changed: every config file a repository at or above the folder could
-// have, compared by its whole text, and the GIT_ settings of the environment. A config that pulls
-// in another file (include, includeIf) is never kept, since that file could change unseen.
+// have, compared by its whole text, the files the GIT_ settings of the environment name (GIT_DIR,
+// GIT_COMMON_DIR, GIT_CONFIG), and those settings themselves. A config that pulls in another file
+// (include, includeIf) is never kept, since that file could change unseen.
 
 /** Lists kept, by what they were read from (configKey). */
 const kept = new Map<string, string>();
@@ -167,6 +168,19 @@ export function configKey(cwd: string, env: Record<string, string | undefined>):
     const common = textOf(join(dir, "commondir"))?.trim();
     return !common || common === "\0folder" || (add(join(resolve(dir, common), "config")) && add(join(resolve(dir, common), "config.worktree")));
   };
+  // A git folder named in the environment is read instead of the one found from cwd, and a shared
+  // one beside it; GIT_CONFIG names the file git config reads. Their text is in the key, not only
+  // their names: what they hold can change while the names stay.
+  const named = (name: string) => {
+    const value = Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
+    return value ? resolve(cwd, value) : undefined;
+  };
+  const gitDir = named("GIT_DIR");
+  if (gitDir && !gitFolder(gitDir)) return undefined;
+  const commonDir = named("GIT_COMMON_DIR");
+  if (commonDir && !(add(join(commonDir, "config")) && add(join(commonDir, "config.worktree")))) return undefined;
+  const configFile = named("GIT_CONFIG");
+  if (configFile && !add(configFile)) return undefined;
   for (let at = resolve(cwd); ; at = dirname(at)) {
     // The folder itself as a bare repository: git takes it for one only with a HEAD.
     if (existsSync(join(at, "HEAD")) && !gitFolder(at)) return undefined;
@@ -182,7 +196,8 @@ export function configKey(cwd: string, env: Record<string, string | undefined>):
     }
     if (dirname(at) === at) break;
   }
-  return `${Bun.hash(parts.join("\0\0"))}:${parts.length}`;
+  // SHA-256 of the whole: two different sets of configs must never share a key.
+  return `${new Bun.CryptoHasher("sha256").update(parts.join("\0\0")).digest("hex")}:${parts.length}`;
 }
 
 /**

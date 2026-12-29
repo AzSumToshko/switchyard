@@ -556,4 +556,31 @@ describe("the list of filters kept between reads", () => {
     writeFileSync(config, `${text}[includeIf "gitdir:x/"]\n\tpath = ../more.cfg\n`);
     expect(configKey(root, env())).toBeUndefined();
   });
+
+  test("the git folder the environment names is read for the key, not only its name; the key is a SHA-256", () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-kept-dir-"));
+    git(root, "init", "-q", "-b", "main");
+    const elsewhere = mkdtempSync(join(tmpdir(), "switchyard-kept-other-"));
+    git(elsewhere, "init", "-q", "-b", "main");
+    const named = { ...env(), GIT_DIR: join(elsewhere, ".git") };
+    const key = configKey(root, named);
+    expect(key).toMatch(/^[0-9a-f]{64}:\d+$/);
+    // The named folder's config changes, the names do not: the key changes.
+    git(elsewhere, "config", "filter.x.clean", "y");
+    expect(configKey(root, named)).not.toBe(key);
+    // So it does for a shared folder named by GIT_COMMON_DIR, and a file named by GIT_CONFIG.
+    const common = { ...env(), GIT_COMMON_DIR: join(elsewhere, ".git") };
+    const before = configKey(root, common);
+    git(elsewhere, "config", "filter.z.smudge", "w");
+    expect(configKey(root, common)).not.toBe(before);
+    const file = join(elsewhere, "extra.cfg");
+    writeFileSync(file, "[core]\n\tbare = false\n");
+    const withFile = { ...env(), GIT_CONFIG: file };
+    const first = configKey(root, withFile);
+    writeFileSync(file, "[filter \"q\"]\n\tclean = x\n");
+    expect(configKey(root, withFile)).not.toBe(first);
+    // A named config that pulls in another file is never kept.
+    writeFileSync(file, "[include]\n\tpath = more.cfg\n");
+    expect(configKey(root, withFile)).toBeUndefined();
+  });
 });
