@@ -896,6 +896,36 @@ export function findTarget(config: Config, name: string | undefined, health?: (i
   throw new CustomModelError(`No custom model is called "${wanted}". Set up: ${all.map(([id, model]) => `${id} (${model.models.join(", ") || "no model chosen"})`).join("; ")}.`);
 }
 
+/**
+ * How much a question to one of the user's own models may be, by who asks. The app keeps the
+ * generous limits. Anyone else (a worker's token, or a program that holds the daemon's) gets a
+ * shorter question and a shorter answer: each one occupies the user's model server, and a
+ * question that a long answer is asked for can keep it busy for minutes.
+ */
+export const ASK_LIMITS = {
+  app: { prompt: 100_000, system: 20_000, maxTokens: 32_000 },
+  other: { prompt: 40_000, system: 8_000, maxTokens: 4_096 },
+} as const;
+
+/**
+ * A question to a custom model (/custom-models/ask) as it is sent: the model it names, the prompt,
+ * the instructions and how long an answer may be. The app's are cut to its limits as before; a
+ * question from anyone else that is too long is refused, so it is not answered from half of it.
+ */
+export function askRequest(body: { model?: unknown; prompt?: unknown; system?: unknown; maxTokens?: unknown }, fromApp: boolean): { model: string | undefined; prompt: string; system: string | undefined; maxTokens: number } {
+  const limits = fromApp ? ASK_LIMITS.app : ASK_LIMITS.other;
+  const prompt = String(body.prompt ?? "");
+  const system = typeof body.system === "string" && body.system.trim() ? body.system : undefined;
+  if (!fromApp && prompt.length > limits.prompt) throw new CustomModelError(`A question from an agent or a program may be at most ${limits.prompt.toLocaleString("en-US")} characters long. Make it shorter.`);
+  if (!fromApp && system && system.length > limits.system) throw new CustomModelError(`The instructions with a question from an agent or a program may be at most ${limits.system.toLocaleString("en-US")} characters long.`);
+  return {
+    model: typeof body.model === "string" ? body.model : undefined,
+    prompt: prompt.slice(0, limits.prompt),
+    system: system?.slice(0, limits.system),
+    maxTokens: Math.min(Math.max(Math.round(Number(body.maxTokens) || 2048), 16), limits.maxTokens),
+  };
+}
+
 /** Sends one prompt to a custom model and returns its answer. */
 export async function askModel(config: Config, name: string | undefined, prompt: string, options: CompleteOptions & { health?: (id: string) => Health } = {}): Promise<Completion & { id: string; model: string; label: string }> {
   const text = prompt.trim();

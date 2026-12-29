@@ -8,7 +8,7 @@ import { SettingError, changeSettings, describeChanges, settingsView } from "./s
 import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
 import { storage } from "./storage";
 // Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
-import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, forgetMovedKeys, formEndpoint, hasKey, newId, readForm, sameServer, setKey, testEndpoint } from "./custom";
+import { CustomHealth, CustomModelError, askModel, askRequest, describe as describeCustom, findTarget, forgetMovedKeys, formEndpoint, hasKey, newId, readForm, sameServer, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
@@ -754,7 +754,8 @@ function serve(): void {
     hub.setConfig(config);
     return dropMovedKeys(current);
   };
-  const customRoute = async (path: string, body: any): Promise<unknown> => {
+  /** `fromApp`: the question comes from the app itself, which keeps the larger limits (askRequest). */
+  const customRoute = async (path: string, body: any, fromApp = false): Promise<unknown> => {
     const current = hub.getConfig();
     const models = { ...(current.custom_models ?? {}) };
     const id = typeof body.id === "string" && body.id ? body.id : undefined;
@@ -808,11 +809,8 @@ function serve(): void {
       return result;
     }
     if (path === "/custom-models/ask") {
-      const answer = await askModel(current, typeof body.model === "string" ? body.model : undefined, String(body.prompt ?? ""), {
-        system: typeof body.system === "string" && body.system.trim() ? body.system.slice(0, 20_000) : undefined,
-        maxTokens: Math.min(Math.max(Math.round(Number(body.maxTokens) || 2048), 16), 32_000),
-        health: (one) => customHealth.get(one),
-      });
+      const asked = askRequest(body, fromApp);
+      const answer = await askModel(current, asked.model, asked.prompt, { system: asked.system, maxTokens: asked.maxTokens, health: (one) => customHealth.get(one) });
       return { answer: answer.text, id: answer.id, model: answer.model, label: answer.label, ms: answer.ms };
     }
     throw new RoutingError("not found");
@@ -1454,10 +1452,23 @@ function serve(): void {
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   /**
    * A question to one of the user's own models is open to every holder of the token and to workers
-   * (the ask tool), and each one occupies the user's model server. So each caller gets its share: a
-   * worker on its own, everything else that holds the token together. The app is not counted.
+   * (the ask tool), and each one occupies the user's model server. So each caller gets its share:
+   * everything that holds the token together, and each worker on its own, a smaller one, with all
+   * the workers together held to one more share, so a worker that delegates cannot multiply its
+   * own. The app is not counted.
    */
   const asking = new RateLimit(40, 10 * 60_000, 3);
+  const workerAsking = new RateLimit(20, 10 * 60_000, 2);
+  const allWorkersAsking = new RateLimit(60, 10 * 60_000, 4);
+  /** Counts a question from a caller other than the app; what to call when it is done, or undefined when it is over its share. */
+  const takeAsk = (who: "full" | { scope: string }): (() => void) | undefined => {
+    if (who === "full") return asking.take("token");
+    const own = workerAsking.take(who.scope);
+    if (!own) return undefined;
+    const all = allWorkersAsking.take("workers");
+    if (!all) { own(); return undefined; }
+    return () => { own(); all(); };
+  };
   // How often a caller other than the app may fill in the New Task form: once in ten seconds.
   const drafting = new RateLimit(1, 10_000);
   /**
@@ -1985,8 +1996,8 @@ function serve(): void {
           if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
           if (path.startsWith("/custom-models/") && post) {
             server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
-            if (path !== "/custom-models/ask" || proven) return json(await customRoute(path, body));
-            const done = asking.take(who === "full" ? "token" : `task:${who.scope}`);
+            if (path !== "/custom-models/ask" || proven) return json(await customRoute(path, body, proven));
+            const done = takeAsk(who);
             if (!done) return json({ error: "Too many questions to your own models in a short time. Wait a few minutes, then ask again." }, 429);
             try {
               return json(await customRoute(path, body));

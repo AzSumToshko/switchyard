@@ -830,6 +830,41 @@ permissions = "allow"
     }
   });
 
+  test("a question from an agent or a program is shorter, gets a shorter answer, and each worker has a smaller share (round 11)", async () => {
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${info.port}${path}`, { method: "POST", headers: { "x-switchyard-token": info.token, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const asked = () => { const sent = openai.requests.filter((one) => one.method === "POST").at(-1)!.body; return sent.max_output_tokens ?? sent.max_tokens; };
+    // A program holding the daemon's token: the answer it asks for is cut to 4,096 tokens, and a
+    // question over 40,000 characters is refused, not answered from part of it.
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready.", maxTokens: 32_000 })).status).toBe(200);
+    expect(asked()).toBe(4096);
+    const long = await post("/custom-models/ask", { model: "homelab-qwen", prompt: "x".repeat(40_001) });
+    expect(long.status).toBe(400);
+    expect(((await long.json()) as any).error).toMatch(/at most 40,000 characters/);
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready.", system: "s".repeat(8_001) })).status).toBe(400);
+    // The app itself keeps its limits.
+    const { owner } = (await (await post("/owner/session", {})).json()) as { owner: string };
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready.", maxTokens: 32_000 }, { "x-switchyard-owner": owner })).status).toBe(200);
+    expect(asked()).toBe(32_000);
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "x".repeat(40_001) }, { "x-switchyard-owner": owner })).status).toBe(200);
+
+    // A worker, with its scoped token: the same limits, and twenty questions in ten minutes.
+    const manager = (await call("POST", "/tasks", { cwd: home, manager: "you", agent: "claude", title: "Lead", prompt: "FAKE mcp" })) as Task;
+    let done = manager;
+    for (const end = Date.now() + 60_000; !["done", "failed"].includes(done.status) && Date.now() < end; await Bun.sleep(100)) done = await call("GET", `/tasks/${manager.id}`);
+    const env = Object.fromEntries((JSON.parse(done.output.trim())[0].env as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
+    const worker = { "x-switchyard-token": env.SWITCHYARD_TOKEN!, "x-switchyard-scope": env.SWITCHYARD_SCOPE! };
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "x".repeat(40_001) }, worker)).status).toBe(400);
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready.", maxTokens: 32_000 }, worker)).status).toBe(200);
+    expect(asked()).toBe(4096);
+    const statuses: number[] = [];
+    for (let i = 0; i < 20; i++) statuses.push((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready." }, worker)).status);
+    // Two were asked already (the refused one counts too): eighteen more, then no more for now.
+    expect(statuses.slice(0, 18).every((status) => status === 200)).toBe(true);
+    expect(statuses.slice(18)).toEqual([429, 429]);
+    // Its share is its own: a program holding the daemon's token still has its.
+    expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready." })).status).toBe(200);
+  });
+
   test("turning one off and removing it, with its key", async () => {
     await call("POST", "/custom-models/enable", { id: "homelab-qwen", enabled: false });
     expect((await call("GET", "/agents")).find((a: any) => a.id === "homelab-qwen")).toMatchObject({ enabled: false, available: false });
