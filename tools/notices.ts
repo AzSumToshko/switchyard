@@ -20,7 +20,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { GRAMMAR_PACKAGES, pageEntrypoints } from "../ui/build";
-import { DAEMON_ENTRY, noDevtools } from "./lib/daemon-bundle";
+import { DAEMON_ENTRIES, noDevtools } from "./lib/daemon-bundle";
 
 const root = join(import.meta.dir, "..");
 const OUT = join(root, "THIRD-PARTY-NOTICES.txt");
@@ -248,7 +248,7 @@ async function bundledPackageDirs(): Promise<Map<string, Set<string>>> {
     }
   };
   // The same settings as tools/build-daemon.ts and ui/build.ts, without writing anything.
-  await collect("daemon", { entrypoints: [DAEMON_ENTRY], target: "bun", minify: true, plugins: [noDevtools] });
+  await collect("daemon", { entrypoints: DAEMON_ENTRIES, target: "bun", minify: true, plugins: [noDevtools] });
   const pages = pageEntrypoints();
   await collect("interface", { entrypoints: [...pages.desktop, pages.phone], target: "browser", minify: true, define: { "process.env.NODE_ENV": JSON.stringify("production") } });
   for (const pkg of new Set(["web-tree-sitter", ...Object.values(GRAMMAR_PACKAGES)])) {

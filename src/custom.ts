@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, claudeUpdateEnv, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
-import { hideAlso, redact } from "./reportkit";
+import { hideAlso, redact, shareKnown } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
 /** A request the caller got wrong, or a server that cannot be used; reported back as a 400 with the message. */
@@ -263,6 +263,7 @@ hideAlso((text) => {
   for (const key of Object.values(cached?.keys ?? {})) if (key.length >= 8 && text.includes(key)) text = text.split(key).join("[redacted]");
   return text;
 }, "custom-models");
+shareKnown("custom-models", () => Object.values(cached?.keys ?? {}).filter((key) => key.length >= 8).map((value) => ({ value })));
 
 /**
  * Stores, replaces or (with an empty key) removes an endpoint's key. Only that entry changes: the

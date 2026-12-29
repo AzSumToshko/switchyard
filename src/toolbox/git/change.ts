@@ -14,7 +14,7 @@ import { FLOW } from "../../gitops";
 import { redact } from "../../reportkit";
 import { slug, ToolError, type Caller, type ToolResult } from "../outputs";
 import { answer, currentBranch, cutLine, git, gitFailure, gitMust, pathsOf, REPO_DATA, repoOf, revArg, secretLookingFile, trackedChanges, untrackedCount, validBranch } from "./run";
-import { holdsSecret, scanCommits, scanStaged, unreadableList, whereFound } from "./scan";
+import { scanCommits, scanStaged, textHolds, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[], max = 10) => `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
 
@@ -69,7 +69,7 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   const message = String(args.message ?? "").replace(/\r\n/g, "\n").trim();
   if (!message) throw new ToolError("Give a message: a commit without one is refused.");
   if (message.length > 20_000) throw new ToolError("The message is longer than 20000 characters.");
-  if (holdsSecret(message)) throw new ToolError("The commit message looks like it holds a secret (a token, a key or a password). Nothing was committed; write it without that.");
+  if (await textHolds(message, "", caller.signal)) throw new ToolError("The commit message looks like it holds a secret (a token, a key or a password). Nothing was committed; write it without that.");
   const staged = await stagedNames(repo.root);
   if (!staged.length) throw new ToolError("Nothing is staged, so there is nothing to commit. git_stage adds files first; git_status shows what changed.");
   const named = (await stagedNames(repo.root, true)).filter(secretLookingFile);
@@ -86,11 +86,16 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   const ran = await git(repo.cwd, ["commit", "-q", "--cleanup=strip", "-F", "-"], { input: `${message}\n`, timeoutMs: 300_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "The commit failed");
   // A hook may have staged more on the way (a formatter, a generated file): the commit made is looked through as well.
-  const afterHooks = await scanCommits(repo.root, ["-1", "HEAD"], caller.signal);
-  if (afterHooks.hits.length || afterHooks.unreadable.length || afterHooks.tooLarge) {
+  // A look that could not finish counts as one that found something: the commit is taken back.
+  let unfinished: string | undefined;
+  const afterHooks = await scanCommits(repo.root, ["-1", "HEAD"], caller.signal).catch((error: unknown) => {
+    unfinished = String((error as Error)?.message ?? error);
+    return { hits: [], unreadable: [], tooLarge: false, commits: 1 };
+  });
+  if (unfinished || afterHooks.hits.length || afterHooks.unreadable.length || afterHooks.tooLarge) {
     const root = !(await git(repo.cwd, ["rev-parse", "--verify", "-q", "HEAD~1"], { reading: true, timeoutMs: 10_000 })).ok;
     const undone = await git(repo.cwd, root ? ["update-ref", "-d", "HEAD"] : ["reset", "-q", "--soft", "HEAD~1"], { timeoutMs: 60_000 });
-    const what = afterHooks.hits.length ? `looks like it holds a secret in ${whereFound(afterHooks)}` : afterHooks.tooLarge ? "is too large to look through for secrets" : `has files that cannot be looked through for secrets: ${unreadableList(afterHooks)}`;
+    const what = unfinished ? `could not be looked through for secrets (${unfinished})` : afterHooks.hits.length ? `looks like it holds a secret in ${whereFound(afterHooks)}` : afterHooks.tooLarge ? "is too large to look through for secrets" : `has files that cannot be looked through for secrets: ${unreadableList(afterHooks)}`;
     throw new ToolError(`Refused: the repository's hooks changed what was committed, and the commit ${what}. ${undone.ok ? "The commit was taken back; its changes are staged, as the hooks left them." : "Taking it back failed: ask the user to look at the last commit before anything is pushed."}`);
   }
   const made = await gitMust(repo.cwd, ["log", "-1", "--format=%h%x1f%s", "--shortstat"], "Git could not read the commit", { reading: true });

@@ -233,8 +233,8 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   // Deleting such a file is not refused: that takes it out of the repository.
   const named = info.files.filter((file) => secretLookingFile(file) && lstatSync(join(info.root, file), { throwIfNoEntry: false }) !== undefined);
   if (named.length) throw new GitError(`Nothing was committed: ${named.slice(0, 10).join(", ")} ${named.length === 1 ? "looks like a file" : "look like files"} of secrets (.env, a key or certificate, credentials). Keep ${named.length === 1 ? "it" : "them"} out of the repository with .gitignore; a template without values can be named .env.example.`);
-  const { holdsSecret, scanOutgoing } = await scanner();
-  if (holdsSecret(message)) throw new GitError("Nothing was committed: the message looks like it holds a secret (a token, a key or a password). Write it without that.");
+  const { textHolds, scanOutgoing } = await scanner();
+  if (await textHolds(message)) throw new GitError("Nothing was committed: the message looks like it holds a secret (a token, a key or a password). Write it without that.");
 
   const name = request.newBranch?.trim();
   if (name && (!/^[\w./-]+$/.test(name) || name.startsWith("-") || !(await run(info.root, ["git", "check-ref-format", "--branch", name])).ok)) throw new GitError("That branch name is not valid.");

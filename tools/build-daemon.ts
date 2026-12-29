@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build as buildInterface } from "../ui/build";
-import { DAEMON_ENTRY, noDevtools } from "./lib/daemon-bundle";
+import { DAEMON_ENTRIES, noDevtools } from "./lib/daemon-bundle";
 
 const root = join(import.meta.dir, "..");
 const outDir = join(root, "app", "binaries");
@@ -23,7 +23,7 @@ if (!existsSync(apk)) writeFileSync(apk, "");
 await buildInterface();
 
 const result = await Bun.build({
-  entrypoints: [DAEMON_ENTRY],
+  entrypoints: DAEMON_ENTRIES,
   minify: true,
   target: "bun",
   compile: { target: "bun-windows-x64", outfile },

@@ -113,6 +113,7 @@ export interface SecretsService {
   resolveForEnv(caller: Caller, name: string, purpose: string, into?: TypedInto): Promise<string>;
   /** Hides every value in use, also ones used after this was called. */
   redactor(): (text: string) => string;
+  knownValues(): { name: string; value: string }[];
 }
 
 const ALLOW_ONCE = "Allow once";
@@ -240,6 +241,11 @@ export class SecretsBroker implements SecretsService {
 
   redactor(): (text: string) => string {
     return this.redact.clean;
+  }
+
+  /** The values hidden by redactor(), each with its name: for the commit scan's worker (shareKnown). */
+  knownValues(): { name: string; value: string }[] {
+    return this.redact.entries();
   }
 
   // ---- what an agent may use ----

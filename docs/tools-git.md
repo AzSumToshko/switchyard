@@ -66,7 +66,13 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   value of six characters or more after a secret's name counts as written down unless it is code
   that names where the value comes from (a name, `process.env.X`, a call); in a settings file
   (`.yml`, `.properties`, `.json`, `.netrc`…), after a flag or in a connection string, a bare word
-  counts too. A file kept by Git LFS is read
+  counts too, and so it does in a script or build file (`.sh`, `.bat`, `.ps1`, `Makefile`,
+  `Dockerfile`) unless the shell puts it in (`$X`, `$(cmd)`, `%1`). Every string after the first
+  part of a secret's value is looked at too: a default (`process.env.PW || "x"`), a choice, an
+  argument or a list's item that looks made up of random letters and digits. The reading is done
+  in a worker of its own (`judge.ts`, `scanworker.ts`, started by `offthread.ts`), so a large
+  change does not hold up the daemon; a worker that fails, runs out of time or is cancelled
+  refuses the commit. A file kept by Git LFS is read
   from the repository's LFS store (`.git/lfs/objects`) by the same rules, and refused when its file
   is not there. A staged change over 16 MB is refused as too large to look through. The commit the hooks leave is looked through again, and taken back (its changes stay
   staged) when it holds a secret.

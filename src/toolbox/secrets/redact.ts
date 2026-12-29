@@ -112,6 +112,11 @@ export class Redactor {
     this.values.set(value, { name, forms, squeezed: [...new Set(forms.map((form) => form.replace(BREAK, "")))].filter((form) => form.length >= MIN_VALUE) });
   }
 
+  /** The values held, each with its name. */
+  entries(): { name: string; value: string }[] {
+    return [...this.values].map(([value, { name }]) => ({ name, value }));
+  }
+
   readonly clean = (text: string): string => {
     if (!this.values.size || typeof text !== "string" || text.length < MIN_VALUE) return text;
     const ranges: Range[] = [];

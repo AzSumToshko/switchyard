@@ -3,7 +3,7 @@
 // agent's browser, a request, a program's environment) and is hidden from every answer. The rules
 // are in broker.ts, the hiding in redact.ts, the storage in credman.ts.
 import { z } from "zod";
-import { hideAlso } from "../../reportkit";
+import { hideAlso, shareKnown } from "../../reportkit";
 import { httpRequest, refuseNear } from "../misc";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { placed, siteScope } from "../scopes";
@@ -223,6 +223,7 @@ export const area: ToolArea = {
     const broker = secretsOf(box);
     box.redact = broker.redactor();
     hideAlso(broker.redactor());
+    shareKnown("secrets", () => broker.knownValues());
     box.onTaskEnd((key) => broker.endTask(key));
   },
   route,
