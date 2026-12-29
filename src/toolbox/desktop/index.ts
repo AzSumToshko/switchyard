@@ -8,7 +8,8 @@ import { appFacts } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
-import { clicksRun, privateWindow, typingRuns } from "./sensitive";
+import { chord, opensCode } from "./keys";
+import { OFFICE_CODE_WORDS, clicksRun, isOffice, privateWindow, typingRuns } from "./sensitive";
 import type { WindowInfo } from "./protocol";
 import { DesktopService, windowId } from "./service";
 
@@ -93,6 +94,25 @@ const onUsersScreen = (box: Toolbox, caller: Caller) => desktopService(box).mode
  * not allowed by default.
  */
 type Reach = "keys" | "clicks" | undefined;
+
+/**
+ * A call in an Office window that reaches its macros, where code is written and run in the
+ * program's own process: alt+f11 (the Visual Basic editor) or alt+f8 (the list of macros), or a
+ * menu entry or button named for them (Developer > Visual Basic, View Code, Macros). An answer
+ * given for working in Excel does not cover it: it is a command there.
+ */
+export function reachesMacros(window: Pick<WindowInfo, "process">, args: Record<string, unknown>): boolean {
+  if (!isOffice(window)) return false;
+  const keys = Array.isArray(args.keys) ? args.keys : [args.keys];
+  const code = (one: unknown) => {
+    try {
+      return typeof one === "string" && opensCode(chord(one));
+    } catch {
+      return false;
+    }
+  };
+  return keys.some(code) || [args.target, args.menu, args.choose].some((text) => typeof text === "string" && OFFICE_CODE_WORDS.test(text));
+}
 export const screenFacts = (reach: (args: Record<string, unknown>) => Reach) => async (box: Toolbox, caller: Caller, args: Record<string, unknown>) => {
   if (!onUsersScreen(box, caller)) return undefined;
   const how = reach(args);
@@ -105,7 +125,7 @@ export const screenFacts = (reach: (args: Record<string, unknown>) => Reach) => 
   if (!window) return { shellLike: how !== undefined, target: "unknown", about: `The window could not be told${how ? `; what is ${how === "keys" ? "typed" : "clicked"} may run as a command` : ""}.` };
   const target = `${window.hwnd}|${window.pid}`;
   if (privateWindow(window)) return { shellLike: how !== undefined, target, bind: { window: window.hwnd } };
-  const commands = how === "keys" ? typingRuns(window) : how === "clicks" ? clicksRun(window) : false;
+  const commands = how === undefined ? false : (how === "keys" ? typingRuns(window) : clicksRun(window)) || reachesMacros(window, args);
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
   const file = (window.path || window.process).toLowerCase();
   const name = program.length > 24 ? `${program.slice(0, 23)}…` : program;

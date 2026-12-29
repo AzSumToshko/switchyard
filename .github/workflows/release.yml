@@ -544,6 +544,22 @@ jobs:
           (cd release && sha256sum -b -- *) > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" release/SHA256SUMS
           cat release/SHA256SUMS
+      # What is released, and nothing else: the installer and its signature, the Android app,
+      # latest.json, the notices and SHA256SUMS, which lists every other one. Their names are ones
+      # GitHub keeps as they are, so the list (assets.txt) is what the release must hold when it is
+      # published: Make the release compares the two. Only reads release/.
+      - name: The release holds its files and no others
+        shell: bash
+        run: |
+          (cd release && ls -1A) | LC_ALL=C sort > "$RUNNER_TEMP/assets.txt"
+          [ "$(grep -c -- '-setup\.exe$' "$RUNNER_TEMP/assets.txt")" = 1 ] || { echo "::error::Expected one installer in the release."; exit 1; }
+          setup=$(grep -- '-setup\.exe$' "$RUNNER_TEMP/assets.txt")
+          printf '%s\n' "$setup" "$setup.sig" Switchyard.apk latest.json THIRD-PARTY-NOTICES.txt SHA256SUMS | LC_ALL=C sort > "$RUNNER_TEMP/wanted.txt"
+          diff "$RUNNER_TEMP/wanted.txt" "$RUNNER_TEMP/assets.txt" || { echo "::error::The release folder holds other files than the release's own (above: < missing, > extra)."; exit 1; }
+          if grep -vE '^[A-Za-z0-9._-]+$' "$RUNNER_TEMP/assets.txt"; then echo "::error::A file's name has a character GitHub would change."; exit 1; fi
+          sed -E 's/^[0-9a-f]{64} [ *]//' release/SHA256SUMS | LC_ALL=C sort > "$RUNNER_TEMP/summed.txt"
+          grep -vx SHA256SUMS "$RUNNER_TEMP/assets.txt" | diff - "$RUNNER_TEMP/summed.txt" || { echo "::error::SHA256SUMS does not list exactly the other files."; exit 1; }
+          (cd release && sha256sum -c --strict --quiet SHA256SUMS)
       # What the provenance is recorded for: the installer and the Android app as released, and the
       # daemon as signed into the installer (by the SHA-256 the sign job gave). After installing,
       # `gh attestation verify <file> --repo <this repository>` says which run built it.
@@ -578,25 +594,45 @@ jobs:
           highest=$( { gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ "$highest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
           echo "Highest version released: $highest; latest: $latest"
-          # Releases are immutable once published. gh makes a release with files as a draft, uploads
-          # them, then publishes it. Run again after a failed publish, a draft is already there: its
-          # files and text are replaced, and it is published. A published one cannot be changed.
-          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [ "$draft" != "true" ]; then
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$GITHUB_REF_NAME is not a version tag."; exit 1; }
+          # Every release of this tag, drafts too (a token that may write sees them), as "<id> <draft>".
+          releases() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | \"\\(.id) \\(.draft)\""; }
+          # Releases are immutable once published. A release of this tag that is there before this run
+          # makes one was made by someone or something else: published, it would carry whatever was put
+          # in it, an installer of anyone's included (round 13). So this run publishes only a draft it
+          # made itself, and any other stops it; the owner looks at that one and deletes it by hand.
+          # Run again after a failed publish, this run's draft is such a one too.
+          before=$(releases)
+          if [ -n "$before" ]; then
+            if grep -q ' false$' <<< "$before"; then
               echo "::error::$GITHUB_REF_NAME is already published, and a published release cannot be changed. Nothing was uploaded. To fix it, release a new version."
-              exit 1
+            else
+              echo "::error::A draft release of $GITHUB_REF_NAME is there already, and this run did not make it. Nothing was uploaded. Look at what it holds, delete it by hand (gh release delete $GITHUB_REF_NAME), and run this job again."
             fi
-            gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false "--latest=$latest"
-          else
-            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md "--latest=$latest"
+            exit 1
           fi
+          # A draft of this run's own with the title set here and every file but SHA256SUMS; SHA256SUMS last.
+          mapfile -t files < <(grep -vx SHA256SUMS "$RUNNER_TEMP/assets.txt")
+          gh release create "$GITHUB_REF_NAME" "${files[@]/#/release/}" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md
+          mine=$(releases)
+          [[ "$mine" =~ ^[0-9]+\ true$ ]] || { echo "::error::Expected this run's draft alone for $GITHUB_REF_NAME; found: $mine. Nothing was published."; exit 1; }
+          id=${mine%% *}
+          gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          # Before it is published: the draft holds exactly the files of the release, each whole, and it
+          # is still the only release of the tag. It is published by its id, with its title set again.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | "\(.name) \(.size) \(.state)"' | LC_ALL=C sort > "$RUNNER_TEMP/uploaded.txt"
+          while read -r name; do echo "$name $(stat -c %s -- "release/$name") uploaded"; done < "$RUNNER_TEMP/assets.txt" | LC_ALL=C sort > "$RUNNER_TEMP/local.txt"
+          diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/uploaded.txt" || { echo "::error::The draft's files are not exactly the release's (above: < missing or another size, > extra). Nothing was published. Delete the draft by hand and run this job again."; exit 1; }
+          [ "$(releases)" = "$id true" ] || { echo "::error::Another release of $GITHUB_REF_NAME appeared while this one was made. Nothing was published."; exit 1; }
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f "tag_name=$GITHUB_REF_NAME" -f "name=Switchyard $GITHUB_REF_NAME" -F draft=false -f "make_latest=$latest" --silent
 
   # The dry run's publish job: the publish job's steps (a YAML alias, so the two cannot drift apart)
-  # on what sign-dry-run signed, with only the right to read. It checks the signed files and writes
-  # latest.json, SHA256SUMS and the provenance's list, so a mistake there shows before a tag is
-  # pushed; the steps that record the provenance and make the release run only for a tag. It names
-  # no secret and uploads nothing: what it wrote is thrown away with the runner.
+  # on what sign-dry-run signed, with only the right to read. It checks the signed files, writes
+  # latest.json, SHA256SUMS and the provenance's list, and checks that the release folder holds the
+  # release's files and no others, so a mistake there shows before a tag is pushed; the steps that
+  # record the provenance and make the release (and so look at the releases already there, drafts
+  # included, which a token that only reads cannot see) run only for a tag. It names no secret and
+  # uploads nothing: what it wrote is thrown away with the runner.
   publish-dry-run:
     needs: sign-dry-run
     if: github.event_name == 'workflow_dispatch'

@@ -66,6 +66,15 @@ export function opensDialog(codes: number[]): boolean {
   return DIALOG_CHORDS.some((one) => one.length === codes.length && one.every((key) => codes.includes(key)));
 }
 
+/**
+ * Office's shortcuts to its macros: the Visual Basic editor (alt+f11) and the list of macros
+ * (alt+f8), where code is written and run. In an Office window they are commands (sensitive.ts),
+ * and keys after one would land in the editor, so none may follow in the same call.
+ */
+export function opensCode(codes: number[]): boolean {
+  return codes.includes(0x12) && (codes.includes(0x7a) || codes.includes(0x77));
+}
+
 export const chords = (keys: string | string[]): number[][] => {
   const list = Array.isArray(keys) ? keys : [keys];
   if (!list.length) throw new ToolError("Say which keys to press.");
@@ -75,8 +84,33 @@ export const chords = (keys: string | string[]): number[][] => {
   if (moving >= 0 && moving < out.length - 1) throw new ToolError(`"${list[moving]}" moves the keyboard to another window, so no keys may follow it in the same call: they would land there. Press it alone, then look again.`);
   const dialog = out.findIndex(opensDialog);
   if (dialog >= 0 && dialog < out.length - 1) throw new ToolError(`"${list[dialog]}" usually opens a dialog to open, save or print a file, so no keys may follow it in the same call: they would be typed there. Press it alone, then look again.`);
+  const code = out.findIndex(opensCode);
+  if (code >= 0 && code < out.length - 1) throw new ToolError(`"${list[code]}" opens Office's macro editor or list of macros, so no keys may follow it in the same call: they would be typed there. Press it alone, then look again.`);
   return out;
 };
+
+/** The character a key types on a US keyboard, alone and with shift. */
+const CHARACTERS: Record<number, [string, string]> = {
+  0x20: [" ", " "], 0xbb: ["=", "+"], 0xbd: ["-", "_"], 0xbc: [",", "<"], 0xbe: [".", ">"], 0xbf: ["/", "?"], 0xdc: ["\\", "|"], 0xba: [";", ":"],
+  0xde: ["'", '"'], 0xdb: ["[", "{"], 0xdd: ["]", "}"], 0xc0: ["`", "~"],
+  0x30: ["0", ")"], 0x31: ["1", "!"], 0x32: ["2", "@"], 0x33: ["3", "#"], 0x34: ["4", "$"], 0x35: ["5", "%"], 0x36: ["6", "^"], 0x37: ["7", "&"], 0x38: ["8", "*"], 0x39: ["9", "("],
+};
+
+/**
+ * What a list of keys types, as text: letters, digits and signs as a US keyboard has them, with
+ * shift; every other key (enter, tab, arrows, a shortcut with ctrl or alt) ends a line. So what is
+ * typed key by key is judged as typed text is.
+ */
+export function typedText(list: number[][]): string {
+  return list.map((codes) => {
+    const shift = codes.includes(0x10);
+    const rest = codes.filter((key) => key !== 0x10);
+    if (rest.length !== 1) return "\n";
+    const key = rest[0]!;
+    if (key >= 0x41 && key <= 0x5a) return String.fromCharCode(shift ? key : key + 32);
+    return CHARACTERS[key]?.[shift ? 1 : 0] ?? "\n";
+  }).join("");
+}
 
 /** alt+f4: asking a window to close has a message of its own, which needs no keyboard. */
 export const isClose = (codes: number[]) => codes.length === 2 && codes[0] === 0x12 && codes[1] === 0x73;

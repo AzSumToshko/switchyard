@@ -4,10 +4,12 @@
 // signing keys reach one job alone, which runs nothing but the signing tools on files checked
 // against the SHA-256 values of the jobs that made them, files go from job to job only as this
 // run's artifacts, the signatures are checked against the project's certificate, a release is the
-// latest only when no published one is higher, and the update's notes end at a whole sentence.
+// latest only when no published one is higher, a release is published only from a draft of the run's
+// own holding exactly its files, and the update's notes end at a whole sentence.
 // The workflow is read as text; the scripts it runs are run here on made-up files.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -179,7 +181,7 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   for (const step of runsDry) {
     expect(JSON.stringify(step), step.name).not.toMatch(/secrets\.|gh release|gh api|attest|upload-artifact|git push/);
   }
-  expect(runsDry.map((step) => step.name ?? step.uses?.split("@")[0])).toEqual(["actions/checkout", "actions/download-artifact", "The files are the ones the sign job signed", "Write latest.json", "Write SHA256SUMS", "What the provenance is for"]);
+  expect(runsDry.map((step) => step.name ?? step.uses?.split("@")[0])).toEqual(["actions/checkout", "actions/download-artifact", "The files are the ones the sign job signed", "Write latest.json", "Write SHA256SUMS", "The release holds its files and no others", "What the provenance is for"]);
   expect(publish.steps.filter((step) => step.if === tag).map((step) => step.name ?? step.uses?.split("@")[0])).toEqual(["actions/attest-build-provenance", "Make the release"]);
   // The dry run signs in a job of its own with the sign job's very steps, permissions, outputs and
   // variables (YAML aliases), and no environment.
@@ -233,11 +235,21 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   // Every file of the release is in SHA256SUMS, the notices included.
   const sums = publish.steps.find((step) => step.name === "Write SHA256SUMS")!.run!;
   expect(sums.indexOf("cp THIRD-PARTY-NOTICES.txt release/")).toBeLessThan(sums.indexOf("sha256sum"));
-  // Run again: a draft is finished; a published (immutable) release stops the run with a plain message.
+  // Round 13: a release of the tag that is there before this run makes one, a draft or published,
+  // stops the run before anything is uploaded; nothing replaces files of the same name in a draft
+  // of someone else's, and the title is set by the run.
   const make = publish.steps.find((step) => step.name === "Make the release")!.run!;
-  expect(make).toContain("--json isDraft --jq .isDraft");
   expect(make).toContain("is already published, and a published release cannot be changed");
-  expect(make.indexOf("exit 1")).toBeLessThan(make.indexOf("--clobber"));
+  expect(make).toContain("this run did not make it. Nothing was uploaded");
+  expect(make).not.toContain("--clobber");
+  expect(make).not.toContain("gh release edit");
+  expect(make.indexOf("exit 1")).toBeLessThan(make.indexOf("gh release create"));
+  expect(make).toContain('--draft --verify-tag --title "Switchyard $GITHUB_REF_NAME"');
+  // SHA256SUMS is uploaded last; the draft's files are compared with the release's before it is published by its id.
+  expect(make.indexOf("gh release upload \"$GITHUB_REF_NAME\" release/SHA256SUMS")).toBeGreaterThan(make.indexOf("gh release create"));
+  expect(make.indexOf('diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/uploaded.txt"')).toBeGreaterThan(make.indexOf("release/SHA256SUMS"));
+  expect(make.indexOf("--method PATCH")).toBeGreaterThan(make.indexOf('diff "$RUNNER_TEMP/local.txt"'));
+  expect(make).toContain('-f "name=Switchyard $GITHUB_REF_NAME" -F draft=false');
   // The updater takes an update only when its signature names the version latest.json offers.
   expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
 });
@@ -254,7 +266,19 @@ test("nothing changes a release's files after their SHA-256 values are taken", (
   expect(publish.steps[latest]!.run).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
   expect(publish.steps.filter((step) => step.run?.includes("update-notes.py")).length).toBe(1);
   // After SHA256SUMS, release/ is only read: hashed into a file elsewhere, or uploaded.
-  const reads = [/^\(cd release && sha256sum -b -- [^)]+\) > "\$RUNNER_TEMP\/[a-z.]+"$/, /^gh release (upload|create) "\$GITHUB_REF_NAME" release\/\* --repo /];
+  const reads = [
+    /^\(cd release && sha256sum -b -- [^)]+\) > "\$RUNNER_TEMP\/[a-z.]+"$/,
+    // Listing it, checking it against SHA256SUMS, and uploading it (round 13).
+    /^\(cd release && ls -1A\) \| LC_ALL=C sort > "\$RUNNER_TEMP\/[a-z.]+"$/,
+    /^\(cd release && sha256sum -c --strict --quiet SHA256SUMS\)$/,
+    /^printf '%s\\n' "\$setup" "\$setup\.sig" Switchyard\.apk latest\.json THIRD-PARTY-NOTICES\.txt SHA256SUMS \| LC_ALL=C sort > "\$RUNNER_TEMP\/wanted\.txt"$/,
+    /^sed -E '[^']*' release\/SHA256SUMS \| LC_ALL=C sort > "\$RUNNER_TEMP\/[a-z.]+"$/,
+    /^grep -vx SHA256SUMS "\$RUNNER_TEMP\/assets\.txt" \| diff - "\$RUNNER_TEMP\/summed\.txt" \|\| \{ echo "[^"]*"; exit 1; \}$/,
+    /^mapfile -t files < <\(grep -vx SHA256SUMS "\$RUNNER_TEMP\/assets\.txt"\)$/,
+    /^gh release create "\$GITHUB_REF_NAME" "\$\{files\[@\]\/#\/release\/\}" --repo /,
+    /^gh release upload "\$GITHUB_REF_NAME" release\/SHA256SUMS --repo "\$GITHUB_REPOSITORY"$/,
+    /^while read -r name; do echo "\$name \$\(stat -c %s -- "release\/\$name"\) uploaded"; done < "\$RUNNER_TEMP\/assets\.txt" \| LC_ALL=C sort > "\$RUNNER_TEMP\/local\.txt"$/,
+  ];
   for (const step of publish.steps.slice(sums + 1)) {
     if (step.uses) expect(step.uses).toStartWith("actions/attest-build-provenance@");
     for (const line of (step.run ?? "").split("\n").map((one) => one.trim())) {
@@ -424,7 +448,9 @@ const latestFor = (tag: string, released: string[]): string => {
 test("a release is marked as the latest only when no published release is higher", () => {
   const release = read(".github/workflows/release.yml");
   expect(release).not.toMatch(/--latest(\s|$)/);
-  expect(release.match(/"--latest=\$latest"/g)?.length).toBe(2);
+  // Set once, when the run's own draft is published (round 13).
+  expect(release).not.toContain("--latest=");
+  expect(release.match(/-f "make_latest=\$latest"/g)?.length).toBe(1);
   // Not decided by tags: a tag whose release failed would keep every later fix from being the latest.
   expect(release).not.toContain("/tags\"");
 });
@@ -519,3 +545,135 @@ test.skipIf(!bash)("a dry run checks the version and the changelog as a tag woul
   expect(release).toContain('tag = os.environ["TAG"]');
   // Each step starts bash, and the version check bun: slow on a busy runner.
 }, 240_000);
+
+// Round 13: a release is published only from a draft this run made, holding exactly the files of
+// release/. The publish job's own two steps run here with bash on made-up files, against a `gh`
+// that keeps the releases of one tag in a folder, as GitHub would answer. Each run starts many
+// small programs, slow on a busy Windows machine: hence the long timeouts.
+const GH_FAKE = `#!/bin/bash
+state="$FAKE_STATE"
+echo "$*" >> "$state/calls.txt"
+case "$1 $2" in
+  "release list") cat "$state/released.txt" ;;
+  "api --paginate") cat "$state/releases.txt" ;;
+  "release create")
+    echo "1001 true" >> "$state/releases.txt"
+    for arg in "$@"; do case "$arg" in release/*) [ "$(basename "$arg")" = "$FAKE_DROP" ] || echo "$(basename "$arg") $(stat -c %s -- "$arg") uploaded" >> "$state/assets.txt" ;; esac; done
+    [ -z "$FAKE_EXTRA" ] || echo "$FAKE_EXTRA" >> "$state/assets.txt"
+    [ -z "$FAKE_SECOND" ] || echo "1002 true" >> "$state/releases.txt" ;;
+  "release upload") for arg in "$@"; do case "$arg" in release/*) echo "$(basename "$arg") $(stat -c %s -- "$arg") uploaded" >> "$state/assets.txt" ;; esac; done ;;
+  "api repos/owner/repo/releases/1001") cat "$state/assets.txt" ;;
+  "api --method") echo "$*" >> "$state/published.txt" ;;
+  *) echo "unexpected: gh $*" >&2; exit 2 ;;
+esac
+`;
+
+/** A release folder as the publish job has it after SHA256SUMS, with `extra` files besides. */
+const releaseFolder = (extra: Record<string, string> = {}, leave: string[] = []): string => {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-publish-"));
+  mkdirSync(join(dir, "release"));
+  const files: Record<string, string> = { "Switchyard_1.2.3_x64-setup.exe": "installer", "Switchyard_1.2.3_x64-setup.exe.sig": "sig", "Switchyard.apk": "apk", "latest.json": "{}", "THIRD-PARTY-NOTICES.txt": "notices", ...extra };
+  for (const name of leave) delete files[name];
+  let sums = "";
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(join(dir, "release", name), text);
+    sums += `${createHash("sha256").update(text).digest("hex")} *${name}\n`;
+  }
+  writeFileSync(join(dir, "release", "SHA256SUMS"), sums);
+  writeFileSync(join(dir, "notes.md"), "What changed.\n");
+  return dir;
+};
+
+/** Runs the publish job's steps `names` in `dir`, as for a push of v1.2.3, with the fake gh. */
+const publishSteps = (dir: string, names: string[], fake: { releases?: string[]; extra?: string; drop?: string; second?: boolean } = {}) => {
+  const { jobs } = workflow();
+  const state = join(dir, "gh-state");
+  const temp = join(dir, "runner-temp");
+  for (const one of [state, temp, join(dir, "bin")]) mkdirSync(one, { recursive: true });
+  writeFileSync(join(dir, "bin", "gh"), GH_FAKE);
+  writeFileSync(join(state, "released.txt"), "v1.2.2\n");
+  writeFileSync(join(state, "releases.txt"), (fake.releases ?? []).map((one) => `${one}\n`).join(""));
+  writeFileSync(join(state, "assets.txt"), "");
+  const unix = (path: string) => path.replaceAll("\\", "/");
+  const scripts = names.map((name) => jobs.publish!.steps.find((step) => step.name === name)!.run!);
+  const script = `set -eo pipefail\nPATH="$(cygpath -u '${unix(join(dir, "bin"))}' 2>/dev/null || echo '${unix(join(dir, "bin"))}'):$PATH"\nchmod +x "$(command -v gh)" 2>/dev/null || true\n${scripts.map((one) => `(\n${one}\n)`).join("\n")}\n`;
+  const run = Bun.spawnSync([bash!, "-c", script], {
+    cwd: dir, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, GITHUB_REPOSITORY: "owner/repo", GITHUB_REF_NAME: "v1.2.3", GITHUB_EVENT_NAME: "push", RUNNER_TEMP: unix(temp), FAKE_STATE: unix(state), FAKE_EXTRA: fake.extra ?? "", FAKE_DROP: fake.drop ?? "", FAKE_SECOND: fake.second ? "1" : "" },
+  });
+  const file = (name: string) => (existsSync(join(state, name)) ? readFileSync(join(state, name), "utf8") : "");
+  return { code: run.exitCode, out: `${run.stdout}${run.stderr}`, calls: file("calls.txt").trim().split("\n").filter(Boolean), published: file("published.txt"), done: () => rmSync(dir, { recursive: true, force: true }) };
+};
+
+const CHECK = "The release holds its files and no others";
+const MAKE = "Make the release";
+
+test.skipIf(!bash)("the release folder must hold the release's files and no others, each in SHA256SUMS", () => {
+  const good = publishSteps(releaseFolder(), [CHECK]);
+  expect(good.code, good.out).toBe(0);
+  good.done();
+  // An installer more, a file left out, or a name GitHub would change stops it, in a dry run too.
+  for (const [extra, leave] of [[{ "Switchyard_1.2.3_x64-setup-fixed.exe": "theirs" }, []], [{ "notes.txt": "x" }, []], [{}, ["Switchyard.apk"]], [{}, ["Switchyard_1.2.3_x64-setup.exe.sig"]]] as const) {
+    const ran = publishSteps(releaseFolder(extra, [...leave]), [CHECK]);
+    expect([extra, leave, ran.code]).toEqual([extra, leave, 1]);
+    ran.done();
+  }
+  // A file SHA256SUMS does not list, or one changed after it was taken.
+  const unlisted = releaseFolder();
+  writeFileSync(join(unlisted, "release", "SHA256SUMS"), readFileSync(join(unlisted, "release", "SHA256SUMS"), "utf8").split("\n").filter((line) => !line.endsWith("latest.json")).join("\n"));
+  const ranUnlisted = publishSteps(unlisted, [CHECK]);
+  expect(ranUnlisted.code).toBe(1);
+  expect(ranUnlisted.out).toContain("SHA256SUMS does not list exactly the other files");
+  ranUnlisted.done();
+  const changed = releaseFolder();
+  writeFileSync(join(changed, "release", "latest.json"), "{ changed }");
+  const ranChanged = publishSteps(changed, [CHECK]);
+  expect(ranChanged.code).toBe(1);
+  ranChanged.done();
+}, 600_000);
+
+test.skipIf(!bash)("a release is published from a draft of the run's own, with its title, SHA256SUMS last, and exactly its files", () => {
+  const ran = publishSteps(releaseFolder(), [CHECK, MAKE]);
+  expect(ran.code, ran.out).toBe(0);
+  const create = ran.calls.findIndex((call) => call.startsWith("release create"));
+  const upload = ran.calls.findIndex((call) => call.startsWith("release upload"));
+  expect(ran.calls[create]).toContain("--draft --verify-tag --title Switchyard v1.2.3 --notes-file page.md");
+  expect(ran.calls[create]).not.toContain("SHA256SUMS");
+  expect(ran.calls[upload]).toBe("release upload v1.2.3 release/SHA256SUMS --repo owner/repo");
+  expect(upload).toBeGreaterThan(create);
+  // Asked about the releases of the tag before anything is made.
+  expect(ran.calls.findIndex((call) => call.startsWith("api --paginate"))).toBeLessThan(create);
+  expect(ran.published.trim()).toBe("api --method PATCH repos/owner/repo/releases/1001 -f tag_name=v1.2.3 -f name=Switchyard v1.2.3 -F draft=false -f make_latest=true --silent");
+  expect(ran.calls.at(-1)).toStartWith("api --method PATCH");
+  ran.done();
+}, 600_000);
+
+test.skipIf(!bash)("a release of the tag made before the run, or a draft that holds other files, is never published", () => {
+  // A draft someone made before the tag was pushed: nothing is uploaded or published.
+  const draft = publishSteps(releaseFolder(), [CHECK, MAKE], { releases: ["555 true"] });
+  expect(draft.code).toBe(1);
+  expect(draft.out).toContain("A draft release of v1.2.3 is there already, and this run did not make it");
+  expect(draft.calls.some((call) => call.startsWith("release create") || call.startsWith("release upload"))).toBe(false);
+  expect(draft.published).toBe("");
+  draft.done();
+  // Published already: immutable, so the run stops as before.
+  const published = publishSteps(releaseFolder(), [CHECK, MAKE], { releases: ["556 false"] });
+  expect(published.code).toBe(1);
+  expect(published.out).toContain("is already published, and a published release cannot be changed");
+  expect(published.published).toBe("");
+  published.done();
+  // A file put into the draft meanwhile, or one missing from it: compared before it is published.
+  for (const fake of [{ extra: "Switchyard_1.2.3_x64-setup-fixed.exe 9 uploaded" }, { drop: "Switchyard.apk" }]) {
+    const ran = publishSteps(releaseFolder(), [CHECK, MAKE], fake);
+    expect([fake, ran.code]).toEqual([fake, 1]);
+    expect(ran.out).toContain("The draft's files are not exactly the release's");
+    expect(ran.published).toBe("");
+    ran.done();
+  }
+  // A second draft of the tag beside the run's own.
+  const second = publishSteps(releaseFolder(), [CHECK, MAKE], { second: true });
+  expect(second.code).toBe(1);
+  expect(second.out).toContain("Expected this run's draft alone");
+  expect(second.published).toBe("");
+  second.done();
+}, 600_000);

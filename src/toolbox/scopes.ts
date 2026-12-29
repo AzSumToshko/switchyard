@@ -10,6 +10,7 @@ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { remotePath } from "../gitops";
 import { emptyDrive, reachesNetwork } from "../ide/netlink";
+import { OPEN_ENDED } from "./desktop/sensitive";
 import type { Caller } from "./outputs";
 import type { CallFacts, ProgramRun, Scope } from "./tooldef";
 
@@ -566,15 +567,8 @@ export function programLine(run: ProgramRun, shell: string): string {
 
 // ---------------- programs started on the screen ----------------
 
-/** Programs that run whatever they are given or point at: never allowed by name, whatever starts them. */
-export const OPEN_ENDED = new Set([
-  "cmd", "powershell", "pwsh", "powershell_ise", "bash", "sh", "zsh", "fish", "wsl", "wslhost", "env", "sudo", "gsudo", "runas", "start", "call",
-  "python", "python3", "py", "pythonw", "node", "bun", "bunx", "npx", "deno", "perl", "ruby", "irb", "php", "lua", "java", "javaw", "dotnet", "csi", "fsi", "R", "rscript", "julia", "tclsh", "wish", "osascript",
-  "cscript", "wscript", "mshta", "rundll32", "regsvr32", "regasm", "regsvcs", "installutil", "msbuild", "msiexec", "msdt", "explorer", "conhost", "openconsole", "wt", "windowsterminal",
-  "schtasks", "at", "reg", "regedit", "sc", "net", "netsh", "wmic", "certutil", "bitsadmin", "curl", "wget", "ssh", "scp", "sftp", "plink", "putty", "telnet", "nc", "ncat",
-  "xargs", "eval", "exec", "invoke-expression", "iex", "timeout", "forfiles", "pcalua", "find", "findstr", "where", "cmstp", "control", "mmc", "hh", "infdefaultinstall", "presentationhost", "syncappvpublishingserver", "odbcconf", "ieexec", "dfsvc", "msxsl", "atbroker", "ftp", "scriptrunner",
-  "vim", "vi", "nvim", "gvim", "emacs", "nano", "less", "more", "man", "watch", "psql", "mysql", "sqlite3", "sqlcmd", "mongo", "mongosh", "redis-cli", "gdb", "lldb", "windbg", "cdb", "ntsd", "make", "nmake", "cmake", "ninja", "docker", "podman", "kubectl", "helm", "terraform", "ansible", "code", "cursor",
-]);
+// Programs that run whatever they are given or point at (OPEN_ENDED) are never allowed by name,
+// whatever starts them; the list is the desktop tools' too (desktop/sensitive.ts).
 
 /**
  * The program app_launch would start, when one answer may cover it: a program file found where it

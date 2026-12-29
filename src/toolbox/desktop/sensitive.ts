@@ -51,7 +51,52 @@ const EMBEDS_TERMINAL = new Set([
   "code", "code - insiders", "codium", "vscodium", "cursor", "windsurf", "trae", "kiro", "void", "positron", "zed", "fleet", "devenv", "atom", "lapce",
   "idea", "idea64", "pycharm", "pycharm64", "webstorm", "webstorm64", "rider", "rider64", "goland", "goland64", "clion", "clion64", "phpstorm", "phpstorm64",
   "rubymine", "rubymine64", "datagrip", "datagrip64", "rustrover", "rustrover64", "studio", "studio64", "aqua64", "dataspell64",
+  // Editors whose console or run button runs code: Sublime Text's console (ctrl+`) runs Python, and
+  // RStudio, Spyder and Thonny run what is in them.
+  "sublime_text", "rstudio", "spyder", "thonny",
 ]);
+
+/**
+ * Programs that run whatever they are given or point at: shells, interpreters (IDLE is pythonw),
+ * Windows' own runners, and editors that run commands (vim, gvim, Emacs). app_launch never takes a
+ * standing answer for one (scopes.ts), and what is typed or clicked in a window of one is a
+ * command: one list for both, so they cannot disagree.
+ */
+export const OPEN_ENDED = new Set([
+  "cmd", "powershell", "pwsh", "powershell_ise", "bash", "sh", "zsh", "fish", "wsl", "wslhost", "env", "sudo", "gsudo", "runas", "start", "call",
+  "python", "python3", "py", "pythonw", "pyw", "node", "bun", "bunx", "npx", "deno", "perl", "ruby", "irb", "php", "lua", "java", "javaw", "dotnet", "csi", "fsi", "r", "rgui", "rscript", "julia", "tclsh", "wish", "osascript",
+  "cscript", "wscript", "mshta", "rundll32", "regsvr32", "regasm", "regsvcs", "installutil", "msbuild", "msiexec", "msdt", "explorer", "conhost", "openconsole", "wt", "windowsterminal",
+  "schtasks", "at", "reg", "regedit", "sc", "net", "netsh", "wmic", "certutil", "bitsadmin", "curl", "wget", "ssh", "scp", "sftp", "plink", "putty", "telnet", "nc", "ncat",
+  "xargs", "eval", "exec", "invoke-expression", "iex", "timeout", "forfiles", "pcalua", "find", "findstr", "where", "cmstp", "control", "mmc", "hh", "infdefaultinstall", "presentationhost", "syncappvpublishingserver", "odbcconf", "ieexec", "dfsvc", "msxsl", "atbroker", "ftp", "scriptrunner",
+  "vim", "vi", "nvim", "gvim", "nvim-qt", "neovide", "emacs", "runemacs", "emacsclient", "emacsclientw", "nano", "less", "more", "man", "watch", "psql", "mysql", "sqlite3", "sqlcmd", "mongo", "mongosh", "redis-cli", "gdb", "lldb", "windbg", "cdb", "ntsd", "make", "nmake", "cmake", "ninja", "docker", "podman", "kubectl", "helm", "terraform", "ansible", "code", "cursor",
+]);
+
+/**
+ * Windows that run code whatever program they belong to: the Visual Basic for Applications editor
+ * of Office (alt+f11 in Excel or Word), where a macro typed in runs with F5, in the program's own
+ * process and so under an answer given for that program.
+ */
+const CODE_CLASSES = new Set(["wndclass_desked_gsk"]);
+
+/** Office's programs, which hold a macro editor and a list of macros to run. */
+const OFFICE = new Set(["excel", "winword", "powerpnt", "outlook", "msaccess", "mspub", "visio", "winproj"]);
+
+/** Office's list of macros (alt+f8), whose Run and Edit buttons run a macro or open the editor. */
+const MACRO_DIALOG = /^(?:Macros?|Makros?|Macro's)$/i;
+
+/** Whether a window is one of Office's programs. */
+export const isOffice = (window: Pick<WindowInfo, "process">): boolean => OFFICE.has(window.process.toLowerCase().replace(/\.exe$/, ""));
+
+/**
+ * Words of a menu entry or button in Office that reach its macros: Developer > Visual Basic, View
+ * Code on a sheet's tab, Macros, Record Macro, Assign Macro. A click on one is a command there.
+ */
+export const OFFICE_CODE_WORDS = /\b(?:visual basic|vba|macros?|makros?|view code|code anzeigen)\b/i;
+
+/** A window where what is typed or clicked runs code, whatever else it is: a program of OPEN_ENDED, a macro editor, Office's list of macros. */
+function runsCode(program: string, window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
+  return OPEN_ENDED.has(program) || CODE_CLASSES.has(window.cls.toLowerCase()) || (OFFICE.has(program) && MACRO_DIALOG.test(window.title.trim()));
+}
 
 /**
  * Places where what is typed is started as a program: Start and Windows' search, Task Manager
@@ -73,13 +118,13 @@ function runBox(program: string, window: Pick<WindowInfo, "title" | "cls">): boo
 
 /**
  * Whether keys typed into a window may run as commands: a console, an editor that holds a terminal,
- * Start, search, Task Manager and launchers, and every window of Explorer's: the Run box in any
+ * a program that runs what it is given (OPEN_ENDED), Office's macro editor and list of macros, Start, search, Task Manager and launchers, and every window of Explorer's: the Run box in any
  * language, and a folder window, whose address bar starts what is typed into it ("cmd", "calc").
  * What cannot be told counts as a console: the question then follows the agent's command tool.
  */
 export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || runsCode(program, window) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
 }
 
 /** The titles Windows gives its common Open and Save dialogs, in the languages people here use. The helper keeps the same list (windows.cs.txt). */
@@ -100,12 +145,13 @@ export function showsFiles(window: Pick<WindowInfo, "title" | "cls" | "shellView
  * program: in Explorer, other file managers and every window that shows files (a double-click on a
  * .bat runs it), in Start, search, Task Manager and launchers (a click on an entry starts it), in a
  * console (a right-click pastes, and a pasted line runs), in an editor that holds a terminal (a
- * click on "Run", a task or a terminal's tab, a paste into it) and in a Run box of a program's own.
+ * click on "Run", a task or a terminal's tab, a paste into it), in a program that runs what it is
+ * given, in Office's macro editor and list of macros, and in a Run box of a program's own.
  * There they are commands, just as typing is.
  */
 export function clicksRun(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || runsCode(program, window) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
 }
 
 /**

@@ -16,7 +16,7 @@ import { area as gitArea } from "../src/toolbox/git/index";
 import { emptyDrive, localDrive } from "../src/ide/netlink";
 import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, remotePath, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
-import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
+import { OPEN_ENDED, clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
@@ -559,6 +559,36 @@ describe("windows where typing runs commands", () => {
     }
     // Notepad++ itself, and its other dialogs, are an editor like any other.
     for (const one of [window("notepad++.exe", "Notepad++", "new 1 - Notepad++"), window("notepad++.exe", "#32770", "Replace")]) expect([one, clicksRun(one)]).toEqual([one, false]);
+  });
+});
+
+describe("windows that run code are commands (round 13)", () => {
+  const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
+
+  test("Office's macro editor and list of macros, in whichever program they open", () => {
+    for (const one of [window("EXCEL.EXE", "wndclass_desked_gsk", "Microsoft Visual Basic for Applications - Book1"), window("WINWORD.EXE", "wndclass_desked_gsk", "Microsoft Visual Basic for Applications - Normal"), window("acad.exe", "wndclass_desked_gsk", "Microsoft Visual Basic")]) {
+      expect([one, typingRuns(one), clicksRun(one)]).toEqual([one, true, true]);
+    }
+    expect(typingRuns(window("EXCEL.EXE", "bosa_sdm_XL9", "Macro"))).toBe(true);
+    expect(clicksRun(window("WINWORD.EXE", "bosa_sdm_msword", "Macros"))).toBe(true);
+    // The sheet itself, and Office's other dialogs, are not.
+    for (const one of [window("EXCEL.EXE", "XLMAIN", "Book1 - Excel"), window("EXCEL.EXE", "bosa_sdm_XL9", "Format Cells"), window("WINWORD.EXE", "OpusApp", "Macro notes - Word")]) expect([one, typingRuns(one), clicksRun(one)]).toEqual([one, false, false]);
+  });
+
+  test("IDLE, gvim, Emacs and the editors that run what is in them", () => {
+    for (const program of ["pythonw.exe", "gvim.exe", "emacs.exe", "runemacs.exe", "sublime_text.exe", "rstudio.exe", "spyder.exe", "thonny.exe", "Rgui.exe", "javaw.exe", "regedit.exe", "mmc.exe"]) {
+      const one = window(program, "Qt5QWindowIcon", "untitled");
+      expect([program, typingRuns(one), clicksRun(one)]).toEqual([program, true, true]);
+    }
+  });
+
+  test("one list for both: every program app_launch never allows by name runs what is typed into it", () => {
+    for (const name of OPEN_ENDED) {
+      // Names are compared in lower case: an upper-case entry would never match.
+      expect(name).toBe(name.toLowerCase());
+      expect([name, typingRuns(window(`${name}.exe`)), clicksRun(window(`${name}.exe`))]).toEqual([name, true, true]);
+    }
+    expect(OPEN_ENDED.has("r")).toBe(true);
   });
 });
 
