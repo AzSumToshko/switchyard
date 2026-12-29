@@ -128,7 +128,7 @@ export function DisplayWindow() {
       </header>
       {only && asking ? null : (
         <main className="display-scroll" ref={body} tabIndex={0} aria-label="What she shows">
-          {card && !only ? <CardBody key={card.id} card={card} /> : <p className="display-empty">Nothing to show yet. Ask {name} something.</p>}
+          {card && !only ? <CardBody key={card.id} card={card} /> : only ? null : <p className="display-empty">Nothing to show yet. Ask {name} something.</p>}
         </main>
       )}
       {asking ? <Question status={status!} /> : null}

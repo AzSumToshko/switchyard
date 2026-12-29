@@ -1,5 +1,5 @@
 // Made-up cards for her display (ui/src/windows/display), for looking at the window in a browser:
-// /display.html?display=web, answer, task, working, failed, long, question or empty.
+// /display.html?display=web, answer, task, working, failed, long, question (with &jarvis=confirm) or empty.
 import type { Card, DisplayView } from "../src/jarvis-display";
 
 const ago = (minutes: number) => Date.now() - minutes * 60_000;

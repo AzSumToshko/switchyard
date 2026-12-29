@@ -294,7 +294,7 @@ says why the last one was not taken (`short`, `different`) or why it ended (`sil
 
 `GET /voice` also has `speaking` (show a Stop button), `interrupted: { at, by }` and, in `pending`,
 `refused` (`short`, `no`, `unknown` or `unlearned`): a yes was said but not taken, so point at the Yes button.
-`learned` is false while the voice check is on and no voice was learned.
+`learned` says whether she knows the owner's voice; with the voice check on and this false, no spoken yes counts.
 `pending.action` says what the yes would do (`delegate`, `approve`, `deny`, `answer`, …). `recent` is
 the last twelve exchanges, oldest first, `{ at, heard, reply, action, outcome, card }`; `card` is the id of what she showed with it, `heard` is empty where
 Catalina spoke first, and `outcome` says what became of the action: `asked` (a question before doing
@@ -324,7 +324,7 @@ New commands to the service: `sample { id, voice, lang, text, out, rate, volume 
 
 `bun dev/brain-choices.ts` puts everyday commands to the real brain and prints what it decides, without
 doing any of it. The display with made-up cards: `DEMO=1 bun dev/ui-dev.ts`, then
-`/display.html?display=web|answer|task|working|failed|long|question|empty`.
+`/display.html?display=web|answer|task|working|failed|long|question|empty` (`question` with `&jarvis=confirm`).
 
 `bun test tests/jarvis*.test.ts tests/extras-voice.test.ts` makes no sound and opens no microphone; the
 service's own logic runs with the installed voice's Python, and is skipped where there is none. With
