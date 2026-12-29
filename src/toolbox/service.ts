@@ -73,6 +73,8 @@ const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 const PROOFS_PATH = join(HOME, "tool-callers.json");
 const PROOF_DAYS = 30;
 const MAX_PROOFS = 5000;
+/** Whether a caller showed a session proof at all (src/toolbox/proofs.ts makes them 48 characters long). */
+const hasProof = (proof: unknown): proof is string => typeof proof === "string" && proof.length >= 16;
 /** A session whose tools server has ended is taken for gone after this long without a call. */
 const GONE_MS = 10 * 60_000;
 /** A session that has said nothing for this long, and whose tools server is not known to run, is gone. */
@@ -243,6 +245,7 @@ export class Toolbox {
       return { key: `task-${who.scope}`, label: shortLabel(task?.title ?? `Task ${who.scope}`), taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
     }
     const id = this.bind(safeKey(String(claim.id ?? "").trim() || "shared"), claim.proof);
+    const unproven = !hasProof(claim.proof);
     const pid = Number(claim.pid);
     const known = this.sessions.get(`session-${id}`)?.pids ?? [];
     this.sessions.set(`session-${id}`, { at: Date.now(), pids: Number.isInteger(pid) && pid > 0 && !known.includes(pid) ? [...known, pid].slice(-8) : known });
@@ -250,7 +253,7 @@ export class Toolbox {
     const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
     // The name and the folder are what it says of itself: kept short, so neither can fill a request to act.
-    return { key: `session-${id}`, label: shortLabel(`${shortLabel(claim.client || "An agent", 40)}${where ? ` in ${shortLabel(where, 45)}` : ""}`), cwd, roots, client: claim.client, ...(owner ? { owner: true } : {}) };
+    return { key: `session-${id}`, label: shortLabel(`${shortLabel(claim.client || "An agent", 40)}${where ? ` in ${shortLabel(where, 45)}` : ""}`), cwd, roots, client: claim.client, ...(owner ? { owner: true } : {}), ...(unproven ? { unproven: true } : {}) };
   }
 
   /**
@@ -266,7 +269,7 @@ export class Toolbox {
       // Oldest first, so the first is the one to let go of when there are too many.
       this.proofs = new Map(Object.entries(saved).filter(([, one]) => typeof one?.hash === "string" && Number(one.at) > fresh).sort((a, b) => Number(a[1].at) - Number(b[1].at)).map(([name, one]) => [name, { hash: one.hash!, at: Number(one.at) }]));
     }
-    if (typeof proof !== "string" || proof.length < 16) return `${id}-unproven`;
+    if (!hasProof(proof)) return `${id}-unproven`;
     const hash = createHash("sha256").update(proof).digest("hex");
     const bound = this.proofs.get(id);
     if (bound && bound.hash !== hash) return `${id}-${hash.slice(0, 8)}`;

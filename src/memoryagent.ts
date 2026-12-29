@@ -118,12 +118,24 @@ export class MemoryAgent {
   // ---- what agents are told ----
 
   /**
+   * The notes an agent is told of without asking: in its brief, at the start of a session and with
+   * what it is asked. A note for all projects reaches every project, and only the app may write one
+   * (src/toolbox/service.ts); one whose signature does not hold was put in the vault's folder by
+   * some other program, so it is left out until the user trusts it on the Memory page
+   * (/memory/trust signs it). memory_search and memory_read still find it, marked as changed
+   * outside Switchyard. A project's own unsigned note stays: it reaches only that project.
+   */
+  private offered(project: string): Note[] {
+    return this.store.about(project).filter((note) => !note.outdated && (note.project || note.signed));
+  }
+
+  /**
    * What the memory holds for a project, within the user's budget: pinned notes in full, the notes
    * that fit `about` best, then one line for each other note, and the latest work.
    */
   overview(project: string, about = ""): { text: string; ids: string[] } {
     const budget = this.sources.config().brief_chars;
-    const notes = this.store.about(project).filter((note) => !note.outdated);
+    const notes = this.offered(project);
     // Only the journal Switchyard keeps: a note that calls itself one is any other note.
     const journal = notes.filter((note) => note.type === "journal" && note.project && note.signed && note.by === "switchyard").sort((a, b) => b.created - a.created);
     const rest = new Map(notes.filter((note) => note.type !== "journal").map((note) => [note.id, note]));
@@ -201,7 +213,7 @@ export class MemoryAgent {
   planNotes(cwd: string, goal: string): string {
     if (!this.on) return "";
     const project = this.projectOf(cwd);
-    if (!this.store.about(project).some((note) => note.type !== "journal" && !note.outdated)) return "";
+    if (!this.offered(project).some((note) => note.type !== "journal")) return "";
     return `What earlier agents and the user noted about this project (check against the code before relying on it):\n${this.overview(project, goal).text}`;
   }
 
@@ -231,14 +243,14 @@ export class MemoryAgent {
     if (moment === "start") {
       // A task has it in its brief; a helper an agent starts hears what its agent tells it.
       if (task || who.id.includes("/")) return "";
-      if (!this.store.about(project).some((note) => note.project || pinnedByUser(note) || note.type === "preference")) return "";
+      if (!this.offered(project).some((note) => note.project || pinnedByUser(note) || note.type === "preference")) return "";
       const { text, ids } = this.overview(project);
       this.shown.delete(who.id); // started again or compacted: what it was told before is gone
       this.markShown(who.id, ids);
       return prompt("memory-session", { project: this.label(project), notes: text });
     }
     const seen = this.shown.get(who.id);
-    const fresh = this.store.about(project).filter((note) => !note.outdated && note.type !== "journal" && !seen?.has(note.id));
+    const fresh = this.offered(project).filter((note) => note.type !== "journal" && !seen?.has(note.id));
     if (moment === "prompt") {
       if (task || !who.prompt || who.prompt.length < 12) return "";
       const notes = this.fitting(who.prompt, fresh, 3);
@@ -457,6 +469,17 @@ export class MemoryAgent {
     const note = this.find(ref, project);
     if (note.type === "journal") throw new MemoryError("Switchyard keeps the journal; it is not edited by agents.");
     if (!note.project && caller && this.heldBack(caller)) throw new MemoryError(`"${note.title}" is kept for all projects, and ${heldWhy(caller)}, so you may change only this project's notes. If the note is wrong, say so in your report.`);
+    // A caller without a session's proof names its project by naming a folder, and nothing ties that
+    // to where it works: it could change or remove agents' notes in any project. Binding a session's
+    // project to its proof would not do: the command line acts as one session ("command-line") in
+    // whatever folder it is run, and a session outside Switchyard corrects notes other agents wrote.
+    // Every program of Switchyard's shows a proof (src/toolbox/proofs.ts), so only a caller that
+    // shows none is limited, to the notes it saved itself. One that makes up a proof is a session of
+    // its own, as proofs.ts says, and anything running as the user can change the vault's files too;
+    // those changes lose their signature and say so.
+    if (caller?.unproven && !caller.owner && !caller.taskId && (!note.signed || note.source !== this.author(caller).source)) {
+      throw new MemoryError(`"${note.title}" was not saved by you. A program that does not show a session's proof changes and removes only the notes it saved itself.`);
+    }
     const instead = `If it is wrong, tell them in your report, and save what you found as a note of its own that links to [[${note.id}]].`;
     if (pinnedByUser(note)) throw new MemoryError(`The user pinned "${note.title}", so only they change it. ${instead}`);
     if (byUser(note)) throw new MemoryError(`The user wrote "${note.title}", so only they change it. ${instead}`);

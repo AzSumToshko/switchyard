@@ -42,6 +42,10 @@ describe("a session's proof", () => {
     const proof = proofFor(id, { home: mkdtempSync(join(tmpdir(), "proofs-")) });
     expect(box.caller("full", { id, proof }).key).toBe(`session-${id}`);
     expect(box.caller("full", { id }).key).toBe(`session-${id}-unproven`);
+    // Marked, so the memory lets it change only its own notes (round 13); a name that only ends the same is not.
+    expect(box.caller("full", { id }).unproven).toBe(true);
+    expect(box.caller("full", { id, proof }).unproven).toBeUndefined();
+    expect(box.caller("full", { id: `${id}-unproven`, proof: proofFor(`${id}-unproven`, { home: mkdtempSync(join(tmpdir(), "proofs-")) }) }).unproven).toBeUndefined();
   });
 });
 
