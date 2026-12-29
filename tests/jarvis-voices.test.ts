@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HOME, VOICE_STYLES, loadConfig, voiceConfig, type VoiceConfig } from "../src/config";
-import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, writeServiceFiles, type ServiceHandle } from "../src/jarvis";
+import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, uvSurroundings, writeServiceFiles, type ServiceHandle } from "../src/jarvis";
 import { CATALOGUE, HEARING, MAX_SAMPLE_CHARS, PACKS_JSON, VoiceError, Voices, modelHere, packVersion, sampleText, speechArgs, windowsLines, type VoicesDeps } from "../src/jarvis-voices";
 import { afterName, greeting, instant, isStop, nameIn, namesOf, otherAlphabet, waitingSentence } from "../src/jarvis-words";
 import { ownerOnly } from "../src/peer";
@@ -446,6 +446,11 @@ describe("the language she answers in, and the voice that stood in", () => {
 });
 
 describe("the files the speech service is given", () => {
+  test("and uv, when it makes the part for the graphics card, gets no key and no other place to fetch from", () => {
+    const given = uvSurroundings({ Path: "p", SystemRoot: "s", HTTPS_PROXY: "x", UV_CACHE_DIR: "c", SWITCHYARD_TOKEN: "t", ANTHROPIC_API_KEY: "k", UV_INDEX_URL: "https://elsewhere", UV_EXTRA_INDEX_URL: "https://elsewhere", PIP_INDEX_URL: "i", GITHUB_TOKEN: "g" });
+    expect(Object.keys(given).sort()).toEqual(["HTTPS_PROXY", "Path", "SystemRoot", "UV_CACHE_DIR"]);
+  });
+
   test("hold everything its program imports, in the place it looks", () => {
     writeServiceFiles();
     const app = join(HOME, "voice", "app");

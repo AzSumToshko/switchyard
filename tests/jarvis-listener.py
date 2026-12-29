@@ -521,15 +521,98 @@ with tempfile.TemporaryDirectory() as models:
     except RuntimeError as err:
         assert "not the expected file" in str(err)
     assert os.listdir(packs.folder(models, "made-up")) and not os.path.exists(os.path.join(packs.folder(models, "made-up"), "c.bin")) and not packs.ready(models, "made-up")
-    # A package that would write outside its folder.
+    # A package that would write outside its folder: up, by a whole path, by a drive, through a link.
     bad = os.path.join(models, "bad.whl")
-    with zipfile.ZipFile(bad, "w") as package:
-        package.writestr("../outside.py", "x")
-    try:
-        packs._unpack(bad, os.path.join(models, "lib"))
-        raise SystemExit("it was unpacked")
-    except RuntimeError:
-        assert not os.path.exists(os.path.join(models, "outside.py"))
+    link = zipfile.ZipInfo("inner")
+    link.external_attr = 0o120777 << 16
+    # A backslash separates folders on Windows alone; elsewhere it is a letter like any other.
+    up = ["..\\outside.py"] if os.name == "nt" else []
+    for entry in ("../outside.py", "a/../../outside.py", *up, os.path.join(models, "outside.py"), "/outside.py", "C:outside.py", link):
+        with zipfile.ZipFile(bad, "w") as package:
+            package.writestr(entry, "x")
+        try:
+            packs._unpack(bad, os.path.join(models, "lib"))
+            raise SystemExit(f"it was unpacked: {entry}")
+        except RuntimeError:
+            assert not os.path.exists(os.path.join(models, "outside.py")) and not os.listdir(models).count("inner")
+
+    # ---- what is loaded as code is looked at again right before: every file by its sum, and none that nobody listed
+    home = packs.folder(models, "code")
+
+    def put(path, data):
+        os.makedirs(os.path.dirname(os.path.join(home, path)), exist_ok=True)
+        with open(os.path.join(home, path), "wb") as file:
+            file.write(data)
+        return {"path": path, "url": "", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    os.makedirs(home)
+    with zipfile.ZipFile(os.path.join(home, "p.whl"), "w") as package:
+        package.writestr("made_up_package/__init__.py", "said = 'listed'")
+    with open(os.path.join(home, "p.whl"), "rb") as file:
+        wheel = put("p.whl", file.read())
+    whole = {"model/config.json": b'{"auto_map": "modeling.Model"}', "model/modeling.py": b"x = 1", "model/big.onnx": b"12345"}
+    packs.PACKS["code"] = {"files": [*(put(path, data) for path, data in whole.items()), {**wheel, "unpack": "lib"}]}
+    packs._unpack(os.path.join(home, "p.whl"), os.path.join(home, "lib"))
+    packs.check(models, "code")
+    package_file = os.path.join("lib", "made_up_package", "__init__.py")
+
+    def refused(what):
+        try:
+            packs.check(models, "code")
+        except RuntimeError as err:
+            assert "not the ones that were downloaded" in str(err)
+            return
+        raise SystemExit(f"it would have been loaded: {what}")
+
+    for path, data in (("model/modeling.py", b"x = 2"), ("model/config.json", b'{"auto_map": "modelinG.Model"}'), ("model/big.onnx", b"1234"), ("p.whl", b"PK"), (package_file, b"said = 'others'")):
+        with open(os.path.join(home, path), "rb") as file:
+            before = file.read()
+        put(path, data)
+        refused(path)
+        put(path, before)
+        packs.check(models, "code")
+    for path in ("model/extra.py", "model/sub/other.json", "lib/onemore.py", "lib/made_up_package/more.pyd"):
+        put(path, b"")
+        refused(path)
+        os.remove(os.path.join(home, path))
+    os.remove(os.path.join(home, package_file))
+    refused("a file that is missing")
+    packs._unpack(os.path.join(home, "p.whl"), os.path.join(home, "lib"))
+    # Something compiled that is not from these files does not get to run.
+    put("lib/made_up_package/__pycache__/__init__.cpython-312.pyc", b"not ours")
+    packs.use_code(models, "code")
+    assert not os.path.exists(os.path.join(home, "lib", "made_up_package", "__pycache__"))
+    import made_up_package
+
+    assert made_up_package.said == "listed"
+    sys.path.remove(os.path.join(home, "lib"))
+    del packs.PACKS["code"]
+
+    # A voice on the graphics card is not begun when that could take the last of the memory.
+    assert engines.room() is None or 0 < engines.room() < 100_000, engines.room()
+    kept = engines.room, engines.gpu_python, engines.Glas
+    begun = []
+
+    def begin(_models):
+        begun.append(1)
+        raise RuntimeError("begun")
+
+    engines.gpu_python, engines.Glas = lambda _models: __file__, begin
+    for left, said in ((engines.ROOM_GB - 1, "free memory"), (engines.ROOM_GB, "begun"), (None, "begun")):
+        engines.room = lambda left=left: left
+        try:
+            engines.OnCard(models, "zonos")
+        except RuntimeError as err:
+            assert said in str(err), (left, err)
+    assert len(begun) == 2
+    engines.room, engines.gpu_python, engines.Glas = kept
+
+    # The process on the graphics card is told nothing it does not need.
+    os.environ.update(SWITCHYARD_TOKEN="t", OPENAI_API_KEY="k", HF_TOKEN="h")
+    given = engines.surroundings(HF_HOME="x")
+    assert not {"SWITCHYARD_TOKEN", "OPENAI_API_KEY", "HF_TOKEN"} & {name.upper() for name in given} and given["HF_HOME"] == "x" and any(name.upper() == "PATH" for name in given), sorted(given)
+    for name in ("SWITCHYARD_TOKEN", "OPENAI_API_KEY", "HF_TOKEN"):
+        del os.environ[name]
 del packs.PACKS["made-up"]
 packs.time = time
 server.shutdown()

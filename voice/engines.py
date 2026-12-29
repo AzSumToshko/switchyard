@@ -22,6 +22,39 @@ EXAMPLE = "Задачата е готова и всички тестове ми�
 
 LOAD_S = 300  # a model of 3 GB from a slow disk or on a busy computer, the first time
 SENTENCE_S = 60
+# GovorBG's voice took 7.4 GB while it loaded. On Windows a program that asks for memory when none is left
+# to give out ends, and that may be the user's editor and not this one, so a voice is not begun without room.
+ROOM_GB = 9
+
+# All that the process on the graphics card is given of this one's surroundings: what Windows, Linux and the
+# card's driver need. It runs code that came with a model, so no token or key somebody keeps there goes along.
+KEPT = {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH",
+        "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "LANG", "LC_ALL",
+        "LD_LIBRARY_PATH", "XDG_RUNTIME_DIR", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}
+
+
+def surroundings(**more: str) -> dict[str, str]:
+    return {**{name: value for name, value in os.environ.items() if name.upper() in KEPT}, **more}
+
+
+def room() -> float | None:
+    """How many GB programs can still be given, or None when that cannot be told. On Windows that is less than
+    the memory that looks free: what was promised to a program counts, used or not."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), *((name, ctypes.c_ulonglong) for name in (
+                    "memory", "memory_free", "all", "all_free", "address", "address_free", "extended_free"))]
+
+            status = Status(length=ctypes.sizeof(Status))
+            return status.all_free / 2**30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        with open("/proc/meminfo", encoding="ascii") as file:
+            lines = dict(line.split(":", 1) for line in file)
+        return sum(int(lines[name].split()[0]) for name in ("MemAvailable", "SwapFree")) / 2**20
+    except Exception:  # noqa: BLE001 - not knowing is no reason to stay silent
+        return None
 
 
 def gpu_python(models_dir: str) -> str:
@@ -83,15 +116,18 @@ class OnCard:
         python = gpu_python(models_dir)
         if not os.path.isfile(python):
             raise RuntimeError("the part for the graphics card is not installed: download the voice again")
+        left = room()
+        if left is not None and left < ROOM_GB:
+            raise RuntimeError(f"it needs {ROOM_GB} GB of free memory to load, and this computer can give only {left:.0f} GB now. Close something large and try again")
         home = packs.folder(models_dir, pack)
         self.pack = pack
         self.glas = Glas(models_dir)
         self.process = subprocess.Popen(
             # -I: nothing but its own environment decides what it imports.
-            [python, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu", "worker.py"), pack, os.path.join(home, "model"), os.path.join(home, "voices")],
+            [python, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu", "worker.py"), pack, os.path.abspath(models_dir)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             # The code that came with a model is copied to where it is imported from: beside the model, not in the user's own folder.
-            env={**os.environ, "HF_HOME": os.path.join(home, "cache")}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=surroundings(HF_HOME=os.path.join(home, "cache")), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._read(LOAD_S)
 

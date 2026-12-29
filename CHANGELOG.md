@@ -12,6 +12,8 @@
 - "Answers in": the language you speak, always Bulgarian, or always English.
 - She stops changing her voice without a word. An online voice that does not answer is asked again,
   and when another voice has to speak instead, Settings says which one and why.
+- A voice that was downloaded is checked again before it is loaded, and one for the graphics card is
+  not loaded when the computer is short of memory: it takes more than 7 GB for a moment.
 - Microsoft's voices for many languages are no longer offered for Bulgarian, which Ava and Emma
   spoke with a Russian sound. If you had chosen one, it stays until you choose another.
 

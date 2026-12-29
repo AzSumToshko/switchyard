@@ -3,18 +3,20 @@
 A process of its own, in an environment of its own (pyproject.toml beside this file): the speech
 service (../engines.py) starts it when such a voice is first used and talks to it over its pipes.
 
-  arguments  the kind of model, the folder of its files, and for OmniVoice the folder of the voices
-             it speaks in (a recording made here, by another of the voices, and what it says)
+  arguments  the pack, and the folder of the models. OmniVoice speaks in the voices of its pack's
+             "voices" (each a recording made here, by another of the voices, and what it says)
   stdin      one JSON object a line: {text, lang, voice, steps?}
   stdout     for each a line of JSON, {rate, samples} followed by that many 32-bit floats, or {error};
              the first line is {ready} or {error}
 
-It opens no connection: the libraries are told to stay offline, and the files were checked when they
-were downloaded. When stdin closes (the service went away) it ends.
+It opens no connection: the libraries are told to stay offline. The files are checked against the
+listing right before they are loaded, because one of the models brings its own code. When stdin closes
+(the service went away) it ends.
 """
 
 import json
 import os
+import shutil
 import sys
 
 # Before anything imports them: these libraries read their settings when they are loaded.
@@ -74,8 +76,18 @@ def main() -> int:
     try:
         import numpy as np
         import torch
+        import transformers  # noqa: F401 - slow to load, so before the check and not between it and the loading
 
-        speak = {"omnivoice": omnivoice, "zonos": zonos}[sys.argv[1]](sys.argv[2], sys.argv[3])
+        # Last on the path, so nothing beside packs.py can stand in for a library.
+        sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import packs
+
+        pack, models_dir = sys.argv[1], sys.argv[2]
+        home = packs.folder(models_dir, pack)
+        # The library runs a copy it makes of a model's code. An earlier copy is not the one that is checked.
+        shutil.rmtree(os.path.join(home, "cache", "modules"), ignore_errors=True)
+        packs.check(models_dir, pack)
+        speak = {"omnivoice": omnivoice, "zonos": zonos}[pack](os.path.join(home, "model"), os.path.join(home, "voices"))
     except Exception as err:  # noqa: BLE001 - told to the service, which says it to the user
         answer({"error": f"{type(err).__name__}: {err}"[:400]})
         return 1

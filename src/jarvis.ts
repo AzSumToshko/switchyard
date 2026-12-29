@@ -410,9 +410,9 @@ function endTree(child: { pid: number; kill(): void }): void {
   else child.kill();
 }
 
-async function run(argv: string[], env: Record<string, string>, onLine: (line: string) => void, timeoutMs?: number, signal?: AbortSignal, cwd = APP_DIR): Promise<{ code: number; tail: string[] }> {
+async function run(argv: string[], env: Record<string, string>, onLine: (line: string) => void, timeoutMs?: number, signal?: AbortSignal, cwd = APP_DIR, around: Record<string, string | undefined> = process.env): Promise<{ code: number; tail: string[] }> {
   if (signal?.aborted) throw new Error(INSTALL_STOPPED);
-  const child = Bun.spawn(argv, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
+  const child = Bun.spawn(argv, { cwd, env: { ...around, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
   guard(child.pid, "voice install");
   const timer = timeoutMs ? setTimeout(() => endTree(child), timeoutMs) : undefined;
   // Stopped from the settings: the program and what it started end now, not when it would have finished.
@@ -457,6 +457,10 @@ async function runForVoices(args: string[], timeoutMs: number, options: RunOptio
   return { code, error: error || (code ? (tail.at(-1) ?? "").slice(0, 300) : "") };
 }
 
+/** What uv is given of the daemon's own surroundings when it makes the part for the graphics card: no key or token, and no other place to fetch from than the lock file's. */
+const FOR_UV = /^(systemroot|systemdrive|windir|comspec|os|path|pathext|temp|tmp|tmpdir|userprofile|home|homedrive|homepath|localappdata|appdata|programdata|programfiles|number_of_processors|processor_\w+|lang|lc_all|xdg_\w+|uv_cache_dir|uv_python_install_dir|(http|https|all|no)_proxy|ssl_cert_(file|dir))$/i;
+export const uvSurroundings = (env: Record<string, string | undefined> = process.env): Record<string, string | undefined> => Object.fromEntries(Object.entries(env).filter(([name]) => FOR_UV.test(name)));
+
 /** What the voices on the graphics card run in: several GB, set up when the first of them is downloaded and deleted with the last. */
 const cardPart: NonNullable<VoicesDeps["card"]> = {
   ready: () => {
@@ -480,7 +484,7 @@ const cardPart: NonNullable<VoicesDeps["card"]> = {
     writeServiceFiles();
     // Exactly what the lock file names, each package checked against its sum. Compiled now: left to the first
     // sentence, that took it from half a minute to almost three.
-    const { code, tail } = await run([uv, "sync", "--frozen", "--no-dev", "--compile-bytecode"], { UV_PROJECT_ENVIRONMENT: CARD_VENV, UV_PYTHON: "3.12" }, () => {}, INSTALL_LIMITS.cuda, signal, CARD_DIR);
+    const { code, tail } = await run([uv, "sync", "--frozen", "--no-dev", "--no-config", "--compile-bytecode"], { UV_PROJECT_ENVIRONMENT: CARD_VENV, UV_PYTHON: "3.12" }, () => {}, INSTALL_LIMITS.cuda, signal, CARD_DIR, uvSurroundings());
     if (code !== 0) throw new Error(`the part for the graphics card could not be set up: ${tail.slice(-3).join(" ").slice(0, 400)}`);
     writeFileSync(CARD_MARK, hashOf(String(CARD_LOCK)));
   },

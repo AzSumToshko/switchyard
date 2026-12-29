@@ -4,6 +4,7 @@ packs.json lists every file of each pack: an address that names one fixed versio
 the SHA-256. A file that is not exactly the listed one is not kept. Three packs also hold a small
 Python package, fetched and checked the same way and unpacked beside the model: what those need is
 already in the service's own environment (numpy, onnxruntime, soundfile), so nothing is installed.
+What is loaded as code is checked again each time, right before it is loaded (check()).
 Two need PyTorch, which is an environment of its own (gpu/pyproject.toml, made by the daemon).
 
 To move a pack to a newer version, change the addresses, sizes and sums in packs.json together; the
@@ -19,6 +20,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 import urllib.error
@@ -32,6 +34,8 @@ VOICES: dict[str, dict] = _listing["voices"]
 
 BLOCK = 1 << 18
 TRIES = 4  # a connection that breaks is picked up where it was
+# Numbers and nothing else, and gigabytes of them: of these only the size is looked at again before loading.
+NUMBERS = (".safetensors", ".onnx")
 
 
 def version(name: str) -> str:
@@ -53,8 +57,51 @@ def ready(models_dir: str, name: str) -> bool:
     return here and all(ready(models_dir, need) for need in PACKS[name].get("needs", []))
 
 
+def _found(top: str) -> list[str]:
+    """Every file under a folder, as the listing writes paths. A link is named as if it were a file: none belongs here."""
+    names = []
+    for where, folders, files in os.walk(top):
+        links = [one for one in folders if os.path.islink(os.path.join(where, one)) or os.path.isjunction(os.path.join(where, one))]
+        folders[:] = [one for one in folders if one not in links]
+        names += [os.path.relpath(os.path.join(where, one), top).replace(os.sep, "/") for one in [*files, *links]]
+    return names
+
+
+def check(models_dir: str, name: str) -> None:
+    """Raises unless the pack is what the listing says it is. Called right before something of it is loaded:
+    a model may bring Python files, and settings that name them, and the package beside it is Python too.
+    Each of those has to have its sum, and a file that nobody listed is reason enough to load nothing."""
+    home = folder(models_dir, name)
+    changed = RuntimeError("its files are not the ones that were downloaded, so it was not loaded. Remove it and download it again")
+    listed = PACKS[name]["files"]
+    for file in listed:
+        path = os.path.join(home, *file["path"].split("/"))
+        if os.path.islink(path) or not (os.path.isfile(path) and os.path.getsize(path) == file["bytes"] if path.endswith(NUMBERS) else _right(path, file)):
+            raise changed
+    if {f"model/{one}" for one in _found(os.path.join(home, "model"))} - {file["path"] for file in listed}:
+        raise changed
+    for file in listed:
+        if not file.get("unpack"):
+            continue
+        lib = os.path.join(home, file["unpack"])
+        # What Python compiled here earlier would be loaded in place of the files that are checked.
+        for where, folders, _files in os.walk(lib):
+            if "__pycache__" in folders:
+                folders.remove("__pycache__")
+                shutil.rmtree(os.path.join(where, "__pycache__"), ignore_errors=True)
+        with zipfile.ZipFile(os.path.join(home, *file["path"].split("/"))) as package:
+            inside = {one for one in package.namelist() if not one.endswith("/")}
+            if set(_found(lib)) != inside:
+                raise changed
+            for one in inside:
+                with open(os.path.join(lib, *one.split("/")), "rb") as here:
+                    if here.read() != package.read(one):
+                        raise changed
+
+
 def use_code(models_dir: str, name: str) -> None:
-    """Makes the Python package that came with a pack importable."""
+    """Makes the Python package that came with a pack importable, once the whole pack was checked."""
+    check(models_dir, name)
     path = os.path.join(folder(models_dir, name), "lib")
     if path not in sys.path:
         # Last, so nothing in it can stand in for a package of the service's own.
@@ -121,12 +168,14 @@ def _fetch(file: dict, path: str, told) -> None:
 
 
 def _unpack(wheel: str, target: str) -> None:
-    """A Python package is a zip. Its names are checked, although the file itself was: nothing may land outside."""
+    """A Python package is a zip. Its names are checked, although the file itself was: nothing may land outside.
+    That refuses "..", whole paths and drive letters; a link is refused by its kind."""
     shutil.rmtree(target, ignore_errors=True)
     root = os.path.realpath(target)
     with zipfile.ZipFile(wheel) as package:
-        for name in package.namelist():
-            if not os.path.realpath(os.path.join(root, name)).startswith(root + os.sep):
+        for entry in package.infolist():
+            outside = not os.path.realpath(os.path.join(root, entry.filename)).startswith(root + os.sep)
+            if outside or ":" in entry.filename or stat.S_ISLNK(entry.external_attr >> 16):
                 raise RuntimeError("the package holds a file that belongs nowhere, so it was not unpacked")
         package.extractall(root)
 

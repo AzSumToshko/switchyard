@@ -14,8 +14,9 @@
 // those are left out, for they may go any day. So is Edge's child's voice: she is a grown woman. A voice that speaks both languages is
 // here twice, once for each. Women come first, as the defaults are women's voices.
 //
-// Edge's "multilingual" voices are listed for English alone. They do speak Bulgarian, but with a Russian
-// accent: a program that tells languages apart took Ava and Emma for Russian in ten samples out of ten.
+// Edge's "multilingual" voices are listed for English alone. They do speak Bulgarian, but the women with a
+// Russian accent: a program that tells languages apart took Ava and Emma for Russian in ten samples out of
+// ten. The men, voices of the same kind, were not measured.
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";

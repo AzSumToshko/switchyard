@@ -48,6 +48,15 @@ them (`voice/packs.py`), goes on where a broken download stopped, and refuses a 
 in the list. `ready` in the pack's folder is written last and holds the list's version, so a pack counts
 only when it is whole and current. `voice/engines.py` speaks with them.
 
+Before a pack is loaded it is checked again (`packs.check`): every file that is code or settings by its
+sum, the weights by their size, and a file that is not in the list is refused with the whole pack. The
+process on the graphics card, which runs code that came with a model, gets only the environment variables
+it needs, so no token or key.
+
+A voice on the graphics card also takes ordinary memory: 7.4 GB while GovorBG's loads. With less than 9 GB
+left to give out it is not begun, because the program that ends for want of memory could be any other.
+Another voice speaks instead, and Settings says why.
+
 | Pack | Voices | Size | Runs on |
 | --- | --- | --- | --- |
 | `glas` | `glas-1`, `glas-2`, `glas-3` (Bulgarian only) | 64 MB | Processor, about 1 s a sentence |
