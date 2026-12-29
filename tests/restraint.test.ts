@@ -10,7 +10,7 @@ import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/conf
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
 import { FOR_PHONE_HEADER, continuesInApp } from "../src/phone-voice";
-import { RateLimit } from "../src/ratelimit";
+import { RateLimit, askShares } from "../src/ratelimit";
 import { Remote } from "../src/remote";
 import { localFolder } from "../src/roots";
 import { WORKTREE_DIR } from "../src/worktree";
@@ -809,6 +809,26 @@ describe("a share for each caller", () => {
     expect(limit.take("b")).toBeDefined();
     clock.now = 1500;
     expect(limit.take("a")).toBeDefined();
+  });
+
+  test("a question to the user's own models refused by the workers' share is not counted in the worker's own (round 12)", () => {
+    const clock = { now: 0 };
+    const take = askShares(() => clock.now);
+    // All the workers together: 4 at once. Four workers fill that.
+    const busy = ["w1", "w2", "w3", "w4"].map((scope) => take({ scope })!);
+    expect(busy.every(Boolean)).toBe(true);
+    // A fifth worker is refused by the shared share, again and again: its own ten minutes are not spent on that.
+    for (let n = 0; n < 30; n++) expect(take({ scope: "w5" })).toBeUndefined();
+    for (const done of busy) done();
+    for (let n = 0; n < 20; n++) {
+      const one = take({ scope: "w5" });
+      expect([n, Boolean(one)]).toEqual([n, true]);
+      one!();
+    }
+    // Its own share is 20 in ten minutes, counted from the questions that were asked.
+    expect(take({ scope: "w5" })).toBeUndefined();
+    // Everything that holds the token has a share of its own.
+    expect(take("full")).toBeDefined();
   });
 });
 

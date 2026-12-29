@@ -28,7 +28,7 @@ import { pruneCommitCheckouts, sweepCommitCheckouts } from "./gitops";
 import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
 import { redact } from "./reportkit";
 import { narrowOptions } from "./freedom";
-import { RateLimit } from "./ratelimit";
+import { RateLimit, askShares } from "./ratelimit";
 import { toolboxCamera } from "./reportshots";
 import { TurnWatch, turnOrigin, turnTask } from "./turnlog";
 import { pruneScreens, shotPath } from "./shots";
@@ -1452,23 +1452,10 @@ function serve(): void {
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   /**
    * A question to one of the user's own models is open to every holder of the token and to workers
-   * (the ask tool), and each one occupies the user's model server. So each caller gets its share:
-   * everything that holds the token together, and each worker on its own, a smaller one, with all
-   * the workers together held to one more share, so a worker that delegates cannot multiply its
-   * own. The app is not counted.
+   * (the ask tool), and each one occupies the user's model server: each caller gets its share
+   * (askShares). The app is not counted.
    */
-  const asking = new RateLimit(40, 10 * 60_000, 3);
-  const workerAsking = new RateLimit(20, 10 * 60_000, 2);
-  const allWorkersAsking = new RateLimit(60, 10 * 60_000, 4);
-  /** Counts a question from a caller other than the app; what to call when it is done, or undefined when it is over its share. */
-  const takeAsk = (who: "full" | { scope: string }): (() => void) | undefined => {
-    if (who === "full") return asking.take("token");
-    const own = workerAsking.take(who.scope);
-    if (!own) return undefined;
-    const all = allWorkersAsking.take("workers");
-    if (!all) { own(); return undefined; }
-    return () => { own(); all(); };
-  };
+  const takeAsk = askShares();
   // How often a caller other than the app may fill in the New Task form: once in ten seconds.
   const drafting = new RateLimit(1, 10_000);
   /**
@@ -1996,6 +1983,12 @@ function serve(): void {
           if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
           if (path.startsWith("/custom-models/") && post) {
             server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
+            // Only the app proven by its proof (x-switchyard-owner) asks with the app's limits and
+            // uncounted. A request the connection alone says is from the app is counted with the
+            // token's share, on purpose: the app shows its proof on every call once it has connected,
+            // so only a moment of its start-up is without it; looking up the program behind a
+            // connection for every question would cost more than the share it saves; and run from
+            // source every holder of the token counts as the app by its connection (fromOwnProgram).
             if (path !== "/custom-models/ask" || proven) return json(await customRoute(path, body, proven));
             const done = takeAsk(who);
             if (!done) return json({ error: "Too many questions to your own models in a short time. Wait a few minutes, then ask again." }, 429);
