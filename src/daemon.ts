@@ -1019,7 +1019,7 @@ function serve(): void {
   // ---- memory bank ----
   const notes = new MemoryStore();
   void notes.warm(); // a large memory is read in the background, not by the first request that needs it
-  const memory = new MemoryAgent(notes, { config: () => hub.getConfig().memory!, label: (root) => projectLabel(root, hub.getProjects()) });
+  const memory = new MemoryAgent(notes, { config: () => hub.getConfig().memory!, label: (root) => projectLabel(root, hub.getProjects()), heldBack: (id) => hub.heldBack(id) });
   hub.memoryBrief = (task) => memory.brief(task);
   hub.memoryWrapUp = (task, since) => memory.wrapUp(task, since);
   plans.memoryNotes = (cwd, goal) => memory.planNotes(cwd, goal);

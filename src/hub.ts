@@ -645,6 +645,17 @@ export class Hub {
   }
 
   /**
+   * Whether what a task's agent does now answers to something other than the app: the task was
+   * started outside it, its latest turn (working or ended) was asked for outside it (restrained),
+   * or such a turn is about to start. What it writes for every project (memory notes) is held back
+   * then. An unknown task counts as held back.
+   */
+  heldBack(id: string): boolean {
+    const task = this.tasks.get(id);
+    return !task || Boolean(task.outside || task.restrainNext) || this.restrained(id);
+  }
+
+  /**
    * Sets aside, for the next turn only, what only the app may give a task, before something other
    * than the app continues it: approving its requests without asking, and options such as a mode
    * that acts unasked (src/freedom.ts). The token alone may start a task with neither, so continuing

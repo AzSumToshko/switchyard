@@ -436,6 +436,26 @@ describe("starting a scheduled task early (0.23.2 review)", () => {
   });
 });
 
+describe("what a task writes for every project (round 11)", () => {
+  test("is held back while its turn, or its task, was not asked for in the app", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    expect(hub.heldBack(task.id)).toBe(false);
+    hub.send(task.id, "FAKE say from a program", "program");
+    await ended(task);
+    // The program's turn ended; until the app's next one starts it still counts.
+    expect(hub.heldBack(task.id)).toBe(true);
+    hub.send(task.id, "FAKE say free");
+    await ended(task);
+    expect(hub.heldBack(task.id)).toBe(false);
+    // A task started outside the app, on every turn; and one that is not known.
+    const outside = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", outside: true });
+    await ended(outside);
+    expect(hub.heldBack(outside.id)).toBe(true);
+    expect(hub.heldBack("tnothere")).toBe(true);
+  });
+});
+
 describe("a message from the agent that delegated the task", () => {
   test("is labelled as that agent's, and the task goes on with the freedom it has", async () => {
     const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", title: "Lead the work" });

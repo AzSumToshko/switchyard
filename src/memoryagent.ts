@@ -55,10 +55,21 @@ export function authorOf(note: Note): string {
   return `${note.by || "unknown"}, an agent`;
 }
 
+/** Said when a turn the app did not ask for saves a note with nowhere but all projects to keep it. */
+const HELD_NO_PROJECT = "This turn was not asked for in the Switchyard app, so what it saves is kept only for its project, and it is not working in a project's folder. Say it in your report instead.";
+/** Said when such a turn asked for a note kept for all projects. */
+const HELD_KEPT = "Kept for this project only: this turn was not asked for in the Switchyard app, so it does not write notes for all projects. The user can widen it in the Memory page.";
+
 export interface MemorySources {
   config: () => MemoryConfig;
   /** The name the user knows a project by. */
   label: (root: string) => string;
+  /**
+   * True while a task's turn was asked for by something other than the app, or the task was
+   * started outside it (Hub.heldBack). What such a turn writes stays in its project: every
+   * project's agents read the notes kept for all projects, so they are the user's to widen.
+   */
+  heldBack?: (taskId: string) => boolean;
 }
 
 export class MemoryAgent {
@@ -351,7 +362,11 @@ export class MemoryAgent {
     const project = this.projectOf(caller.cwd);
     if (args.type === "journal") throw new MemoryError("Switchyard writes the journal itself. Use another type.");
     if (!project && args.scope === "project") throw new MemoryError("You are not working in a project's folder, so there is no project to keep it for. Use scope global if it holds everywhere.");
-    const target = args.scope === "global" ? "" : project;
+    // A turn something other than the app asked for keeps what it writes in its own project.
+    const held = this.heldBack(caller);
+    if (held && !project) throw new MemoryError(HELD_NO_PROJECT);
+    const narrowed = held && args.scope === "global";
+    const target = args.scope === "global" && !held ? "" : project;
     if (!args.force) {
       const twin = this.store.similar(args.title, args.body, this.store.about(project))[0];
       const named = this.store.about(project).find((note) => note.title.toLowerCase() === args.title.trim().toLowerCase());
@@ -363,13 +378,13 @@ export class MemoryAgent {
     const { by, source } = this.author(caller);
     const note = this.store.create({ title: args.title, body: args.body, type: args.type, summary: args.summary, tags: args.tags, files: this.relativeFiles(caller, args.files), project: target }, by, source);
     this.noteWrite(caller, note.id);
-    return { text: [`Saved as [[${note.id}]] (${note.type}, ${target ? this.label(target) : "all projects"}).`, this.linkAdvice(note, project)].filter(Boolean).join("\n") };
+    return { text: [`Saved as [[${note.id}]] (${note.type}, ${target ? this.label(target) : "all projects"}).`, narrowed ? HELD_KEPT : "", this.linkAdvice(note, project)].filter(Boolean).join("\n") };
   }
 
   edit(caller: Caller, args: { id: string; append?: string; find?: string; replace_with?: string; body?: string; title?: string; summary?: string; type?: string; tags?: string[]; files?: string[]; outdated?: boolean }): ToolResult {
     this.must();
     const project = this.projectOf(caller.cwd);
-    const note = this.changeable(args.id, project);
+    const note = this.changeable(args.id, project, caller);
     if (args.type === "journal") throw new MemoryError("Switchyard writes the journal itself. Use another type.");
     let body = args.body ?? note.body;
     if (args.find !== undefined) {
@@ -394,16 +409,25 @@ export class MemoryAgent {
 
   forget(caller: Caller, args: { id: string; reason?: string }): ToolResult {
     this.must();
-    const note = this.changeable(args.id, this.projectOf(caller.cwd));
+    const note = this.changeable(args.id, this.projectOf(caller.cwd), caller);
     this.store.remove(note.id, this.author(caller).by);
     this.noteWrite(caller, note.id);
     return { text: `Removed "${note.title}". The user can bring it back from the memory's trash.` };
   }
 
-  /** A note an agent may change. What the user wrote, or pinned, is theirs: only they change it. */
-  private changeable(ref: string, project: string): Note {
+  /** Whether the caller is a task whose turn something other than the app asked for (MemorySources.heldBack). */
+  private heldBack(caller: Caller): boolean {
+    return Boolean(caller.taskId && this.sources.heldBack?.(caller.taskId));
+  }
+
+  /**
+   * A note an agent may change. What the user wrote, or pinned, is theirs: only they change it. A
+   * note kept for all projects is not changed by a turn something other than the app asked for.
+   */
+  private changeable(ref: string, project: string, caller?: Caller): Note {
     const note = this.find(ref, project);
     if (note.type === "journal") throw new MemoryError("Switchyard keeps the journal; it is not edited by agents.");
+    if (!note.project && caller && this.heldBack(caller)) throw new MemoryError(`"${note.title}" is kept for all projects, and this turn was not asked for in the Switchyard app, so it may change only this project's notes. If the note is wrong, say so in your report.`);
     const instead = `If it is wrong, tell them in your report, and save what you found as a note of its own that links to [[${note.id}]].`;
     if (pinnedByUser(note)) throw new MemoryError(`The user pinned "${note.title}", so only they change it. ${instead}`);
     if (byUser(note)) throw new MemoryError(`The user wrote "${note.title}", so only they change it. ${instead}`);
