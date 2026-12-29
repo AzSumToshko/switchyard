@@ -182,6 +182,12 @@ pre.detail{background:var(--press);border-radius:8px;padding:8px 10px;margin-top
 .chat .open{flex:none;align-self:flex-start;padding:0 20px}
 .msg.off{color:var(--muted);border-style:dashed}
 .msg.wait-note{color:var(--muted)}
+.msg.shown{max-width:none;align-self:stretch;display:grid;gap:8px;font-size:14px;line-height:20px}
+.msg.shown b{font-size:15px}
+.msg.shown dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0;white-space:normal}
+.msg.shown dt{font-size:12px;line-height:16px;color:var(--muted)}
+.msg.shown dd{margin:0;font-size:16px;line-height:22px;font-weight:600}
+.msg.shown .more{justify-self:start;text-align:left}
 .lapsed{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
 .lapsed .more{flex:none}
 .tools{margin-top:8px}

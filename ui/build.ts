@@ -3,7 +3,7 @@
 //   bun ui/build.ts --dev      unminified, with source maps (what the dev servers use)
 //
 // Two targets come out of the one codebase in ui/src:
-//   ui/dist/desktop/   the desktop app's windows (index, popup, gauge, terminal). Tauri embeds
+//   ui/dist/desktop/   the desktop app's windows (index, popup, gauge, terminal, jarvis, display). Tauri embeds
 //                      this folder in the app (app/tauri.conf.json, frontendDist).
 //   ui/dist/phone/index.html   the phone page as ONE file, scripts and styles inside it. The
 //                      daemon carries it as text (src/remote.ts) and allows exactly these scripts
@@ -26,7 +26,6 @@ export interface BuildOptions {
  * must stay one file, so it is built without.
  */
 async function bundle(entrypoints: string[], outdir: string, dev: boolean, split = false): Promise<void> {
-  rmSync(outdir, { recursive: true, force: true });
   const result = await Bun.build({
     entrypoints,
     outdir,
@@ -39,6 +38,12 @@ async function bundle(entrypoints: string[], outdir: string, dev: boolean, split
   if (!result.success) {
     for (const log of result.logs) console.error(log);
     throw new Error("The interface did not build.");
+  }
+  for (const page of entrypoints) {
+    // A page linked to a script that is not its own opens as an empty window, and nothing else says so.
+    const name = basename(page);
+    const script = readFileSync(join(outdir, name), "utf8").match(/<script\b[^>]*\bsrc="([^"]+)"/)?.[1];
+    if (!script || !readFileSync(join(outdir, script), "utf8").includes('getElementById("root")')) throw new Error(`The build gave ${name} a script that does not start it.`);
   }
 }
 
@@ -105,12 +110,19 @@ export async function build(options: BuildOptions = {}): Promise<{ desktop: stri
   const out = options.out ?? dist;
   const desktop = join(out, "desktop");
   const pages = pageEntrypoints();
-  await bundle(pages.desktop, desktop, dev, true);
+  // Two builds into one folder, whose files are named after what is in them. Bun (1.3.11) mixes up
+  // which script belongs to which page when six or more pages are split in one build. The small
+  // windows share their code with each other, and the main window's is its own.
+  const main = pages.desktop.filter((page) => basename(page) === "index.html");
+  rmSync(desktop, { recursive: true, force: true });
+  await bundle(main, desktop, dev, true);
+  await bundle(pages.desktop.filter((page) => !main.includes(page)), desktop, dev, true);
   // Files the pages name by address (pictures drawn through CSS, the window icon) are copied as they are.
   if (existsSync(join(root, "public"))) cpSync(join(root, "public"), desktop, { recursive: true });
   copyEditorFiles(desktop);
 
   const staging = join(out, ".phone");
+  rmSync(staging, { recursive: true, force: true });
   await bundle([pages.phone], staging, dev);
   const phone = join(out, "phone", "index.html");
   mkdirSync(join(out, "phone"), { recursive: true });

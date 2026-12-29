@@ -1,0 +1,6 @@
+{
+  "identifier": "display",
+  "description": "Catalina's display: the daemon's API (its cards, her state, closing it, stopping her, yes and no), dragging itself, opening the main window on a task, and opening the page an answer came from. It is told nothing by the app, so it has no feed, and it has no event API",
+  "windows": ["display"],
+  "permissions": ["core:window:allow-start-dragging", "allow-api", "allow-open-main", "allow-open-link"]
+}

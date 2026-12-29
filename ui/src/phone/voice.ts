@@ -5,8 +5,9 @@ import { createStore } from "../lib/store";
 import { api, message } from "./api";
 import { load } from "./state";
 
+export interface VoiceCard { title: string; facts: { label: string; value: string }[]; text: string; sources: { title: string; url: string }[] }
 /** src/phone-voice.ts, PhoneExchange and PhoneVoiceView. */
-export interface VoiceExchange { id: number; at: number; text: string; state: "thinking" | "answered" | "asked" | "refused" | "failed"; reply?: string; action?: string; show?: string }
+export interface VoiceExchange { id: number; at: number; text: string; state: "thinking" | "answered" | "asked" | "refused" | "failed"; reply?: string; action?: string; show?: string; /** What she shows beside the answer (CardContent in src/jarvis-display.ts). */ card?: VoiceCard }
 export interface VoiceView { name: string; enabled: boolean; busy: boolean; exchanges: VoiceExchange[]; pending: { question: string; action: string; left: number } | null }
 
 /** `until`: when her question lapses by this phone's clock. */

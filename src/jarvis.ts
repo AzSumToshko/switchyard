@@ -28,7 +28,7 @@ import { LOOKUP_SCHEMA, foundIn, lookupPrompt, type Found } from "./jarvis-looku
 import { drastic, mediaOf, pageOf } from "./jarvis-open";
 import { activeTasks, confirmation, corrected, expectedNames, greeting, instant, instantAnswer, isStop, moreThanYes, nameIn, namesOf, notRunning, plain, waitingSentence, wordsOf, type InstantKind, type Lang } from "./jarvis-words";
 import { Memory, memoryRequest, type MemoryRequest } from "./jarvis-memory";
-import { Reminders, Spokesman, reminderIn, spokenTime, type News } from "./jarvis-reminders";
+import { Reminders, Spokesman, quietNow, reminderIn, spokenTime, type News } from "./jarvis-reminders";
 import { Signals } from "./jarvis-signals";
 import { CATALOGUE, PACKS_JSON, Voices, modelHere, speechArgs, speechSettings, type CatalogueVoice, type RunOptions, type VoicesDeps } from "./jarvis-voices";
 import { guard, release } from "./procguard";
@@ -1208,10 +1208,10 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     lookFailed: "I couldn't find that out: ",
     lookOff: "I look things up through Claude, and you chose {custom} instead. Let me use Claude in Settings, under Mind, or have me start a task for it.",
     lookBusy: "I'm still looking for the last three things. Ask me again in a moment.",
-    openPage: "Shall I open {name}?",
-    openProgram: "Shall I start {name}?",
+    openPage: "Shall I open {what}?",
+    openProgram: "Shall I start {what}?",
     cannotOpen: "I can't open that.",
-    noProgram: "I can't find a program called {name}.",
+    noProgram: "I can't find a program called {what}.",
     whichProgram: "There are several: ",
     noMedia: "I can't reach the sound of this computer.",
     notLearned: "The voice check is on, but I haven't learned your voice yet, so I can't take that from you. In Settings, press Learn my voice, or turn the check off.",
@@ -1271,10 +1271,10 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     lookFailed: "Не успях да го намеря: ",
     lookOff: "В интернет търся чрез Claude, а ти си избрал {custom}. Разреши ми Claude в настройките, при Mind, или ми кажи да пусна задача за това.",
     lookBusy: "Още търся последните три неща. Питай ме пак след малко.",
-    openPage: "Да отворя ли {name}?",
-    openProgram: "Да пусна ли {name}?",
+    openPage: "Да отворя ли {what}?",
+    openProgram: "Да пусна ли {what}?",
     cannotOpen: "Това не мога да отворя.",
-    noProgram: "Не намирам програма на име {name}.",
+    noProgram: "Не намирам програма на име {what}.",
     whichProgram: "Има няколко: ",
     noMedia: "Нямам достъп до звука на този компютър.",
     notLearned: "Проверката на гласа е включена, но още не съм научила гласа ти, затова не мога да го приема. В настройките натисни Learn my voice или изключи проверката.",
@@ -1408,7 +1408,7 @@ async function shownWhole(title: unknown, detail: unknown, complete?: boolean): 
  * the words were not surely the owner's: then everything is asked about.
  */
 async function openThat(reply: BrainReply, t: Record<string, string>, call: ApiCall, sure: boolean, confirmed: boolean): Promise<ActionResult> {
-  const named = (words: string, name: string) => words.replace("{name}", () => name);
+  const named = (words: string, name: string) => words.replace("{what}", () => name);
   const refused = (res: { status: number; data: any }) => ({ say: res.status === 403 && res.data?.error ? String(res.data.error) : `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true, failed: true });
   const target = (reply.target ?? "").trim();
   const page = pageOf(target);
@@ -1748,7 +1748,7 @@ export class Jarvis {
   /** The tasks started by a command given at this computer, spoken or typed: what they come back with is shown. */
   private readonly toShow = new Set<string>();
   /** What she shows on the screen beside what she says. */
-  readonly display = new Display(COMPUTER, () => this.signals.touch());
+  readonly display = new Display(COMPUTER);
   /** What is being looked up on the web now. */
   private readonly looking = new Set<AbortController>();
   /** When the settings were last opened because no voice was learned. */
@@ -2176,8 +2176,6 @@ export class Jarvis {
       interrupted: this.interrupted ?? null,
       /** The last exchanges, oldest first: what was heard (or typed) and what was answered. */
       recent: this.said.map((item) => ({ at: item.at, heard: item.heard, reply: item.reply, action: item.action ?? null, outcome: item.outcome ?? null, card: item.card ?? null })),
-      /** Whether her display is on the screen, and since when; what is on it is read with GET /voice/cards. */
-      display: this.display.glance(),
       /** Whether she knows the owner's voice, which the voice check needs. */
       learned: this.learned,
       /** What a command last asked to see; the app opens it when `at` changes. */
@@ -2635,7 +2633,9 @@ export class Jarvis {
     const failed = task.status !== "done";
     const content = cardContent({ title: task.title, text: (failed ? task.error : task.output) || task.output || task.error });
     if (!content) return;
-    this.display.put(COMPUTER, { ...content, kind: "task", state: failed ? "failed" : "ready", lang: this.usualLang, asked: "", taskId: task.id, agent: plain(task.agent, 40) });
+    // A window that comes up by itself is a notice like any other: not in the quiet hours. "Show me" brings it.
+    const quiet = quietNow(this.config.quiet_from, this.config.quiet_to, new Date());
+    this.display.put(COMPUTER, { ...content, kind: "task", state: failed ? "failed" : "ready", lang: this.usualLang, asked: "", taskId: task.id, agent: plain(task.agent, 40) }, quiet);
   }
 
   /**
@@ -2682,6 +2682,8 @@ export class Jarvis {
     // More time to answer, but not for ever: a voice that is not theirs cannot keep it open.
     const expiresAt = refusals <= 2 ? Date.now() + CONFIRM_MS : pending.expiresAt;
     this.pending = { ...pending, refused: this.learned ? voice : "unlearned", refusals, expiresAt };
+    // Only a press answers it now, so the buttons are brought to the screen.
+    if (this.config.display !== false) this.display.ask();
     if (!this.learned) return this.respond(heard, t.notLearnedYes!, pending.lang, undefined, undefined, 12);
     return this.respond(heard, voice === "short" ? t.voiceShort! : voice === "no" ? t.voiceNo! : t.voiceUnknown!, pending.lang, undefined, undefined, 12);
   }

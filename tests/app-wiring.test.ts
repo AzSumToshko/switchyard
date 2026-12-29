@@ -23,7 +23,7 @@ const commandOf = (permission: string) => (permission.startsWith("allow-") ? per
 const granted = (window: string) => new Set(capabilities.filter((cap) => cap.windows.includes(window)).flatMap((cap) => cap.permissions));
 
 /** Each window's label and the script its page starts (ui/desktop/*.html). */
-const WINDOWS: Record<string, string> = { main: "index.html", popup: "popup.html", gauge: "gauge.html", terminal: "terminal.html", jarvis: "jarvis.html" };
+const WINDOWS: Record<string, string> = { main: "index.html", popup: "popup.html", gauge: "gauge.html", terminal: "terminal.html", jarvis: "jarvis.html", display: "display.html" };
 const entryOf = (page: string) => resolve(join(root, "ui/desktop"), read(`ui/desktop/${page}`).match(/<script type="module" src="([^"]+)"/)![1]!);
 
 const transpiler = new Bun.Transpiler({ loader: "tsx" });
@@ -79,9 +79,10 @@ test("no window is given core:default: each gets only the core permissions it us
  * Calls the scan finds in a window's modules that that window never makes: shared code that asks
  * only in the main window (lib/prefs.ts sets the zoom when started with `main: true`), and the
  * daemon's API in lib/bridge.ts, which the terminal window carries for bridge.invoke but is kept
- * away from (it is refused there, app/capabilities/terminal.json).
+ * away from (it is refused there, app/capabilities/terminal.json). Her display is told nothing by
+ * the app, so it never asks for a feed.
  */
-const NOT_MADE: Record<string, string[]> = { popup: ["window_zoom"], gauge: ["window_zoom"], jarvis: ["window_zoom"], terminal: ["window_zoom", "api"] };
+const NOT_MADE: Record<string, string[]> = { popup: ["window_zoom"], gauge: ["window_zoom"], jarvis: ["window_zoom"], display: ["window_zoom", "window_feed"], terminal: ["window_zoom", "api"] };
 
 test("each window's pages call only commands that window is granted, and each window uses what it is granted", () => {
   const used = new Set<string>();
@@ -150,9 +151,9 @@ function heard(modules: Set<string>): Set<string> {
 /**
  * Events the scan finds in a window's modules that the window never listens for: lib/bridge.ts
  * listens for the state only when a page subscribes to it, which the terminal window and
- * Catalina's never do (the app sends the state only to STATE_WINDOWS).
+ * Catalina's two never do (the app sends the state only to STATE_WINDOWS).
  */
-const NOT_HEARD: Record<string, string[]> = { terminal: ["state", "offline"], jarvis: ["state", "offline"] };
+const NOT_HEARD: Record<string, string[]> = { terminal: ["state", "offline"], jarvis: ["state", "offline"], display: ["state", "offline"] };
 
 test("every event the app sends to a window is listened for there, and every event a page listens for is sent to its window", () => {
   const sent = emitted();
@@ -188,7 +189,7 @@ test("no window can hear what the app sends another: nothing goes as an event, a
     if (cap.windows.includes("main")) expect(events.sort(), cap.identifier).toEqual(["core:event:allow-listen", "core:event:allow-unlisten"]);
     else expect(events, cap.identifier).toEqual([]);
   }
-  for (const window of ["popup", "gauge", "terminal", "jarvis"]) expect(granted(window).has("core:event:allow-listen"), window).toBe(false);
+  for (const window of ["popup", "gauge", "terminal", "jarvis", "display"]) expect(granted(window).has("core:event:allow-listen"), window).toBe(false);
   // And the pages of those windows listen to no event of Tauri's own, which would need it.
   for (const [window, page] of Object.entries(WINDOWS)) {
     if (window === "main") continue;

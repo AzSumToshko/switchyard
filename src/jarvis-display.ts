@@ -7,6 +7,7 @@
 //
 // Cards are kept in memory only, and only the last few. A card made for a paired phone's command
 // belongs to that phone: it is never on the computer's display (`origin`).
+import { Signals } from "./jarvis-signals";
 import type { Lang } from "./jarvis-words";
 
 /** A figure worth seeing at a glance: "High", "10 °C". */
@@ -36,8 +37,19 @@ export interface Card extends CardContent {
   agent?: string;
 }
 
+/** What GET /voice/display answers: only that there is something, and since when. */
+export interface DisplayGlance {
+  /** Goes up with every change; ask for ?since=<rev> to be answered at the next one. */
+  rev: number;
+  open: boolean;
+  /** When it was last asked to be on the screen: the app opens the window when this is new to it. */
+  at: number;
+  /** It came to the screen for a question that a press has to answer, not for a card. */
+  question: boolean;
+}
+
 /** What GET /voice/cards answers. */
-export interface DisplayView { open: boolean; at: number; id: number | null; cards: Card[] }
+export interface DisplayView extends DisplayGlance { id: number | null; cards: Card[] }
 
 const KEPT = 12;
 /** Room for a long answer; what is cut says so. */
@@ -73,7 +85,8 @@ export function cardContent(raw: any): CardContent | undefined {
   const seen = new Set<string>();
   const sources = (Array.isArray(raw.sources) ? raw.sources : []).flatMap((one: any): Source[] => {
     const url = webAddress(one?.url);
-    if (!url || seen.has(url)) return [];
+    // A link is opened from the interface only when it is https (ui/README.md), so no other is shown as one.
+    if (!url?.startsWith("https:") || seen.has(url)) return [];
     seen.add(url);
     return [{ title: line(one?.title, 120) || new URL(url).hostname, url }];
   }).slice(0, 6);
@@ -86,20 +99,34 @@ export class Display {
   private cards: { origin: string; card: Card }[] = [];
   private seq = 0;
   private isOpen = false;
-  /** When it was last asked to be on the screen: the app opens the window when this is new to it. */
   private at = 0;
+  private question = false;
   private current: number | null = null;
+  /** Who waits to hear of a change: the window, and the app that opens and closes it. */
+  private readonly news = new Signals();
 
   /** `computer` is the origin whose cards are on the display; every other card is only kept for the one who asked. */
-  constructor(private readonly computer: string, private readonly changed: () => void = () => {}, private readonly now: () => number = Date.now) {}
+  constructor(private readonly computer: string, private readonly now: () => number = Date.now) {}
 
-  /** A new card. On the computer it comes to the front of the display, which opens when it was closed. */
-  put(origin: string, card: Omit<Card, "id" | "at">): number {
+  private changed(): void {
+    this.news.touch();
+  }
+
+  /** Resolves at the next change after `seen`, or after a while without one. */
+  after(seen: number, ms?: number): Promise<void> {
+    return this.news.changed(seen, ms);
+  }
+
+  /** A new card. On the computer it comes to the front of the display, which opens when it was closed; not when `silent`, for a time nothing should come up by itself. */
+  put(origin: string, card: Omit<Card, "id" | "at">, silent = false): number {
     const id = ++this.seq;
     const mine = this.cards.filter((one) => one.origin === origin);
     const dropped = new Set(mine.slice(0, Math.max(0, mine.length + 1 - KEPT)).map((one) => one.card.id));
     this.cards = [...this.cards.filter((one) => !dropped.has(one.card.id)), { origin, card: { ...card, id, at: this.now() } }].slice(-KEPT * 6);
-    if (origin === this.computer) this.show(id);
+    if (origin === this.computer) {
+      if (silent && !this.isOpen) this.current = id;
+      else this.show(id);
+    }
     return id;
   }
 
@@ -118,16 +145,29 @@ export class Display {
     const wanted = id ?? this.current ?? this.cards.filter((one) => one.origin === this.computer).at(-1)?.card.id;
     if (wanted === undefined || !this.cards.some((one) => one.origin === this.computer && one.card.id === wanted)) return false;
     this.current = wanted;
+    this.question = false;
+    this.raise();
+    return true;
+  }
+
+  /** Comes to the screen for a question that has to be answered there. One already on the screen stays as it is: it shows the question too. */
+  ask(): void {
+    if (this.isOpen) return;
+    this.question = true;
+    this.raise();
+  }
+
+  private raise(): void {
     this.isOpen = true;
     this.at = Math.max(this.at + 1, this.now());
     this.changed();
-    return true;
   }
 
   /** Takes it off the screen. False when it was not there. The cards stay, for "show me that again". */
   hide(): boolean {
     if (!this.isOpen) return false;
     this.isOpen = false;
+    this.question = false;
     this.changed();
     return true;
   }
@@ -140,12 +180,11 @@ export class Display {
     return this.cards.find((one) => one.card.id === id)?.card;
   }
 
-  /** Only that there is something, and since when: this goes into the state every program with the token may read. */
-  glance(): { open: boolean; at: number } {
-    return { open: this.isOpen, at: this.at };
+  glance(): DisplayGlance {
+    return { rev: this.news.rev, open: this.isOpen, at: this.at, question: this.question };
   }
 
   view(): DisplayView {
-    return { open: this.isOpen, at: this.at, id: this.current, cards: this.cards.filter((one) => one.origin === this.computer).map((one) => one.card) };
+    return { ...this.glance(), id: this.current, cards: this.cards.filter((one) => one.origin === this.computer).map((one) => one.card) };
   }
 }

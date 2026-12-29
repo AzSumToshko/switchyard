@@ -5,9 +5,10 @@
 // and a stand-in brain: no microphone, no sound.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import * as config from "../src/config";
-import { Jarvis, heardAnswer, parseEvent, type ApiCall, type BrainReply, type InstallStatus } from "../src/jarvis";
+import { Jarvis, OWNER_PATH, heardAnswer, parseEvent, type ApiCall, type BrainReply, type InstallStatus } from "../src/jarvis";
 import { MEMORY_PATH } from "../src/jarvis-memory";
 
 const until = async (check: () => boolean, ms = 5000) => {
@@ -104,6 +105,13 @@ describe("the text a yes is for", () => {
   });
 });
 
+/** Whether a voiceprint is there: without one no voice can be known, and she says that instead. */
+function learned(yes: boolean): void {
+  if (!yes) return rmSync(OWNER_PATH, { force: true });
+  mkdirSync(dirname(OWNER_PATH), { recursive: true });
+  writeFileSync(OWNER_PATH, "numbers");
+}
+
 describe("the voice check", () => {
   test("with confirm_tasks off, a voice that is not surely the owner's still has to be answered on the screen or by them", async () => {
     const h = harness(() => ({ say: "Started.", action: "delegate", project: "billing-api", prompt: "Delete the old exports" }), { owner_check: true, confirm_tasks: false });
@@ -112,19 +120,41 @@ describe("the voice check", () => {
     await h.say("start the cleanup", "yes");
     expect(h.posted.map((p) => p.path)).toEqual(["/tasks"]);
     // Someone else's: asked first, and their yes is not enough.
+    learned(true);
     expect(await h.say("start the cleanup", "no")).toStartWith("Shall I start");
     expect(await h.say("yes", "no")).toContain("did not sound like you");
     expect(h.posted).toHaveLength(1);
+    learned(false);
+    await h.jarvis.stop();
+  });
+
+  test("with the check on and no voice ever learned, she says that this is why, and shows where she learns it", async () => {
+    const h = harness(() => ({ say: "Okay.", action: "stop_task", task_id: "t1" }), { owner_check: true });
+    await h.start();
+    expect(h.jarvis.status().learned).toBe(false);
+    expect(await h.say("remember that my bank is Fibank", "unknown")).toContain("haven't learned your voice yet");
+    expect(h.jarvis.status().show?.target).toBe("settings:voice:hearing");
+    expect(h.jarvis.memory.list()).toEqual([]);
+    await h.say("stop the invoice export");
+    expect(await h.say("yes, please do it now", "unknown")).toContain("can't take a spoken yes");
+    // Still closed: nothing was done, and the buttons are brought to the screen.
+    expect(h.posted).toEqual([]);
+    expect(h.jarvis.status().pending).toMatchObject({ refused: "unlearned" });
+    expect(h.jarvis.display.glance()).toMatchObject({ open: true, question: true });
+    await h.jarvis.confirm(true);
+    expect(h.posted.map((p) => p.path)).toEqual(["/tasks/t1/cancel"]);
     await h.jarvis.stop();
   });
 
   test("a reminder, a fact to keep and a fact to forget need the owner's voice", async () => {
+    learned(true);
     const h = harness(() => ({ say: "Okay.", action: "remind", message: "call the bank", at: "2030-01-01T09:00" }), { owner_check: true });
     await h.start();
     expect(await h.say("remind me tomorrow at nine to call the bank", "unknown")).toContain("did not sound like you");
     expect(await h.say("remember that my bank is Fibank", "short")).toContain("did not sound like you");
     expect(h.jarvis.memory.list()).toEqual([]);
     expect(h.jarvis.reminders.list()).toEqual([]);
+    learned(false);
     await h.jarvis.stop();
   });
 });

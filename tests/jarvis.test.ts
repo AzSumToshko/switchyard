@@ -1,6 +1,6 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as config from "../src/config";
 import {
@@ -632,6 +632,8 @@ describe("the owner's voice", () => {
   }
 
   test("a yes counts only when it surely was theirs; otherwise the screen answers", async () => {
+    mkdirSync(join(OWNER_PATH, ".."), { recursive: true });
+    writeFileSync(OWNER_PATH, "numbers");
     for (const [owner, words] of [["short", "too short"], ["no", "did not sound like you"], ["unknown", "can't check"], [undefined, "can't check"], ["maybe", "can't check"]] as const) {
       const h = await asked();
       expect(await h.say("yes", owner)).toContain(words);
@@ -641,6 +643,7 @@ describe("the owner's voice", () => {
       expect(h.posted).toEqual(["/tasks/t1/cancel"]);
       await h.jarvis.stop();
     }
+    rmSync(OWNER_PATH);
   });
 
   test("a longer yes in the owner's voice does it, and anyone may say no", async () => {

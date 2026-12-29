@@ -16,6 +16,7 @@ use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
 mod applog;
+mod display_window;
 mod feeds;
 mod jarvis_window;
 mod leave;
@@ -321,7 +322,9 @@ fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>, 
 ///   the proof;
 /// - Catalina's window reads the voice status and mutes, stops, holds to talk and answers yes or no;
 ///   the status holds what she heard and said, which the daemon gives the app alone, so it too
-///   carries the proof.
+///   carries the proof;
+/// - her display reads the same status and its cards, closes itself, stops her and answers yes or
+///   no. What is on it comes from web pages and agents, so it cannot give her a command.
 /// The daemon also knows the app by its process (src/peer.ts), so the proof alone does not decide
 /// what reaches it: this list does.
 fn window_reach(window: &str, method: &str, path: &str) -> Option<bool> {
@@ -338,6 +341,8 @@ fn window_reach(window: &str, method: &str, path: &str) -> Option<bool> {
         ("popup", "POST") if task_action("permission") => Some(true),
         (jarvis_window::WINDOW, "GET") if path == "/voice" => Some(true),
         (jarvis_window::WINDOW, "POST") if matches!(path, "/voice/mute" | "/voice/unmute" | "/voice/stop" | "/voice/confirm" | "/voice/ptt") => Some(true),
+        (display_window::WINDOW, "GET") if matches!(path, "/voice" | "/voice/cards") => Some(true),
+        (display_window::WINDOW, "POST") if matches!(path, "/voice/display" | "/voice/stop" | "/voice/confirm") => Some(true),
         _ => None,
     }
 }
@@ -1500,7 +1505,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge", jarvis_window::WINDOW]).skip_initial_state("main").build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge", jarvis_window::WINDOW]).skip_initial_state("main").skip_initial_state(display_window::WINDOW).build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
@@ -1531,6 +1536,9 @@ fn main() {
             }
             if window.label() == terminal::WINDOW {
                 terminal::on_window_event(window, event);
+            }
+            if window.label() == display_window::WINDOW {
+                display_window::on_window_event(window, event);
             }
             if window.label() == "gauge" {
                 if let WindowEvent::Moved(position) = event {
@@ -1579,6 +1587,7 @@ fn main() {
             #[cfg(windows)]
             keep_gauge_off_main(app.handle().clone());
             watch(app.handle().clone());
+            display_window::watch(app.handle().clone());
             keep_updated(app.handle().clone());
             if !silent {
                 show_main(app.handle(), None);
@@ -1654,6 +1663,16 @@ mod tests {
         }
         for (method, path) in [("GET", "/voice/memory"), ("POST", "/voice/owner/forget"), ("POST", "/voice/settings"), ("GET", "/state"), ("POST", "/config")] {
             assert_eq!(window_reach(jarvis_window::WINDOW, method, path), None, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn her_display_shows_and_answers_but_commands_nothing() {
+        for (method, path) in [("GET", "/voice"), ("GET", "/voice/cards"), ("POST", "/voice/display"), ("POST", "/voice/stop"), ("POST", "/voice/confirm")] {
+            assert_eq!(window_reach(display_window::WINDOW, method, path), Some(true), "{method} {path}");
+        }
+        for (method, path) in [("POST", "/voice/command"), ("POST", "/voice/open"), ("POST", "/voice/media"), ("POST", "/voice/settings"), ("GET", "/voice/memory"), ("GET", "/state"), ("POST", "/tasks"), ("POST", "/config")] {
+            assert_eq!(window_reach(display_window::WINDOW, method, path), None, "{method} {path}");
         }
     }
 

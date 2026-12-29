@@ -1726,7 +1726,7 @@ function serve(): void {
           }
           // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, display: jarvis.display.glance(), setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           // Anyone but the app gets the settings without what unlocks something: tokens, keys,
@@ -1955,7 +1955,11 @@ function serve(): void {
           // ---- Jarvis (voice) ----
           // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
           if (path === "/voice" && !post) return json(phoneVoice.forDesktop(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status()));
-          if (path === "/voice/cards" && !post) return json(jarvis.display.view());
+          // Her display: the app opens and closes the window by the first, the window draws the second. With ?since=<rev> both wait for the next change.
+          if ((path === "/voice/display" || path === "/voice/cards") && !post) {
+            if (url.searchParams.has("since")) await jarvis.display.after(Number(url.searchParams.get("since")));
+            return json(path === "/voice/display" ? jarvis.display.glance() : jarvis.display.view());
+          }
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());

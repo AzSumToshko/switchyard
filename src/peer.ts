@@ -163,7 +163,7 @@ export function ownerOnly(method: string, path: string): boolean {
   // What Jarvis remembers, the reminders it keeps and the owner's voice print are the user's to read.
   // The list of voices is for the settings page alone.
   // So are the answers on her display.
-  if (/^\/voice\/(memory|reminders|owner|voices|cards)$/.test(path)) return true;
+  if (/^\/voice\/(memory|reminders|owner|voices|cards|display)$/.test(path)) return true;
   // What Catalina heard and said, word for word; and the record of what every agent did, which names
   // the keys that tell one agent's browser and servers from another's (the Computer page reads it).
   if (path === "/voice" || path === "/policy/actions") return true;

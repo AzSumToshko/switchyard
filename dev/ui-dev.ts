@@ -28,6 +28,7 @@ import { DEMO_REFUSED, demoDigest, demoEditor, demoInsights, demoSessions, demoS
 import { demoAccess } from "./demo-access";
 import { demoDocker } from "./demo-docker";
 import { demoMemory } from "./demo-memory";
+import { demoDisplay } from "./demo-display";
 import { demoVoiceLists } from "./demo-voice";
 
 const demo = process.env.DEMO === "1";
@@ -114,6 +115,13 @@ const server = Bun.serve({
     const from = req.headers.get("referer");
     const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
     if (jarvis) return Response.json({ ...demoJarvis(jarvis), name: demoVoiceSettings()?.name });
+    // Her display (dev/demo-display.ts): /display.html?display=web, answer, task, working, failed, long, question or empty.
+    const shown = demo && url.pathname.startsWith("/api/voice/") ? demoDisplay(url.pathname.slice(4), req.method === "POST", from ? new URL(from).searchParams.get("display") : null) : undefined;
+    if (shown) {
+      // As the daemon does: a reader that has seen this waits for news, of which there is none here.
+      if (url.searchParams.has("since")) await Bun.sleep(5000);
+      return Response.json(shown);
+    }
     // A typed command, Stop and the answers to a question: the made-up Catalina follows them for a few seconds, and makes no sound.
     const told = demo && req.method === "POST" && url.pathname.startsWith("/api/voice/") ? demoVoicePost(url.pathname.slice(4), await req.clone().json().catch(() => ({}))) : undefined;
     if (told) return Response.json(told.body, { status: told.status });

@@ -2,10 +2,11 @@
 // and the box to write in, which stays at the bottom above the keyboard. She is shown under the
 // name set on the computer. She can do here what the phone can do itself, and nothing more.
 import { useEffect, useRef, useState } from "react";
+import { canOpenLink } from "../lib/report";
 import { useStore } from "../lib/store";
 import { Glyph, ICONS, Sheet } from "./parts";
 import { go, openTask, setMoreTab, setOpen, type Ui } from "./state";
-import { answerVoice, askVoice, readVoice, voice, type VoiceExchange } from "./voice";
+import { answerVoice, askVoice, readVoice, voice, type VoiceCard, type VoiceExchange } from "./voice";
 
 const SPARK = ["M12 4v3", "M12 17v3", "M4 12h3", "M17 12h3", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"];
 const EXAMPLES = ["What is running?", "What needs me?", "Stop everything"];
@@ -30,6 +31,18 @@ export function VoiceEntry({ s }: { s: Ui }) {
   );
 }
 
+/** The rest of an answer: what the computer would show on her display. Words from a model and from web pages, drawn as they are. */
+function Shown({ card }: { card: VoiceCard }) {
+  return (
+    <div className="msg text shown">
+      {card.title ? <b>{card.title}</b> : null}
+      {card.facts.length ? <dl>{card.facts.map((fact, index) => <div key={index}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl> : null}
+      {card.text ? <div>{card.text.replace(/\*\*([^*\n]+)\*\*/g, "$1")}</div> : null}
+      {card.sources.filter((source) => source.url.startsWith("https://") && canOpenLink(source.url)).map((source) => <button key={source.url} className="more" onClick={() => window.open(source.url, "_blank", "noopener")}>{source.title}</button>)}
+    </div>
+  );
+}
+
 function Said({ one, name }: { one: VoiceExchange; name: string }) {
   const target = one.show;
   return (
@@ -37,6 +50,7 @@ function Said({ one, name }: { one: VoiceExchange; name: string }) {
       <div className="msg user">{one.text}</div>
       {one.state === "thinking" ? <div className="msg text wait-note" role="status">{name + " is thinking…"}</div>
         : <div className={"msg text" + (one.state === "refused" || one.state === "failed" ? " off" : "")}>{one.reply}</div>}
+      {one.card ? <Shown card={one.card} /> : null}
       {target ? <button className="b open" onClick={() => show(target)}>{target.startsWith("task:") ? "Open the task" : "Open it"}</button> : null}
     </>
   );
