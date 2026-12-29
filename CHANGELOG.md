@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Catalina's voices and hearing
+- Women's voices for Bulgarian that run on this computer, to download in Settings: three of Glas BG
+  (64 MB, about a second a sentence), four of Supertonic, and with an NVIDIA graphics card OmniVoice
+  and GovorBG's own. Most of them speak English as well.
+- She can hear with GovorBG, a speech model made for Bulgarian. It needs no graphics card.
+- Each voice and speech model has its own Download, with how far it is, Stop and Remove. Start
+  several and they follow one another. A speech model no longer needs "Install again".
+- "Answers in": the language you speak, always Bulgarian, or always English.
+- She stops changing her voice without a word. An online voice that does not answer is asked again,
+  and when another voice has to speak instead, Settings says which one and why.
+- Microsoft's voices for many languages are no longer offered for Bulgarian, which Ava and Emma
+  spoke with a Russian sound. If you had chosen one, it stays until you choose another.
+
 ## 0.23.4
 
 An eleventh review looked again at everything; this release closes what it found. Phones do not

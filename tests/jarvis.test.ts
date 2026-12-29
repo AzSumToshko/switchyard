@@ -730,6 +730,15 @@ describe("voice settings", () => {
     expect(config.loadConfig()).toEqual(saved);
   });
 
+  test("a downloaded voice, what she hears with and the language she answers in are saved and read back", () => {
+    const loaded = config.loadConfig();
+    expect(config.voiceConfig({}, loaded.voice!).answer_in).toBe("");
+    const saved = config.saveConfig({ ...loaded, voice: { ...loaded.voice!, model: "govorbg", tts_bg: "piper", piper_bg: "glas-2", piper_en: "omnivoice-a-fast", answer_in: "bg" } });
+    expect(saved.voice).toMatchObject({ model: "govorbg", piper_bg: "glas-2", piper_en: "omnivoice-a-fast", answer_in: "bg" });
+    expect(config.loadConfig()).toEqual(saved);
+    config.saveConfig(loaded);
+  });
+
   test("unknown values fall back to the defaults", () => {
     const defaults = config.loadConfig().voice!;
     const v = config.voiceConfig({ model: "huge", device: "tpu" as any, tts: "robot" as any, languages: ["de"], voice_bg: "x; rm -rf", followup_seconds: -3 }, defaults);

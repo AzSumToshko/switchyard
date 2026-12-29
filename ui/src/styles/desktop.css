@@ -1477,6 +1477,11 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .her-play-ring circle { stroke-dasharray: 100; animation: her-ring var(--seconds) linear forwards; }
 @keyframes her-ring { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
 .her-loading { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--focus); }
+.her-loading.is-known { animation: none; transition: width 0.3s; }
+.her-stood-in { padding: 8px 12px; border-radius: var(--r-box); background: var(--warn-bg); color: var(--warn); }
+.her-models { display: flex; flex-direction: column; gap: 8px; }
+.her-model { height: 56px; }
+.her-model .her-size { flex: none; font-size: 12px; line-height: 16px; color: var(--text-3); }
 .her-note { display: flex; align-items: center; gap: 8px; padding: 12px 16px 0; font-size: 12px; line-height: 16px; }
 .her-none { padding: 0 16px 16px; color: var(--text-2); }
 .her-failed { padding: 8px 12px; border-radius: var(--r-box); background: var(--bad-bg); color: var(--bad); }

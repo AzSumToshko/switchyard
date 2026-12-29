@@ -163,8 +163,11 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
 
 - **Speech service** (`voice/jarvis_voice.py`): one Python process. Silero VAD cuts the
   microphone's audio into utterances; each is transcribed with Whisper (faster-whisper,
-  CTranslate2, GPU with a CPU fallback) and checked for the wake word; the command after it is
-  sent as `final {text, lang}`. It also speaks replies (Piper, or Edge TTS when chosen). Audio
+  CTranslate2, GPU with a CPU fallback) or GovorBG (ONNX, on the processor) and checked for the
+  wake word; the command after it is sent as `final {text, lang}`. It also speaks replies: with a
+  voice of this computer (Piper, or one of the packs in `voice/packs.json`), or with Edge TTS
+  when chosen. Voices that need the graphics card run in a child process with an environment of
+  its own (`voice/gpu/worker.py`), so PyTorch is only there for who downloads one. Audio
   stays in memory for one utterance. It ends when its stdin closes, so it never outlives the
   daemon.
 - **Supervision** (`Supervisor` in `src/jarvis.ts`): started when `[voice] enabled = true` and
@@ -183,6 +186,9 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   written to `~/.switchyard/voice/app`; uv makes the environment from the bundled lock file
   (adding the CUDA libraries when the card's own cannot be found), then the model and voices
   are downloaded. The running service works offline (`HF_HUB_OFFLINE=1`).
+- **More voices and models** (`Voices` in `src/jarvis-voices.ts`): one download at a time, the
+  others wait. What can be fetched is a fixed list in this repository, each file of a pack with
+  its size and SHA-256; a request names an entry, never an address.
 - **The picture of Catalina** (`ui/src/components/jarvis-avatar`): `state.ts` turns `GET /voice`
   into one of twelve states (offline, starting, sleeping, woken, listening, thinking, speaking,
   confirm, acting, done, error, muted); `renderer.ts` draws it with WebGL 2 and two small

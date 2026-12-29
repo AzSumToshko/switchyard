@@ -1,18 +1,20 @@
 """The speech service of Switchyard's voice assistant (Catalina unless renamed; the code calls her Jarvis).
 
 Listens to the microphone, finds speech with Silero VAD, looks for the wake word in what was
-said, turns the command that follows into text with Whisper (on the GPU when there is one) and
-speaks replies. It talks to the daemon with one JSON object per line:
+said, turns the command that follows into text with Whisper (on the GPU when there is one) or with
+GovorBG, and speaks replies. It talks to the daemon with one JSON object per line:
 
   stdout (events)  ready, listening, wake, partial, final {text, lang, owner?}, speaking,
                    loudness {levels, step_ms} (one for each sentence, as its sound begins),
-                   interrupted {by, text}, spoken {engine, id?, stopped?}, muted, unmuted, progress, mics,
-                   answer {id, text, lang, reason, owner?}, enrol {step, ok, reason, done}, error, log
+                   interrupted {by, text}, spoken {engine, id?, stopped?, instead? {voice, why}: another voice than
+                   the chosen one had to speak}, muted, unmuted, progress, mics,
+                   sample {id, error}, answer {id, text, lang, reason, owner?}, enrol {step, ok, reason, done}, error, log
   stdin (commands) mute, unmute, speak {text, lang, listen?, id?, confirm?}, ptt_start, ptt_stop,
                    listen {seconds}, ask {id, text, lang, seconds, language?}, cancel_ask {id},
                    stop_speaking, names {names}, enrol, cancel_enrol,
                    voice {tts, tts_bg, tts_en, voice_bg, voice_en, piper_bg, piper_en, rate, pitch, volume}
                    (how she speaks from the next reply on; no model is loaded again for it),
+                   sample {id, voice, lang, text, out, rate, volume} (a voice of packs.json, written to a file),
                    shutdown
 
 Audio never touches the disk: it is held in memory for one utterance at a time and dropped
@@ -20,8 +22,9 @@ once it has been transcribed. When stdin closes (the daemon went away) the servi
 it can never keep the microphone open on its own.
 
 Other modes, for installing and testing:
-  --download        fetch the configured model, with progress events, then exit
-  --download-voice NAME  fetch one of Piper's voices only, then exit
+  --download        fetch the configured model and voices, with progress events, then exit
+  --download-model NAME  fetch one speech model only, then exit
+  --download-voice NAME  fetch one voice only (Piper's, or one of packs.json), then exit
   --list-mics       print the input devices, then exit
   --download-speaker  fetch the model of the owner's voice check only, then exit
   --check-gpu       say whether the GPU can be used, then exit
@@ -47,17 +50,26 @@ import sys
 import threading
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import engines  # noqa: E402 - beside this file, wherever it was started from
+import packs  # noqa: E402
+
 SAMPLE_RATE = 16_000
 CHUNK = 512  # 32 ms, the window Silero VAD expects at 16 kHz
 CHUNK_MS = CHUNK * 1000 // SAMPLE_RATE
 
-# Whisper models by the name the settings use, and where they come from.
+# Whisper models by the name the settings use, where they come from, and which version of them.
 MODELS = {
-    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-    "large-v3": "Systran/faster-whisper-large-v3",
-    "medium": "Systran/faster-whisper-medium",
-    "small": "Systran/faster-whisper-small",
+    "large-v3-turbo": ("dropbox-dash/faster-whisper-large-v3-turbo", "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"),
+    "large-v3": ("Systran/faster-whisper-large-v3", "edaa852ec7e145841d8ffdb056a99866b5f0a478"),
+    "medium": ("Systran/faster-whisper-medium", "08e178d48790749d25932bbc082711ddcfdfbc4f"),
+    "small": ("Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120"),
 }
+# GovorBG: made for Bulgarian, runs on the processor, and comes as a pack (packs.json).
+GOVOR = "govorbg"
 
 # How the names she has had come out of Whisper in either language, including near misses it makes on
 # short clips. src/jarvis-words.ts has the same lists for what is typed.
@@ -154,7 +166,7 @@ def model_path(models_dir: str, name: str) -> str:
 
 
 def model_ready(models_dir: str, name: str) -> bool:
-    return os.path.isfile(os.path.join(model_path(models_dir, name), "model.bin"))
+    return packs.ready(models_dir, name) if name == GOVOR else os.path.isfile(os.path.join(model_path(models_dir, name), "model.bin"))
 
 
 def folder_size(path: str) -> int:
@@ -168,11 +180,15 @@ def folder_size(path: str) -> int:
     return total
 
 
-def download_voices(models_dir: str, names: list[str]) -> None:
-    """Fetches Piper's voices (about 60 MB each)."""
-    from pathlib import Path
+def download_pack(models_dir: str, pack: str, name: str) -> None:
+    """Fetches a pack (packs.py) with what it builds on, saying how far it is."""
+    stage = "model" if name == GOVOR else "voice"
+    packs.download(models_dir, pack, lambda done, total: emit("progress", stage=stage, model=name, done=done, total=total), lambda one: engines.finish(models_dir, one))
 
-    from piper_tts.download_voices import download_voice
+
+def download_voices(models_dir: str, names: list[str]) -> None:
+    """Fetches voices: Piper's (about 60 MB each), or the pack that one of the others is in."""
+    from pathlib import Path
 
     target = Path(models_dir) / "piper"
     target.mkdir(parents=True, exist_ok=True)
@@ -180,22 +196,28 @@ def download_voices(models_dir: str, names: list[str]) -> None:
     for left in target.glob(".piper-download-*"):
         shutil.rmtree(left, ignore_errors=True)
     for name in names:
-        if not all((target / f"{name}{ending}").is_file() for ending in (".onnx", ".onnx.json")):
+        if name in packs.VOICES:
+            download_pack(models_dir, packs.VOICES[name]["pack"], name)
+        elif not all((target / f"{name}{ending}").is_file() for ending in (".onnx", ".onnx.json")):
+            from piper_tts.download_voices import download_voice
+
             emit("progress", stage="voice", model=name)
             download_voice(name, target)
 
 
 def download(models_dir: str, name: str) -> None:
-    """Fetches a model into models_dir/<name>, reporting progress about once a second."""
+    """Fetches a speech model into models_dir/<name>, reporting progress about once a second."""
+    if name == GOVOR:
+        return download_pack(models_dir, GOVOR, GOVOR)
     from huggingface_hub import HfApi, snapshot_download
 
-    repo = MODELS.get(name)
-    if not repo:
+    if name not in MODELS:
         raise SystemExit(f"unknown model {name}")
+    repo, revision = MODELS[name]
     target = model_path(models_dir, name)
     os.makedirs(target, exist_ok=True)
     try:
-        info = HfApi().model_info(repo, files_metadata=True)
+        info = HfApi().model_info(repo, revision=revision, files_metadata=True)
         total = sum(int(s.size or 0) for s in info.siblings or [])
     except Exception:  # noqa: BLE001 - progress is a nicety; the download itself still runs
         total = 0
@@ -207,7 +229,7 @@ def download(models_dir: str, name: str) -> None:
 
     threading.Thread(target=report, daemon=True).start()
     try:
-        snapshot_download(repo, local_dir=target)
+        snapshot_download(repo, revision=revision, local_dir=target)
     finally:
         done.set()
     emit("progress", stage="model", model=name, done=folder_size(target), total=total, finished=True)
@@ -305,6 +327,43 @@ class Recognizer:
 
         encoded = self.model.encode(pad_or_trim(self.model.feature_extractor(audio)))
         return [self._decode(encoded, Tokenizer(self.model.hf_tokenizer, True, task="transcribe", language=lang), [], 1, max_length) for lang in self.languages]
+
+
+class GovorRecognizer:
+    """GovorBG, a speech model made for Bulgarian that also knows English, through ONNX Runtime. It is quick
+    enough on the processor, leaves the graphics card free, and needs no language told: it writes each
+    word in the letters of its own."""
+
+    device, compute, gpu_note = "cpu", "int8", None
+    # How it writes her name now and then (4 times in 26). Whisper does not, so with Whisper it is somebody else's name.
+    HEARD_AS = {"каталина": ["катерина"]}
+
+    def __init__(self, models_dir: str, languages: list[str]):
+        import numpy as np
+
+        if not model_ready(models_dir, GOVOR):
+            raise RuntimeError(f"The speech model {GOVOR} is not downloaded. Download it in Settings.")
+        self.languages = languages
+        started = time.perf_counter()
+        packs.use_code(models_dir, GOVOR)
+        import onnx_asr
+
+        self.model = onnx_asr.load_model("nemo-conformer-tdt", os.path.join(packs.folder(models_dir, GOVOR), "model"), quantization="int8", providers=["CPUExecutionProvider"])
+        self._hear(np.zeros(SAMPLE_RATE // 2, dtype=np.float32))
+        self.load_ms = int((time.perf_counter() - started) * 1000)
+
+    def _hear(self, audio) -> str:
+        return self.model.recognize(audio, sample_rate=SAMPLE_RATE).strip()
+
+    def transcribe(self, audio, beam: int = 1, lang: str | None = None, max_length: int = 224,
+                   names: list[str] | None = None, meant=None) -> tuple[str, str]:
+        """As Recognizer.transcribe(). There is no hint to give this model, so `names` changes nothing."""
+        text = self._hear(audio)
+        return text, script_language(text, lang or self.languages[0])
+
+    def in_each_language(self, audio, max_length: int = 48) -> list[str]:
+        """One hearing is enough: a lone "спри" comes out as that."""
+        return [self._hear(audio)]
 
 
 class Vad:
@@ -637,13 +696,33 @@ def speech_settings(given: dict) -> dict:
 
 
 class Voice:
-    """Spoken replies, each language with an engine and a voice of its own. Piper's voices run here,
-    offline; Edge's neural voices sound better but send the text to Microsoft, so they are used only
-    when chosen. Windows' own voices are the last resort."""
+    """Spoken replies, each language with an engine and a voice of its own. "piper" is any voice that runs
+    here, offline: Piper's own, or one of packs.json (engines.py). Edge's send the text to Microsoft, so
+    they are used only when chosen. When the chosen voice cannot speak, another one that is here does,
+    then Windows' own, and `instead` says so: a voice that changes without a word is a riddle."""
+
+    # Who stands in, a woman's voice first. None of those on the graphics card: they take too long to load.
+    STAND_INS = {
+        "bg": ["glas-2", "glas-3", "glas-1", "supertonic-f1"],
+        "en": ["supertonic-f1", "en_US-amy-medium"],
+    }
+    SAMPLE_KEPT_S = 120
+    # How long the online voice has for its first sound, and for a whole sentence. It usually needs a second. On
+    # a bad day it fails most of the time, and only after twelve, all the while saying that it is at it, so the
+    # library's own limits do not end the wait.
+    EDGE_FIRST_S, EDGE_WHOLE_S = 4, 12
+    # Then the voice that stood in stays for a while: she neither waits before every answer nor goes to and fro.
+    EDGE_REST_S = 120
 
     def __init__(self, engine: str, voices: dict[str, str], piper_voices: dict[str, str], models_dir: str, **more):
         self.piper_dir = os.path.join(models_dir, "piper")
-        self.loaded: dict[str, object] = {}
+        self.loaded: dict[str, object] = {}  # Piper's
+        self.more = engines.Engines(models_dir)
+        self.letting_go: threading.Timer | None = None
+        self.standing_in = False  # what speaks now is not the chosen voice
+        self.spoken_with = ""  # the local voice in use, by name
+        self.instead: dict | None = None
+        self.edge_back_at, self.edge_why = 0.0, ""
         self.stop_flag = threading.Event()
         self.out_file: str | None = None  # --say --out: write the reply to a file instead of playing it
         self.use(engine, voices, piper_voices, **more)
@@ -657,8 +736,10 @@ class Voice:
         self.voices = voices
         self.piper_voices = piper_voices
         self.rate, self.pitch, self.volume = rate, pitch, volume
+        self.edge_back_at = 0.0
         # A voice that is not spoken with any more is let go of: it holds some 100 MB.
         self.loaded = {name: voice for name, voice in self.loaded.items() if name in piper_voices.values()}
+        self._keep_chosen()
 
     def engine_for(self, lang: str) -> str:
         """"off" is for every language; otherwise a language may have an engine of its own."""
@@ -670,12 +751,20 @@ class Voice:
         if chosen == "off" or not text.strip():
             return ""
         self.stop_flag.clear()
-        order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "windows"], "windows": ["windows"]}.get(chosen, ["piper"])
+        order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "piper", "windows"], "windows": ["windows"]}.get(chosen, ["piper"])
         if self.out_file:
             order = [chosen]  # a sample of one voice in another would be a wrong answer
         parts = sentences(text) or [text]
         self.said = 0  # sentences said so far: an engine that fails half way is followed from there
-        for engine in order:
+        self.instead = None
+        why = ""
+        resting = chosen == "edge" and not self.out_file and time.monotonic() < self.edge_back_at
+        for turn, engine in enumerate(order):
+            if resting and turn == 0:
+                why = self.edge_why
+                continue
+            self.standing_in = turn > 0
+            self.spoken_with = ""
             try:
                 if engine == "edge":
                     self._stream(parts, lambda part: self._edge(part, lang))
@@ -685,46 +774,82 @@ class Voice:
                     self._sapi(" ".join(parts[self.said:]), lang)
                 else:
                     continue
+                if self.standing_in:
+                    self.instead = {"voice": self.spoken_with or engine, "why": why[:300]}
+                    if chosen == "edge" and not resting:
+                        self.edge_back_at, self.edge_why = time.monotonic() + self.EDGE_REST_S, why
                 return engine
             except Exception as err:  # noqa: BLE001 - offline, blocked or not installed: try the next one
                 log(f"{engine} voice failed: {err}")
+                why = why or str(err) or type(err).__name__
         return ""
 
     def preload(self) -> None:
-        """Loads the offline voices ahead of the first reply, which would otherwise wait for them.
-        Those of the online engine too: it falls back on them when the internet is gone."""
+        """Loads the offline voices ahead of the first reply, which would otherwise wait for them. For the
+        online engine, the one that stands in for it when the internet is gone."""
         for lang in ("bg", "en"):
-            if self.engine_for(lang) in ("piper", "edge"):
+            engine = self.engine_for(lang)
+            for pick in {"piper": [self._chosen, self._stand_in], "edge": [self._stand_in]}.get(engine, []):
                 try:
-                    self._piper_voice(lang)
+                    name = pick(lang)
+                    self.more.preload(name) if name in packs.VOICES else self._piper_voice(name)
+                    break
                 except Exception as err:  # noqa: BLE001
                     log(f"offline voice for {lang} not loaded: {err}")
 
-    def _piper_voice(self, lang: str):
-        from piper_tts.voice import PiperVoice
+    def sample(self, name: str, text: str, lang: str, out: str, rate: int, volume: int) -> None:
+        """Writes a sample of one of the voices of packs.json, whatever she speaks with herself. The voice
+        stays loaded for a while, for a sample is seldom the last one."""
+        import numpy as np
+        import soundfile as sf
 
-        name = self.piper_voices.get(lang) or self.piper_voices["en"]
+        made = [self.more.say(name, part, lang, rate, volume) for part in sentences(text) or [text]]
+        sf.write(out, np.concatenate([audio for audio, _hz in made]), made[0][1])
+        if self.letting_go:
+            self.letting_go.cancel()
+        self.letting_go = threading.Timer(self.SAMPLE_KEPT_S, self._keep_chosen)
+        self.letting_go.daemon = True
+        self.letting_go.start()
+
+    def _keep_chosen(self) -> None:
+        self.more.keep([name for lang, name in self.piper_voices.items() if self.engine_for(lang) == "piper"])
+
+    def _chosen(self, lang: str) -> str:
+        return self.piper_voices.get(lang) or self.piper_voices.get("en") or ""
+
+    def _stand_in(self, lang: str) -> str:
+        """The voice on this computer that speaks when the chosen one cannot. For the online engine that is
+        first of all the offline voice the language is set to, unless it is the man everybody starts with:
+        he is Piper's only Bulgarian voice, not one somebody picked, and a woman should not turn into him."""
+        chosen = self._chosen(lang)
+        failed = chosen if self.engine_for(lang) == "piper" else ""
+        others = sorted(os.path.basename(path)[: -len(".onnx")] for path in glob.glob(os.path.join(glob.escape(self.piper_dir), f"{lang}_*.onnx")))
+        first = [] if failed or chosen == "bg_BG-dimitar-medium" else [chosen]
+        for name in [*first, *self.STAND_INS.get(lang, []), *others]:
+            here = (self.more.ready(name) and not self.more.on_card(name)) if name in packs.VOICES else name in others
+            if here and name != failed:
+                return name
+        raise RuntimeError("no other voice is downloaded")
+
+    def _piper_voice(self, name: str):
         voice = self.loaded.get(name)
         if voice is None:
+            from piper_tts.voice import PiperVoice
+
             path = os.path.join(self.piper_dir, f"{name}.onnx")
             if not os.path.isfile(path):
-                # Until the chosen voice is here, another one of the language says it, except in a sample.
-                others = [] if self.out_file else sorted(glob.glob(os.path.join(glob.escape(self.piper_dir), f"{lang}_*.onnx")))
-                if not others:
-                    raise RuntimeError(f"the voice {name} is not downloaded")
-                log(f"the voice {name} is not downloaded; {os.path.basename(others[0])} speaks instead")
-                path = others[0]
-                name = os.path.basename(path)[: -len(".onnx")]
-                voice = self.loaded.get(name)
-            if voice is None:
-                voice = self.loaded[name] = PiperVoice.load(path)
+                raise RuntimeError(f"the voice {name} is not downloaded")
+            voice = self.loaded[name] = PiperVoice.load(path)
         return voice
 
     def _piper(self, text: str, lang: str):
+        name = self.spoken_with = self._stand_in(lang) if self.standing_in else self._chosen(lang)
+        if name in packs.VOICES:
+            return self.more.say(name, text, lang, self.rate, self.volume)
         import numpy as np
         from piper_tts.config import SynthesisConfig
 
-        voice = self._piper_voice(lang)
+        voice = self._piper_voice(name)
         # The length of each sound is what Piper can change: twice as fast is half as long.
         how = SynthesisConfig(length_scale=voice.config.length_scale * 100 / (100 + self.rate), volume=self.volume / 100)  # type: ignore[attr-defined]
         audio = np.concatenate([chunk.audio_float_array for chunk in voice.synthesize(text, how)])  # type: ignore[attr-defined]
@@ -740,14 +865,33 @@ class Voice:
         # Each is relative to the voice's own and needs its sign.
         how = {"rate": f"{self.rate:+d}%", "pitch": f"{self.pitch:+d}Hz", "volume": f"{self.volume - 100:+d}%"}
 
+        # Nobody waits in silence for a sample, so there it may take its time.
+        first, whole = (self.EDGE_WHOLE_S, 3 * self.EDGE_WHOLE_S) if self.out_file else (self.EDGE_FIRST_S, self.EDGE_WHOLE_S)
+
         async def fetch() -> bytes:
             data = bytearray()
-            async for chunk in edge_tts.Communicate(text, voice, **how).stream():
-                if chunk["type"] == "audio":
-                    data.extend(chunk["data"])
+            began = asyncio.get_running_loop().time()
+            try:
+                async with asyncio.timeout(first) as limit:
+                    async for chunk in edge_tts.Communicate(text, voice, **how).stream():
+                        if chunk["type"] == "audio":
+                            if not data:
+                                limit.reschedule(began + whole)
+                            data.extend(chunk["data"])
+            except TimeoutError:
+                raise RuntimeError("Microsoft's service did not answer in time") from None
             return bytes(data)
 
-        return sf.read(io.BytesIO(asyncio.run(fetch())), dtype="float32")
+        try:
+            sound = asyncio.run(fetch())
+        except Exception as err:  # noqa: BLE001
+            # On a good day the service leaves about one sentence in ten without an answer. Asked again it
+            # answers, and the reply stays in one voice.
+            if self.stop_flag.is_set():
+                raise
+            log(f"edge did not answer ({err or type(err).__name__}); asked once more")
+            sound = asyncio.run(fetch())
+        return sf.read(io.BytesIO(sound), dtype="float32")
 
     def _stream(self, parts: list[str], make) -> None:
         """Plays the sentences still to be said, making the next one while one plays: the first is
@@ -892,6 +1036,8 @@ class Listener:
         self.voice = voice
         self.vad = Vad()
         self.variants = wake_variants(args.wake)
+        for name, heard in getattr(recognizer, "HEARD_AS", {}).items():
+            self.variants += heard if name in self.variants else []
         self.end_chunks = max(5, args.end_silence_ms // CHUNK_MS)
         self.max_chunks = args.max_seconds * 1000 // CHUNK_MS
         self.owner = owner_check(args)
@@ -1231,7 +1377,8 @@ class Listener:
             self.deaf_until = time.monotonic() + 0.4
             if confirm > 0:
                 self.confirm_until = time.monotonic() + confirm
-        emit("spoken", engine=engine, **({"id": say_id} if say_id else {}), **({"stopped": True} if self.stopped else {}))
+        instead = getattr(self.voice, "instead", None)
+        emit("spoken", engine=engine, **({"id": say_id} if say_id else {}), **({"stopped": True} if self.stopped else {}), **({"instead": instead} if instead else {}))
         # After a reply the next words need no wake word for a few seconds; a question asks for longer.
         # listen 0 is an agent speaking: what is said next was not said to Jarvis.
         seconds = self.args.followup_seconds if listen is None else listen
@@ -1274,6 +1421,17 @@ class Listener:
 
 
 # ---------------------------------------------------------------- microphone
+
+
+def make_sample(voice: Voice, msg: dict) -> None:
+    """The "sample" command, in a thread of its own: a voice may have to be loaded, and she goes on listening meanwhile."""
+    error = ""
+    try:
+        how = speech_settings(msg)
+        voice.sample(str(msg.get("voice", "")), str(msg.get("text", "")), "bg" if msg.get("lang") == "bg" else "en", str(msg.get("out", "")), how["rate"], how["volume"])
+    except Exception as err:  # noqa: BLE001 - told to whoever asked
+        error = str(err) or type(err).__name__
+    emit("sample", id=str(msg.get("id", "")), error=error)
 
 
 def list_mics() -> list[dict]:
@@ -1370,7 +1528,7 @@ def read_wav(path: str):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="The speech service of Switchyard's voice assistant")
     p.add_argument("--models-dir", default=os.path.join(os.path.expanduser("~"), ".switchyard", "voice", "models"))
-    p.add_argument("--model", default="large-v3-turbo", choices=sorted(MODELS))
+    p.add_argument("--model", default="large-v3-turbo", choices=[*sorted(MODELS), GOVOR])
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--languages", default="bg,en")
     p.add_argument("--compute", default="", help="CTranslate2 compute type on the GPU (default int8_float16)")
@@ -1398,7 +1556,8 @@ def parse_args(argv=None):
     p.add_argument("--debug", action="store_true", help="also report speech that held no wake word")
     p.add_argument("--download", action="store_true")
     p.add_argument("--download-speaker", action="store_true")
-    p.add_argument("--download-voice", metavar="NAME", help="fetch one of Piper's voices, then exit")
+    p.add_argument("--download-voice", metavar="NAME", help="fetch one voice, then exit")
+    p.add_argument("--download-model", choices=[*sorted(MODELS), GOVOR], help="fetch one speech model, then exit")
     p.add_argument("--list-mics", action="store_true")
     p.add_argument("--check-gpu", action="store_true", help="say whether the GPU can be used, then exit")
     p.add_argument("--test-file", nargs="+")
@@ -1436,6 +1595,15 @@ def main(argv=None) -> int:
             return 5
         emit("progress", stage="done", model=args.download_voice)
         return 0
+    if args.download_model:
+        try:
+            if not model_ready(args.models_dir, args.download_model):
+                download(args.models_dir, args.download_model)
+        except Exception as err:  # noqa: BLE001
+            emit("error", message=f"The speech model could not be downloaded: {err}")
+            return 5
+        emit("progress", stage="done", model=args.download_model)
+        return 0
     if args.download:
         if not model_ready(args.models_dir, args.model):
             download(args.models_dir, args.model)
@@ -1465,7 +1633,7 @@ def main(argv=None) -> int:
     languages = [lang.strip() for lang in args.languages.split(",") if lang.strip()] or ["bg", "en"]
     voice = Voice(models_dir=args.models_dir, **{**speech_settings(vars(args)), **({"engine": "off"} if args.test_file else {})})
     try:
-        recognizer = Recognizer(args.models_dir, args.model, args.device, languages, args.compute)
+        recognizer = GovorRecognizer(args.models_dir, languages) if args.model == GOVOR else Recognizer(args.models_dir, args.model, args.device, languages, args.compute)
     except Exception as err:  # noqa: BLE001
         emit("error", message=str(err), fatal=True)
         return 2
@@ -1528,6 +1696,8 @@ def main(argv=None) -> int:
             listener.interrupt("app")
         elif cmd == "voice":
             listener.out.put(("voice", msg))
+        elif cmd == "sample":
+            threading.Thread(target=make_sample, args=(voice, msg), daemon=True).start()
         elif cmd == "names":
             names = msg.get("names")
             listener.names = [str(name)[:60] for name in names[:40]] if isinstance(names, list) else []

@@ -30,6 +30,8 @@ export interface VoiceStatus {
   show?: { at: number; target: string } | null;
   /** Why Claude answered last time instead of the custom model that was chosen. */
   brainNote?: string | null;
+  /** Why another voice than the chosen one spoke last time. */
+  voiceNote?: string | null;
   install?: { state?: string; progress?: number | null; message?: string };
   dir?: string;
   /** Goes up with every change; a daemon older than this page sends neither this nor signals. */

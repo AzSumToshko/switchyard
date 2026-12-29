@@ -89,11 +89,15 @@ test("her voices are listed; what cannot be fetched or tried out is refused with
   expect([status, data.installing, data.error]).toEqual([200, null, undefined]);
   expect(data.voices.find((voice: any) => voice.id === "bg-BG-KalinaNeural")).toEqual({ id: "bg-BG-KalinaNeural", engine: "edge", lang: "bg", name: "Kalina", gender: "female", accent: "Bulgarian", online: true, installed: true });
   expect(data.voices.find((voice: any) => voice.id === "en_US-amy-medium")).toMatchObject({ online: false, installed: false, sizeMb: 63 });
+  expect([data.models.map((model: any) => [model.id, model.installed])[0], data.downloads]).toEqual([["govorbg", false], []]);
   // The program is not installed in this home, so what is asked for properly ends there.
   const refusals: [string, unknown, number, RegExp][] = [
     ["/voice/voices/install", { id: "../../evil" }, 400, /no such voice/],
     ["/voice/voices/install", { id: "en-US-AvaNeural" }, 400, /no such voice/],
     ["/voice/voices/install", { id: "en_US-amy-medium" }, 409, /not installed/],
+    ["/voice/voices/install", { id: "govorbg" }, 409, /not installed/],
+    ["/voice/voices/remove", { id: "../../evil" }, 400, /no such voice/],
+    ["/voice/voices/remove", {}, 400, /no such voice/],
     ["/voice/preview", { lang: "en", engine: "edge", voice: "en-US-NobodyNeural" }, 400, /no such voice/],
     ["/voice/preview", { lang: "bg", engine: "edge", voice: "en-US-AvaNeural" }, 400, /for that language/],
     ["/voice/preview", { lang: "en", engine: "edge", voice: "en-US-AvaNeural", text: "a".repeat(301) }, 400, /too long/],
@@ -119,4 +123,4 @@ test("an agent's token reaches none of it", async () => {
   expect(task.output).not.toContain("[coord peers] A worker"); // the token itself is good
   for (const path of POSTS) expect([path, (await call("POST", path, {}, {})).status]).toEqual([path, 401]);
 });
-const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget", "/voice/voices/install", "/voice/preview"];
+const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget", "/voice/voices/install", "/voice/voices/stop", "/voice/voices/remove", "/voice/preview"];

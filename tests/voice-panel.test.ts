@@ -8,8 +8,8 @@ import { MAX_SAMPLE_CHARS, CATALOGUE } from "../src/jarvis-voices";
 import { FACES } from "../ui/src/components/jarvis-avatar/words";
 import { AVATAR_STATES } from "../ui/src/components/jarvis-avatar/state";
 import {
-  abilities, activityOf, awayWords, chosenVoice, engineOf, engineWhenOn, followupWords, galleryOf, genderCounts, HEADER_FIELDS, isPart, languagesOf, MAX_SAMPLE, nameInBulgarian, nameOf, nameTyped, notHereYet,
-  outcomeOf, PART_FIELDS, PARTS, pitchFigure, pitchReach, pitchWords, quietSpans, quietWords, rateFigure, rateWords, renamed, sampleRequest, sampleSentence, sentenceLang, speakersLine, speakingOff, speakingOn,
+  abilities, activityOf, awayWords, chosenVoice, downloadOf, engineOf, engineWhenOn, followupWords, galleryOf, genderCounts, HEADER_FIELDS, isPart, languagesOf, MAX_SAMPLE, nameInBulgarian, nameOf, nameTyped, notHereYet,
+  outcomeOf, PART_FIELDS, PARTS, pitchFigure, pitchReach, pitchWords, quietSpans, quietWords, rateFigure, rateWords, removalWords, renamed, sampleRequest, sampleSentence, sentenceLang, speakersLine, speakingOff, speakingOn,
   startFilter, styles, unsavedIn, voiceKind, voiceLabel, voiceToTry, volumeWords, wakeChange, wakeOffer, wakeSetting, wakeWords, withEngine, withVoice, type VoiceInfo,
 } from "../ui/src/lib/voice-panel";
 
@@ -149,14 +149,18 @@ describe("the gallery", () => {
     expect(names(list, "en", "windows", "all", "x")).toEqual(["Zira"]);
   });
 
-  test("a voice of two languages is there for each, and no two rows of the daemon's catalogue share a place", () => {
+  test("a voice of two languages is there for each it speaks well, and no two rows of the daemon's catalogue share a place", () => {
     const all = CATALOGUE.map((one) => ({ ...one, online: one.engine === "edge", installed: true }));
     for (const lang of ["bg", "en"] as const) for (const engine of ["edge", "piper"] as const) {
       const ids = galleryOf(all, lang, engine, "all", "").map((one) => one.id);
       expect(new Set(ids).size).toBe(ids.length);
     }
-    expect(names(all, "bg", "edge", "female", "")[0]).toBe("Kalina");
-    expect(names(all, "bg", "edge", "female", "")).toContain("Ava");
+    // Ava speaks Bulgarian like a Russian, so there Kalina is the only woman online.
+    expect([names(all, "bg", "edge", "female", ""), names(all, "en", "edge", "female", "").includes("Ava")]).toEqual([["Kalina"], true]);
+    // What runs on any computer comes before what needs a graphics card.
+    const bulgarian = galleryOf(all, "bg", "piper", "female", "");
+    expect(bulgarian.findIndex((one) => one.card)).toBe(bulgarian.filter((one) => !one.card).length);
+    for (const id of ["supertonic-f1", "omnivoice-a"]) for (const lang of ["bg", "en"] as const) expect([id, lang, galleryOf(all, lang, "piper", "all", "").some((one) => one.id === id)]).toEqual([id, lang, true]);
   });
 
   test("a voice's id gives a name to show", () => {
@@ -183,6 +187,22 @@ describe("the gallery", () => {
     expect(awayWords(info, v, v, false)).toContain("yet. She downloads it");
     expect(awayWords(info, { ...v, enabled: false }, v, false)).toContain("Once she is on, she downloads");
     expect(awayWords(info, v, v, true)).toStartWith("Cori is being downloaded.");
+    // One for the graphics card is several GB: nobody says it comes by itself.
+    expect(awayWords({ ...info, card: true }, v, v, false)).toStartWith("Cori is not on this computer yet. Press Download on it. Until");
+  });
+
+  test("a voice's download is found by its pack, waiting or not, and with a daemon that does not say more than which", () => {
+    const answer = { voices: [], installing: "glas-2", downloads: [{ id: "glas-2", pack: "glas", waiting: false, message: "1 MB of 64 MB", progress: 0.02 }, { id: "govorbg", pack: "govorbg", waiting: true, message: "Waiting", progress: null }] };
+    expect(downloadOf(answer, { id: "glas-1", pack: "glas" })?.message).toBe("1 MB of 64 MB");
+    expect(downloadOf(answer, { id: "govorbg" })?.waiting).toBe(true);
+    expect([downloadOf(answer, { id: "small" }), downloadOf(null, { id: "small" })]).toEqual([null, null]);
+    expect(downloadOf({ voices: [], installing: "en_US-amy-medium" }, { id: "en_US-amy-medium" })?.progress).toBeNull();
+  });
+
+  test("removing one voice of a download names the others that go with it", () => {
+    const glas = CATALOGUE.filter((one) => one.pack === "glas").map((one) => ({ ...one, online: false, installed: true }));
+    expect(removalWords([...glas, ...list], { ...glas[0]!, sizeMb: 64 })).toBe("These came in one download and go together: Glas BG 1; Glas BG 2; Glas BG 3. This frees about 64 MB. It can be downloaded again at any time.");
+    expect(removalWords(list, { ...list[0]!, sizeMb: 3331 })).toBe("This frees about 3.3 GB. It can be downloaded again at any time.");
   });
 
   test("the header names who speaks", () => {

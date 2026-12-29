@@ -142,12 +142,39 @@ export interface VoiceInfo {
   online: boolean;
   /** Ready to speak: an online voice always, a voice of this computer once it is downloaded. */
   installed: boolean;
+  /** What is downloaded for it; while it is not here, only what is still missing of that. */
   sizeMb?: number;
   note?: string;
+  /** The download it shares with other voices. */
+  pack?: string;
+  /** Runs on an NVIDIA graphics card and on nothing else. */
+  card?: boolean;
 }
 
-/** `installing` is the id of the voice being downloaded; `error` says why a part of the list is missing. */
-export interface VoicesAnswer { voices: VoiceInfo[]; installing: string | null; error?: string }
+/** A model that turns speech into text. */
+export interface ModelInfo { id: string; name: string; sizeMb: number; note: string; installed: boolean }
+
+/** A download under way, or waiting for the one before it. */
+export interface DownloadInfo { id: string; pack?: string; waiting: boolean; message: string; progress: number | null }
+
+/** `installing` is the id of the voice being downloaded; `error` says why the last download failed. A daemon older than this page sends neither models nor downloads. */
+export interface VoicesAnswer { voices: VoiceInfo[]; models?: ModelInfo[]; downloads?: DownloadInfo[]; installing: string | null; error?: string }
+
+/** The download that brings a voice or a model, when there is one: a voice of the same pack may be what it was asked for. */
+export function downloadOf(answer: VoicesAnswer | null, wanted: { id: string; pack?: string }): DownloadInfo | null {
+  const all = answer?.downloads ?? (answer?.installing ? [{ id: answer.installing, waiting: false, message: "Downloading", progress: null }] : []);
+  return all.find((one) => one.id === wanted.id || (wanted.pack !== undefined && one.pack === wanted.pack)) ?? null;
+}
+
+/** "64 MB" or "3.3 GB". */
+export const sizeWords = (mb: number): string => (mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`);
+
+/** What removing a voice takes away: every voice of its download, each named once. */
+export function removalWords(voices: VoiceInfo[], voice: VoiceInfo): string {
+  const names = [...new Set(voices.filter((one) => voice.pack !== undefined && one.pack === voice.pack).map((one) => one.name))];
+  const again = `${voice.sizeMb ? `This frees about ${sizeWords(voice.sizeMb)}. ` : ""}It can be downloaded again at any time.`;
+  return names.length > 1 ? `These came in one download and go together: ${names.join("; ")}. ${again}` : again;
+}
 
 /** A voice as the gallery shows it. `unlisted` marks the chosen one when the list does not have it. */
 export interface ShownVoice extends VoiceInfo { unlisted?: boolean }
@@ -165,13 +192,13 @@ export function voiceLabel(id: string): string {
 /**
  * The voices of one language and engine, as the gallery lists them: women first, then men; in
  * each, those ready to speak before those still to download, those made for the language before
- * those that speak many, then by name. The filter leaves the
+ * those that speak many, those for the graphics card last, then by name. The filter leaves the
  * others out, but never the chosen one: what is in force is always in sight. A chosen voice the
  * list does not have is shown first, marked as such.
  */
 export function galleryOf(voices: VoiceInfo[], lang: Lang, engine: Engine, filter: GenderFilter, chosen: string): ShownVoice[] {
   const mine = voices.filter((voice) => voice.lang === lang && voice.engine === engine);
-  const rank = (voice: VoiceInfo) => (voice.gender === "female" ? 0 : 4) + (voice.installed ? 0 : 2) + (/multilingual/i.test(voice.accent) ? 1 : 0);
+  const rank = (voice: VoiceInfo) => (voice.gender === "female" ? 0 : 4) + (voice.installed ? 0 : 2) + (/multilingual/i.test(voice.accent) ? 1 : 0) + (voice.card ? 0.5 : 0);
   const listed: ShownVoice[] = mine
     .filter((voice) => filter === "all" || voice.gender === filter || voice.id === chosen)
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -211,13 +238,14 @@ export function notHereYet(voice: Partial<VoiceConfig>, lang: Lang, voices: Voic
   return found && !found.installed ? found : null;
 }
 
-/** What happens about a chosen voice that is not here: the daemon fetches it by itself once she is on and it is saved, and another voice of the language speaks meanwhile. */
+/** What happens about a chosen voice that is not here: the daemon fetches it by itself once she is on and it is saved, and another voice of the language speaks meanwhile. One for the graphics card is several GB, and only fetched when it is asked for. */
 export function awayWords(away: VoiceInfo, voice: Partial<VoiceConfig>, saved: Partial<VoiceConfig>, downloading: boolean): string {
   const until = `Until it is here, another voice speaks ${LANG_NAMES[away.lang]}, if there is one.`;
   if (downloading) return `${away.name} is being downloaded. ${until}`;
+  if (away.card) return `${away.name} is not on this computer yet. Press Download on it. ${until}`;
   const kept = saved.enabled === true && saved.tts !== "off" && engineWhenOn(saved, away.lang) === away.engine && chosenVoice(saved, away.lang, away.engine) === away.id;
   const when = !voice.enabled ? "Once she is on, she" : kept ? "She" : "When you save, she";
-  return `${away.name} is not on this computer yet. ${when} downloads it by herself${away.sizeMb ? ` (${away.sizeMb} MB, from Hugging Face)` : ""}. ${until}`;
+  return `${away.name} is not on this computer yet. ${when} downloads it by herself${away.sizeMb ? ` (${sizeWords(away.sizeMb)}, from Hugging Face)` : ""}. ${until}`;
 }
 
 /** "Kalina in Bulgarian, Ava in English", or that she answers on the screen only. */
@@ -414,7 +442,7 @@ type Key = keyof VoiceConfig;
 /** The settings each part edits. The switch that turns her on is in the header, above all of them. */
 export const PART_FIELDS: Record<PartId, Key[]> = {
   her: ["name", "call_me", "wake_word", "style", "greet"],
-  voice: ["tts", "tts_bg", "tts_en", "voice_bg", "voice_en", "piper_bg", "piper_en", "rate", "pitch", "volume"],
+  voice: ["answer_in", "tts", "tts_bg", "tts_en", "voice_bg", "voice_en", "piper_bg", "piper_en", "rate", "pitch", "volume"],
   hearing: ["mic", "languages", "model", "device", "followup_seconds", "interrupt", "chimes", "owner_check"],
   mind: ["brain_model", "brain_custom", "brain_fallback", "memory"],
   speaking: ["announce", "quiet_from", "quiet_to", "reminders"],

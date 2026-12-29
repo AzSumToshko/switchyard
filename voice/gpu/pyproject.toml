@@ -1,0 +1,38 @@
+# The voices that need PyTorch and an NVIDIA card (OmniVoice-BG, GovorBG), in an environment of their own:
+# several GB that nobody else needs. Installed into ~/.switchyard/voice/venv-gpu with uv from the lock file
+# beside this, when the first of those voices is downloaded, and removed with the last.
+[project]
+name = "switchyard-voice-gpu"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "torch>=2.8,<2.9",
+  "torchaudio>=2.8,<2.9",
+  "transformers>=5.3,<6",
+  "omnivoice==0.2.1",
+  "soundfile>=0.13",
+  "numpy>=2",
+]
+
+[tool.uv]
+package = false
+# Nothing that was published only days ago.
+exclude-newer = "2026-12-01T00:00:00Z"
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# OmniVoice names what its training and its demo page need too. None of it is imported to speak.
+override-dependencies = [
+  "gradio; sys_platform == 'never'",
+  "tensorboardx; sys_platform == 'never'",
+  "webdataset; sys_platform == 'never'",
+  "kernels; sys_platform == 'never'",
+  "librosa; sys_platform == 'never'",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+torchaudio = { index = "pytorch-cu126" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true

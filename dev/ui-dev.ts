@@ -126,7 +126,7 @@ const server = Bun.serve({
     const look = new URLSearchParams(demo && from ? new URL(from).search : "");
     const lists = demo && url.pathname.startsWith("/api/voice/") ? await demoVoiceLists(url.pathname, req.method === "POST", req.method === "POST" ? ((await req.clone().json().catch(() => ({}))) as Record<string, unknown>) : {}, look, demoVoiceSettings()) : undefined;
     if (lists) return lists;
-    if (demo && url.pathname === "/api/voice") return Response.json({ ...demoVoiceNow(look.get("voice") ?? process.env.VOICE), name: demoVoiceSettings()?.name });
+    if (demo && url.pathname === "/api/voice") return Response.json({ ...demoVoiceNow(look.get("voice") ?? process.env.VOICE), name: demoVoiceSettings()?.name, ...(look.get("voices") === "stood-in" ? { voiceNote: "The chosen voice could not speak (No audio was received), so Glas BG 2 spoke instead." } : {}) });
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
     // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
     const access = demo ? await demoAccess(req, url, port) : undefined;

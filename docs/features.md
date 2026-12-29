@@ -331,10 +331,11 @@ What Switchyard does, with the file to start reading in for each.
   in Bulgarian and English. Say "Catalina" (or "Каталина") and a command: what is running, start
   a task in a project, send a running task a follow-up, stop a task or an agent started
   elsewhere, stop everything, put the computer to sleep. Listening, the wake word and speech
-  recognition (Whisper large-v3-turbo, on the graphics card when there is one) happen on this
+  recognition (Whisper large-v3-turbo, on the graphics card when there is one, or GovorBG, made for
+  Bulgarian, on the processor) happen on this
   computer and nothing is recorded; the words after the name go to Claude Code (`claude -p`,
   Haiku) to be understood. Replies are spoken (Piper offline by default, Microsoft's online
-  voices if chosen) and shown in the sidebar and as a notification. Stopping work and sleeping
+  voices if chosen, and more offline women's voices for Bulgarian to download) and shown in the sidebar and as a notification. Stopping work and sleeping
   always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
   seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
   also has mute and hold-to-talk. Catalina has a face: a glass orb with eyes and rings of light

@@ -262,7 +262,7 @@ export interface VoiceConfig {
   greet?: boolean;
   /** The words she answers to; several may be given, separated by commas. "catalina" also matches "Каталина". */
   wake_word: string;
-  /** Whisper model: large-v3-turbo, large-v3, medium or small. */
+  /** What turns speech into text: govorbg (made for Bulgarian), or a Whisper model: large-v3-turbo, large-v3, medium or small. */
   model: string;
   /** Where the model runs: auto (the GPU when it works), cuda or cpu. */
   device: "auto" | "cuda" | "cpu";
@@ -270,6 +270,8 @@ export interface VoiceConfig {
   mic: string;
   /** Languages it listens for; the first is used when it cannot tell. */
   languages: string[];
+  /** The language she always answers in; "" = the one she was spoken to in. */
+  answer_in?: "" | "bg" | "en";
   /** Spoken replies: piper (offline), edge (online, better), windows, or off (shown only). */
   tts: "piper" | "edge" | "windows" | "off";
   /** The engine for one language, when it differs from `tts`; "" = the same. Ignored when tts = "off". */
@@ -278,7 +280,7 @@ export interface VoiceConfig {
   /** Edge voices, used where the engine is "edge". What she says in that language goes to Microsoft to be spoken. */
   voice_bg: string;
   voice_en: string;
-  /** Piper voices, used where the engine is "piper". They run on this computer. */
+  /** The voices used where the engine is "piper": Piper's own, or one of voice/packs.json. They run on this computer. */
   piper_bg: string;
   piper_en: string;
   /** How fast she speaks, in percent of the voice's own speed: -50 to 100, 0 = as the voice is. */
@@ -621,9 +623,12 @@ model = "large-v3-turbo"
 device = "auto"
 mic = "default"
 languages = ["bg", "en"]
-# The engine that speaks: "piper" (on this computer), "edge" (online, more natural), "windows" or "off".
-# tts_bg and tts_en choose another engine for one language. Piper has no woman's voice in Bulgarian, so
-# Bulgarian uses Edge: what she says in Bulgarian is sent to Microsoft to be spoken. tts_bg = "" keeps it here.
+# The language she always answers in, "bg" or "en"; "" is the one she was spoken to in.
+answer_in = ""
+# The engine that speaks: "piper" (on this computer), "edge" (online), "windows" or "off".
+# tts_bg and tts_en choose another engine for one language. The women's voices for Bulgarian that run on
+# this computer are downloaded in Settings; until one is, Bulgarian uses Edge: what she says in Bulgarian
+# is sent to Microsoft to be spoken. tts_bg = "" keeps it here.
 tts = "piper"
 tts_bg = "edge"
 tts_en = ""
@@ -800,7 +805,7 @@ function readConfig(user: Partial<Config>): Config {
 }
 
 // ---- Jarvis (voice) settings ----
-const VOICE_MODELS = ["large-v3-turbo", "large-v3", "medium", "small"];
+const VOICE_MODELS = ["large-v3-turbo", "large-v3", "medium", "small", "govorbg"];
 const VOICE_LANGUAGES = ["bg", "en"];
 
 /** The voice settings with anything missing or unknown replaced by its default. */
@@ -833,6 +838,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     device: one(raw?.device, ["auto", "cuda", "cpu"] as const, defaults.device),
     mic: text(raw?.mic, defaults.mic).slice(0, 200),
     languages: languages.length ? [...new Set(languages)] : defaults.languages,
+    answer_in: one(raw?.answer_in, ["", "bg", "en"] as const, ""),
     tts: one(raw?.tts, ["piper", "edge", "windows", "off"] as const, defaults.tts),
     tts_bg: engine(raw?.tts_bg, defaults.tts_bg ?? ""),
     tts_en: engine(raw?.tts_en, defaults.tts_en ?? ""),
@@ -877,6 +883,7 @@ model = ${str(v.model)}
 device = ${str(v.device)}
 mic = ${str(v.mic)}
 languages = [${v.languages.map((l) => str(l)).join(", ")}]
+answer_in = ${str(v.answer_in ?? "")}
 tts = ${str(v.tts)}
 tts_bg = ${str(v.tts_bg ?? "")}
 tts_en = ${str(v.tts_en ?? "")}

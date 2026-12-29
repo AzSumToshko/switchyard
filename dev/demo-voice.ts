@@ -10,7 +10,8 @@
 //   ?owner=downloading | listening | second | short | different    learning, held at that moment
 //   ?owner=fails                   learning stops after the first phrase, as when nothing more is heard
 //   ?owner=refuses                 "Learn my voice" is refused, as when she is busy
-//   ?voices=installing             a voice of this computer is being downloaded, and stays so
+//   ?voices=installing             a voice of this computer is being downloaded, and stays so; a model waits
+//   ?voices=stood-in               another voice than the chosen one spoke last (dev/ui-dev.ts)
 //   ?voices=fails                  a download that is started fails after a few seconds
 //   ?voices=error                  the list of voices cannot be read
 //   ?preview=fails                 a sample cannot be made
@@ -19,7 +20,7 @@
 // Otherwise "Learn my voice" walks through learning by the clock, in about twenty seconds: the model
 // is fetched, three phrases are read, and the second is too short the first time.
 import type { VoiceConfig } from "../src/config";
-import { CATALOGUE, type ListedVoice } from "../src/jarvis-voices";
+import { CATALOGUE, HEARING, type Download, type ListedVoice } from "../src/jarvis-voices";
 
 interface Fact { id: string; text: string; at: number }
 interface Reminder { id: string; text: string; at: number; lang: "en" | "bg" }
@@ -160,16 +161,24 @@ function owner(path: string, post: boolean, body: Record<string, unknown>, kind:
 
 // ---- the voices she can have (GET /voice/voices), downloading one, and a sample of one ----
 
-/** The voices of this computer that the demo starts with. */
-const HERE = new Set(["bg_BG-dimitar-medium", "en_US-amy-medium", "en_GB-alan-medium"]);
+/** The voices and the model that the demo starts with. */
+const here = new Set(["bg_BG-dimitar-medium", "en_US-amy-medium", "en_GB-alan-medium", "glas", "large-v3-turbo"]);
 /** The daemon's own catalogue, and the one voice Windows has: for English, and none for Bulgarian, as on most computers. */
-const VOICES: ListedVoice[] = [...CATALOGUE, { id: "Microsoft Zira Desktop", engine: "windows" as const, lang: "en" as const, name: "Zira", gender: "female" as const, accent: "American", note: "The voice Windows has for this language" }]
-  .map((voice) => ({ ...voice, online: voice.engine === "edge", installed: voice.engine !== "piper" || HERE.has(voice.id) }));
-/** How long a made-up download lasts, and the voices it brought. */
+const VOICES = [...CATALOGUE, { id: "Microsoft Zira Desktop", engine: "windows" as const, lang: "en" as const, name: "Zira", gender: "female" as const, accent: "American", note: "The voice Windows has for this language" }];
+/** The voices of a pack are one download, so they are known by the pack's name. */
+const keyOf = (id: string): string => CATALOGUE.find((voice) => voice.id === id)?.pack ?? id;
+/** How long a made-up download lasts, and those under way: the first, and what waits for it. */
 const DOWNLOAD_MS = 9000;
-const brought = new Set<string>();
-let fetching: { id: string; since: number } | null = null;
+let line: { id: string; since: number }[] = [];
 let fetchError: string | undefined;
+
+function downloads(): Download[] {
+  return line.map(({ id, since }, place) => {
+    const share = Math.min(1, (Date.now() - since) / DOWNLOAD_MS), mb = VOICES.find((voice) => voice.id === id)?.sizeMb ?? HEARING.find((model) => model.id === id)?.sizeMb ?? 60;
+    const pack = keyOf(id);
+    return { id, ...(pack === id ? {} : { pack }), waiting: place > 0, message: place ? "Waiting for its turn" : `${Math.round(mb * share)} MB of ${mb} MB`, progress: place ? null : share };
+  });
+}
 
 /** A sound file with nothing in it: one channel of zeros, 16 bits, 8000 a second. */
 function silentWav(seconds: number): string {
@@ -185,19 +194,23 @@ async function voicesOf(path: string, body: Record<string, unknown>, look: URLSe
   const kind = look.get("voices") ?? "";
   if (path === "/api/voice/voices") {
     if (kind === "error") return Response.json({ error: "the speech service did not answer in time." }, { status: 500 });
-    if (fetching && Date.now() - fetching.since > DOWNLOAD_MS) {
+    while (line[0] && Date.now() - line[0].since > DOWNLOAD_MS) {
       if (kind === "fails") fetchError = "The voice could not be downloaded: huggingface.co did not answer.";
-      else brought.add(fetching.id);
-      fetching = null;
+      else here.add(keyOf(line[0].id));
+      line = line.slice(1).map((one, place) => (place ? one : { ...one, since: Date.now() }));
     }
-    const held = kind === "installing" ? "en_US-kristin-medium" : null;
-    return Response.json({ voices: VOICES.map((voice) => (brought.has(voice.id) && voice.id !== held ? { ...voice, installed: true } : voice)), installing: held ?? fetching?.id ?? null, ...(fetchError ? { error: fetchError } : {}) });
+    if (kind === "installing" && !line.length) line = [{ id: "supertonic-f1", since: Date.now() - 4000 }, { id: "govorbg", since: 0 }];
+    if (kind === "installing") line[0]!.since = Date.now() - 4000; // held there
+    const voices: ListedVoice[] = VOICES.map((voice) => ({ ...voice, online: voice.engine === "edge", installed: voice.engine !== "piper" || here.has(keyOf(voice.id)) }));
+    return Response.json({ voices, models: HEARING.map((model) => ({ ...model, installed: here.has(model.id) })), downloads: downloads(), installing: line[0]?.id ?? null, ...(fetchError ? { error: fetchError } : {}) });
   }
-  if (path === "/api/voice/voices/install") {
-    if (!VOICES.some((voice) => voice.id === body.id && voice.engine === "piper")) return refuse("There is no such voice to download.");
-    if (fetching) return Response.json({ error: "Another voice is being downloaded. Try again when it is done." }, { status: 409 });
-    fetching = { id: String(body.id), since: Date.now() };
+  if (/^\/api\/voice\/voices\/(install|stop|remove)$/.test(path)) {
+    const id = String(body.id), key = keyOf(id);
+    if (!HEARING.some((model) => model.id === id) && !VOICES.some((voice) => voice.id === id && voice.engine === "piper")) return refuse("There is no such voice to download.");
     fetchError = undefined;
+    if (path.endsWith("/remove")) here.delete(key);
+    else if (path.endsWith("/stop")) line = line.filter((one) => keyOf(one.id) !== key);
+    else if (!here.has(key) && !line.some((one) => keyOf(one.id) === key)) line.push({ id, since: Date.now() });
     return Response.json({ ok: true });
   }
   if (path === "/api/voice/preview") {
@@ -207,7 +220,7 @@ async function voicesOf(path: string, body: Record<string, unknown>, look: URLSe
     if (String(body.text ?? "").length > 300) return refuse("The sentence is too long: at most 300 characters.");
     const voice = VOICES.find((one) => one.id === body.voice && one.engine === body.engine && one.lang === body.lang);
     if (!voice) return refuse("There is no such voice.");
-    if (!voice.installed && !brought.has(voice.id)) return Response.json({ error: `${voice.name} is not downloaded yet.` }, { status: 409 });
+    if (voice.engine === "piper" && !here.has(keyOf(voice.id))) return Response.json({ error: `${voice.name} is not downloaded yet.` }, { status: 409 });
     return Response.json({ mime: "audio/wav", audio: silentWav(Math.min(8, 1.2 + String(body.text ?? "").length * 0.05)) });
   }
   return undefined;

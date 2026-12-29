@@ -244,7 +244,11 @@ describe("the demo's assistant", () => {
     expect((await ask("/api/voice/preview", { lang: away.lang, engine: away.engine, voice: away.id, text: "Hi." })).status).toBe(409);
     expect((await ask("/api/voice/voices/install", { id: "nothing" })).status).toBe(400);
     expect((await ask("/api/voice/voices/install", { id: away.id })).status).toBe(200);
-    expect(((await (await ask("/api/voice/voices")).json()) as VoicesAnswer).installing).toBe(away.id);
+    expect((await ask("/api/voice/voices/install", { id: "govorbg" })).status).toBe(200);
+    const during = (await (await ask("/api/voice/voices")).json()) as VoicesAnswer;
+    expect([during.installing, during.downloads?.map((one) => [one.id, one.waiting]), during.models?.some((model) => model.installed)]).toEqual([away.id, [[away.id, false], ["govorbg", true]], true]);
+    for (const id of [away.id, "govorbg"]) expect((await ask("/api/voice/voices/stop", { id })).status).toBe(200);
+    expect(((await (await ask("/api/voice/voices")).json()) as VoicesAnswer).downloads).toEqual([]);
   });
 });
 

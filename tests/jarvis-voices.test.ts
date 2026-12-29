@@ -3,12 +3,12 @@
 // while it runs, and what the brain is told of her. No sound, no microphone, no network.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { HOME, VOICE_STYLES, loadConfig, type VoiceConfig } from "../src/config";
-import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, type ServiceHandle } from "../src/jarvis";
-import { CATALOGUE, MAX_SAMPLE_CHARS, VoiceError, Voices, sampleText, speechArgs, windowsLines, type VoicesDeps } from "../src/jarvis-voices";
+import { HOME, VOICE_STYLES, loadConfig, voiceConfig, type VoiceConfig } from "../src/config";
+import { Jarvis, keptPrompt, listeningArgs, phrasesOf, systemPrompt, writeServiceFiles, type ServiceHandle } from "../src/jarvis";
+import { CATALOGUE, HEARING, MAX_SAMPLE_CHARS, PACKS_JSON, VoiceError, Voices, modelHere, packVersion, sampleText, speechArgs, windowsLines, type VoicesDeps } from "../src/jarvis-voices";
 import { afterName, greeting, instant, isStop, nameIn, namesOf, otherAlphabet, waitingSentence } from "../src/jarvis-words";
 import { ownerOnly } from "../src/peer";
 
@@ -23,8 +23,23 @@ describe("the catalogue", () => {
   test("holds every voice once for a language, and none under an id that could mean something else", () => {
     const keys = CATALOGUE.map((voice) => `${voice.lang} ${voice.engine} ${voice.id}`);
     expect(new Set(keys).size).toBe(keys.length);
-    for (const voice of CATALOGUE) expect(voice.id).toMatch(voice.engine === "edge" ? /^[a-z]{2}-[A-Z]{2}-\w+Neural$/ : /^[a-z]{2}_[A-Z]{2}-\w+-(low|medium|high)$/);
-    for (const voice of CATALOGUE.filter((one) => one.engine === "piper")) expect([voice.id.slice(0, 2), voice.sizeMb! > 50]).toEqual([voice.lang, true]);
+    for (const voice of CATALOGUE) expect(voice.id).toMatch(voice.engine === "edge" ? /^[a-z]{2}-[A-Z]{2}-\w+Neural$/ : voice.pack ? /^[a-z]+(-\w+)*$/ : /^[a-z]{2}_[A-Z]{2}-\w+-(low|medium|high)$/);
+    for (const voice of CATALOGUE.filter((one) => one.engine === "piper")) expect([voice.id, voice.sizeMb! > 50, voice.pack ? "pack" : voice.id.slice(0, 2)]).toEqual([voice.id, true, voice.pack ? "pack" : voice.lang]);
+    // A voice, a model and a download are all asked for by one id.
+    const ids = [...new Set(CATALOGUE.map((voice) => voice.id)), ...HEARING.map((model) => model.id)];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("names every voice of the packs, the settings keep each, and none of Edge's that speak Bulgarian like Russian", () => {
+    const { packs, voices } = JSON.parse(PACKS_JSON) as { packs: Record<string, { gpu?: boolean }>; voices: Record<string, { pack: string }> };
+    expect(new Set(CATALOGUE.filter((voice) => voice.pack).map((voice) => voice.id))).toEqual(new Set(Object.keys(voices)));
+    for (const voice of CATALOGUE.filter((one) => one.pack)) expect([voice.id, voice.pack, voice.card === true]).toEqual([voice.id, voices[voice.id]!.pack, packs[voice.pack!]!.gpu === true]);
+    // Every pack is a voice's or a model's.
+    for (const name of Object.keys(packs)) expect([name, HEARING.some((model) => model.id === name) || CATALOGUE.some((voice) => voice.pack === name)]).toEqual([name, true]);
+    for (const id of Object.keys(voices)) expect(voiceConfig({ ...defaults, piper_bg: id }, defaults).piper_bg).toBe(id);
+    for (const model of HEARING) expect(voiceConfig({ ...defaults, model: model.id }, defaults).model).toBe(model.id);
+    expect(CATALOGUE.filter((voice) => voice.lang === "bg" && /Multilingual/.test(voice.id))).toEqual([]);
+    expect(CATALOGUE.some((voice) => voice.lang === "bg" && voice.engine === "piper" && voice.gender === "female")).toBe(true);
   });
 
   test("has every default of the settings, and women for both languages, first", () => {
@@ -46,37 +61,64 @@ describe("fetching and trying out a voice", () => {
   /** The speech program: it writes what it is told to, or fails. */
   function make(over: Partial<VoicesDeps> = {}, voice: Partial<VoiceConfig> = {}) {
     const modelsDir = mkdtempSync(join(tmpdir(), "voices-"));
-    const ran: { args: string[]; folder?: string }[] = [];
+    const ran: { args: string[]; folder?: string; online?: boolean }[] = [];
     const world = { fail: "", hold: undefined as Promise<void> | undefined };
     const put = (id: string) => {
       mkdirSync(join(modelsDir, "piper"), { recursive: true });
       for (const ending of [".onnx", ".onnx.json"]) writeFileSync(join(modelsDir, "piper", id + ending), "x");
     };
+    /** What the speech program leaves behind for a pack: its files, and the version of the list last. */
+    const putPack = (name: string) => {
+      mkdirSync(join(modelsDir, "packs", name), { recursive: true });
+      writeFileSync(join(modelsDir, "packs", name, "ready"), packVersion(name));
+    };
+    const listed = JSON.parse(PACKS_JSON) as { packs: Record<string, { needs?: string[] }>; voices: Record<string, { pack: string }> };
     const voices = new Voices({
-      config: () => settings(voice), problem: () => null, modelsDir, windows: async () => [],
-      run: async (args) => {
+      config: () => settings(voice), problem: () => null, modelsDir, windows: async () => [], freeMb: () => 100_000,
+      run: async (args, _ms, options) => {
         const out = args.find((arg) => arg.startsWith("--out="))?.slice(6);
-        ran.push({ args, folder: out && dirname(out) });
-        await world.hold;
+        ran.push({ args, folder: out && dirname(out), ...(options?.online === undefined ? {} : { online: options.online }) });
+        options?.onProgress?.(25e6, 100e6);
+        await Promise.race([world.hold, new Promise((_, fail) => options?.signal?.addEventListener("abort", () => fail(new Error("stopped"))))]);
         if (world.fail) return { code: 5, error: world.fail };
-        const wanted = args.find((arg) => arg.startsWith("--download-voice="))?.slice(17);
-        if (wanted) put(wanted);
+        const wanted = args.find((arg) => /^--download-(voice|model)=/.test(arg))?.split("=")[1];
+        const pack = wanted && (listed.voices[wanted]?.pack ?? (listed.packs[wanted] ? wanted : undefined));
+        if (pack) for (const one of [...(listed.packs[pack]!.needs ?? []), pack]) putPack(one);
+        else if (wanted && HEARING.some((model) => model.id === wanted)) {
+          mkdirSync(join(modelsDir, wanted), { recursive: true });
+          writeFileSync(join(modelsDir, wanted, "model.bin"), "x");
+        } else if (wanted) put(wanted);
         if (out) writeFileSync(out, "RIFF sample");
         return { code: 0, error: "" };
       },
       ...over,
     });
-    return { voices, ran, world, put, modelsDir };
+    return { voices, ran, world, put, putPack, modelsDir };
   }
+  const idle = async (voices: Voices) => {
+    for (const end = Date.now() + 5000; (await voices.list()).installing && Date.now() < end; ) await Bun.sleep(5);
+  };
+  const thrown = (call: () => void): string => {
+    try {
+      call();
+      return "";
+    } catch (err) {
+      return (err as VoiceError).message;
+    }
+  };
 
-  test("one is fetched at a time; the list shows it, and a failure until the next try", async () => {
+  test("one is fetched at a time, the next waits; the list shows both, and a failure until the next try", async () => {
     const { voices, ran, world } = make();
     let go!: () => void;
     world.hold = new Promise((resolve) => (go = resolve));
     voices.install("en_US-amy-medium");
     voices.install("en_US-amy-medium"); // pressed twice
     expect((await voices.list()).installing).toBe("en_US-amy-medium");
-    expect(() => voices.install("en_GB-alba-medium")).toThrow(/Amy is still being downloaded/);
+    voices.install("en_GB-jenny_dioco-medium");
+    expect((await voices.list()).downloads).toEqual([
+      { id: "en_US-amy-medium", waiting: false, message: "25 MB of 100 MB", progress: 0.25 }, { id: "en_GB-jenny_dioco-medium", waiting: true, message: "Waiting for its turn", progress: null },
+    ]);
+    voices.stop("en_GB-jenny_dioco-medium"); // thought better of it
     go();
     for (const end = Date.now() + 5000; (await voices.list()).installing && Date.now() < end; ) await Bun.sleep(5);
     const listed = await voices.list();
@@ -112,13 +154,134 @@ describe("fetching and trying out a voice", () => {
     for (const none of [{ tts: "off" }, { tts: "edge", tts_bg: "" }, { languages: ["bg"] }, { piper_en: "en_US-made_up-medium" }] as Partial<VoiceConfig>[]) expect(wanted(none)).toEqual([]);
   });
 
+  test("a pack is one download for all its voices, and what it builds on is not fetched twice", async () => {
+    const card = { here: false, made: 0, removed: 0, problem: null as string | null };
+    const part = { ready: () => card.here, problem: async () => card.problem, install: async () => { card.made++; card.here = true; }, remove: () => { card.removed++; card.here = false; } };
+    const { voices, ran, modelsDir } = make({ card: part });
+    const of = async (id: string) => (await voices.list()).voices.find((voice) => voice.id === id)!;
+    const alone = (await of("omnivoice-a")).sizeMb!;
+    voices.install("glas-2");
+    voices.install("glas-1"); // the same download
+    await idle(voices);
+    expect(ran.map((one) => one.args[0])).toEqual(["--download-voice=glas-2"]);
+    expect([(await of("glas-1")).installed, (await of("glas-3")).installed, (await of("supertonic-f1")).installed]).toEqual([true, true, false]);
+    expect((await of("omnivoice-a")).sizeMb).toBeLessThan(alone);
+
+    // One on the graphics card brings the part it runs in, and is refused by a computer without the card.
+    card.problem = "it needs an NVIDIA graphics card, and none was found on this computer.";
+    voices.install("omnivoice-a");
+    await idle(voices);
+    expect([(await voices.list()).error, card.made, ran.length]).toEqual(["OmniVoice A could not be downloaded: it needs an NVIDIA graphics card, and none was found on this computer.", 0, 1]);
+    card.problem = null;
+    voices.install("omnivoice-a");
+    voices.install("ximena");
+    await idle(voices);
+    expect([card.made, (await of("omnivoice-b-fast")).installed, (await of("ximena")).installed, (await voices.list()).error]).toEqual([1, true, true, undefined]);
+
+    // Removing: not what another one builds on, and the part for the card goes with the last that uses it.
+    expect(thrown(() => voices.remove("glas-2"))).toMatch(/is built on it/);
+    voices.remove("omnivoice-b");
+    expect([(await of("omnivoice-a")).installed, card.removed, existsSync(join(modelsDir, "packs", "omnivoice"))]).toEqual([false, 0, false]);
+    voices.remove("ginevra");
+    expect(card.removed).toBe(1);
+    voices.remove("glas-1");
+    expect((await of("glas-2")).installed).toBe(false);
+  });
+
+  test("what is still in use when a voice is removed goes later, unless it was downloaded again", async () => {
+    let busy = 2, removed = 0, here = true;
+    const card = { ready: () => here, problem: async () => null, install: async () => { here = true; }, remove: () => { if (busy-- > 0) throw new Error("EBUSY"); removed++; here = false; } };
+    const { voices, putPack } = make({ card, againMs: 5 });
+    for (const pack of ["glas", "omnivoice"]) putPack(pack);
+    voices.remove("omnivoice-a"); // no error: the voice is gone, only its files are not yet
+    expect([voices.installed("omnivoice-a"), removed]).toEqual([false, 0]);
+    for (const end = Date.now() + 3000; !removed && Date.now() < end; ) await Bun.sleep(5);
+    expect(removed).toBe(1);
+    // Downloaded again before the second try: the part stays.
+    [busy, here] = [1, true];
+    putPack("omnivoice");
+    voices.remove("omnivoice-a");
+    putPack("omnivoice");
+    await Bun.sleep(60);
+    expect([removed, voices.installed("omnivoice-a")]).toEqual([1, true]);
+  });
+
+  test("a stopped download leaves nothing behind, one that failed goes on from where it was, and an older version does not count", async () => {
+    const { voices, world, modelsDir, putPack } = make();
+    world.hold = new Promise(() => {});
+    voices.install("supertonic-f1");
+    const folder = join(modelsDir, "packs", "supertonic");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "half.part"), "x");
+    voices.stop("supertonic-f3"); // any voice of it
+    await idle(voices);
+    expect([existsSync(folder), (await voices.list()).error]).toEqual([false, undefined]);
+    world.hold = undefined;
+    world.fail = "the connection kept breaking";
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "half.part"), "x");
+    voices.install("supertonic-f1");
+    await idle(voices);
+    expect([readdirSync(folder), (await voices.list()).error]).toEqual([["half.part"], "Supertonic F1 could not be downloaded: the connection kept breaking"]);
+    putPack("glas");
+    expect(voices.installed("glas-2")).toBe(true);
+    writeFileSync(join(modelsDir, "packs", "glas", "ready"), "an older list");
+    expect(voices.installed("glas-2")).toBe(false);
+  });
+
+  test("what she hears with is downloaded and removed the same way, but not what is in use", async () => {
+    const { voices, ran, modelsDir } = make({}, { model: "govorbg", tts: "piper", tts_bg: "", piper_bg: "glas-2" });
+    voices.install("govorbg");
+    voices.install("small");
+    voices.install("glas-2");
+    await idle(voices);
+    // Only Whisper comes through the library that has to be let online.
+    expect(ran.map((one) => [one.args[0], one.online])).toEqual([["--download-model=govorbg", false], ["--download-model=small", true], ["--download-voice=glas-2", false]]);
+    expect((await voices.list()).models.filter((model) => model.installed).map((model) => model.id)).toEqual(["govorbg", "small"]);
+    expect(thrown(() => voices.remove("govorbg"))).toMatch(/what she hears with/);
+    expect(thrown(() => voices.remove("glas-1"))).toMatch(/Glas BG 2 is the voice for Bulgarian/);
+    voices.remove("small");
+    expect([modelHere(modelsDir, "small"), modelHere(modelsDir, "govorbg"), existsSync(join(modelsDir, "small"))]).toEqual([false, true, false]);
+    for (const id of ["..", "../models", "packs", "piper", "", "en-US-AvaNeural", "speaker"]) expect([id, thrown(() => voices.remove(id))]).toEqual([id, "There is no such voice to remove."]);
+  });
+
+  test("what does not fit on the disk is refused before it starts, together with what waits", async () => {
+    const { voices, ran, world } = make({ freeMb: () => 2100 });
+    expect(thrown(() => voices.install("large-v3"))).toMatch(/Whisper large-v3 does not fit: 3\.1 GB are needed, and 2\.1 GB are free/);
+    world.hold = new Promise(() => {});
+    voices.install("govorbg");
+    expect(thrown(() => voices.install("small"))).toMatch(/with what is already waiting/);
+    voices.install("glas-1");
+    expect((await voices.list()).downloads.map((one) => one.id)).toEqual(["govorbg", "glas-1"]);
+    expect(ran.length).toBe(1);
+  });
+
+  test("a chosen voice for the graphics card is never fetched by itself", () => {
+    const { voices, ran } = make({}, { tts: "piper", tts_bg: "", piper_bg: "omnivoice-a", piper_en: "supertonic-f1" });
+    voices.fetchChosen();
+    expect(ran.map((one) => one.args[0])).toEqual(["--download-voice=supertonic-f1"]);
+  });
+
+  test("a sample of a pack's voice is made by the running service, which may have it loaded", async () => {
+    const asked: string[] = [];
+    let runs = true;
+    const { voices, ran, putPack } = make({ through: (voice, _text, file) => (runs ? (asked.push(voice.id), writeFileSync(file, "RIFF through"), Promise.resolve({ code: 0, error: "" })) : undefined) });
+    putPack("glas");
+    const glas = { lang: "bg", engine: "piper", voice: "glas-3" };
+    expect((await voices.sample(glas)).audio).toBe(Buffer.from("RIFF through").toString("base64"));
+    runs = false;
+    expect((await voices.sample(glas)).audio).toBe(Buffer.from("RIFF sample").toString("base64"));
+    expect([asked, ran.length, ran[0]!.args.includes("--piper-bg=glas-3")]).toEqual([["glas-3"], 1, true]);
+    expect((await failure(voices.sample({ ...glas, lang: "en" })))?.message).toContain("no such voice for that language");
+  });
+
   test("a sample is written to a file that is gone afterwards, in the voice and manner asked for", async () => {
     const { voices, ran, put } = make({}, { rate: 10 });
-    const made = await voices.sample({ lang: "bg", engine: "edge", voice: "en-US-AvaMultilingualNeural", pitch: -5, volume: 40 });
+    const made = await voices.sample({ lang: "bg", engine: "edge", voice: "bg-BG-KalinaNeural", pitch: -5, volume: 40 });
     expect(made).toEqual({ mime: "audio/wav", audio: Buffer.from("RIFF sample").toString("base64") });
     const { args, folder } = ran[0]!;
     expect(args[0]).toBe("--say=Здравей, аз съм Каталина. Така звуча, когато говоря с теб.");
-    for (const arg of ["--tts=edge", "--tts-bg=", "--voice-bg=en-US-AvaMultilingualNeural", "--rate=10", "--pitch=-5", "--volume=40"]) expect(args).toContain(arg);
+    for (const arg of ["--tts=edge", "--tts-bg=", "--voice-bg=bg-BG-KalinaNeural", "--rate=10", "--pitch=-5", "--volume=40"]) expect(args).toContain(arg);
     expect(args.some((arg) => arg.startsWith("--out="))).toBe(true); // without it the program would play it
     expect(existsSync(folder!)).toBe(false);
 
@@ -159,7 +322,7 @@ describe("fetching and trying out a voice", () => {
   });
 
   test("the routes are the app's alone", () => {
-    for (const [method, path] of [["GET", "/voice/voices"], ["POST", "/voice/voices/install"], ["POST", "/voice/preview"]]) expect([path, ownerOnly(method!, path!)]).toEqual([path, true]);
+    for (const [method, path] of [["GET", "/voice/voices"], ["POST", "/voice/voices/install"], ["POST", "/voice/voices/stop"], ["POST", "/voice/voices/remove"], ["POST", "/voice/preview"]]) expect([path, ownerOnly(method!, path!)]).toEqual([path, true]);
   });
 });
 
@@ -202,6 +365,91 @@ describe("what the speech service is started with, and told", () => {
     await until(() => started === 2 && jarvis.state === "listening");
     expect(sent.some((msg) => msg.cmd === "shutdown")).toBe(true);
     await jarvis.stop();
+  });
+});
+
+describe("the language she answers in, and the voice that stood in", () => {
+  function make(over: Partial<VoiceConfig>) {
+    const prompts: string[] = [], sent: any[] = [];
+    let tell!: (event: unknown) => void;
+    const jarvis = new Jarvis({
+      config: () => settings(over), call: async (_method, path) => ({ status: 200, data: path === "/projects" ? [] : {} }), ask: async (prompt) => { prompts.push(prompt); return { say: "ok", action: "none" }; },
+      spawn: () => (onLine) => {
+        let done!: (code: number) => void;
+        tell = (event) => onLine(JSON.stringify(event));
+        queueMicrotask(() => tell({ event: "ready", device: "cpu" }));
+        return { write: (line) => { const msg = JSON.parse(line); sent.push(msg); if (msg.cmd === "shutdown") done(0); }, kill: () => done(1), exited: new Promise((resolve) => (done = resolve)) } satisfies ServiceHandle;
+      },
+    });
+    return { jarvis, prompts, sent, tell: (event: unknown) => tell(event) };
+  }
+
+  test("is the one she was spoken to in, or always the one that is set", async () => {
+    const usual = make({});
+    await usual.jarvis.command("what is going on with the shop?", "en", true);
+    expect([usual.jarvis.reply?.lang, usual.prompts[0]!.includes('The user just said (in English): "')]).toEqual(["en", true]);
+    const always = make({ answer_in: "bg" });
+    await always.jarvis.command("what is going on with the shop?", "en", true);
+    expect([always.jarvis.reply?.lang, always.prompts[0]!.includes('The user just said (in English; answer in Bulgarian): "')]).toEqual(["bg", true]);
+    await always.jarvis.command("какво става с магазина?", "bg", true);
+    expect(always.prompts[1]).toContain("The user just said (in Bulgarian): ");
+    // Her own short replies follow it as well.
+    await always.jarvis.command("mute yourself", "en", true);
+    expect(always.jarvis.reply?.text).toMatch(/[а-я]/);
+    expect(keptPrompt({ name: "Luna", style: "warm" })).toContain("unless the message names another to answer in");
+    expect([voiceConfig({ ...defaults, answer_in: "bg" }, defaults).answer_in, voiceConfig({ ...defaults, answer_in: "fr" as "bg" }, defaults).answer_in]).toEqual(["bg", ""]);
+  });
+
+  test("another voice than the chosen one is told of until the chosen one speaks again", async () => {
+    const { jarvis, tell } = make({});
+    await jarvis.apply();
+    await until(() => jarvis.state === "listening");
+    tell({ event: "spoken", engine: "piper", instead: { voice: "glas-2", why: "No audio was received." } });
+    expect(jarvis.status().voiceNote).toBe("The chosen voice could not speak (No audio was received), so Glas BG 2 spoke instead.");
+    tell({ event: "spoken", engine: "" }); // nothing was said at all
+    expect(jarvis.status().voiceNote).toContain("Glas BG 2");
+    tell({ event: "spoken", engine: "edge" });
+    expect(jarvis.status().voiceNote).toBeNull();
+    await jarvis.stop();
+  });
+
+  test("the running service makes a sample by itself, and a service that stops fails it at once", async () => {
+    const modelsDir = mkdtempSync(join(tmpdir(), "voices-"));
+    mkdirSync(join(modelsDir, "packs", "glas"), { recursive: true });
+    writeFileSync(join(modelsDir, "packs", "glas", "ready"), packVersion("glas"));
+    const sent: any[] = [];
+    let tell!: (event: unknown) => void, end!: (code: number) => void;
+    const jarvis = new Jarvis({
+      config: () => settings(), call: async () => ({ status: 200, data: {} }), ask: async () => ({ say: "ok", action: "none" }), voices: { modelsDir, problem: () => null, windows: async () => [], run: async () => ({ code: 1, error: "not asked" }) },
+      spawn: () => (onLine) => {
+        tell = (event) => onLine(JSON.stringify(event));
+        queueMicrotask(() => tell({ event: "ready", device: "cpu" }));
+        return { write: (line) => { const msg = JSON.parse(line); sent.push(msg); if (msg.cmd === "shutdown") end(0); }, kill: () => end(1), exited: new Promise((resolve) => (end = resolve)) };
+      },
+    });
+    await jarvis.apply();
+    await until(() => jarvis.state === "listening");
+    const glas = { lang: "bg", engine: "piper", voice: "glas-2", rate: 10 };
+    const first = jarvis.voices.sample(glas);
+    await until(() => sent.some((msg) => msg.cmd === "sample"));
+    const asked = sent.find((msg) => msg.cmd === "sample");
+    expect(asked).toMatchObject({ voice: "glas-2", lang: "bg", rate: 10, volume: 100 });
+    writeFileSync(asked.out, "RIFF");
+    tell({ event: "sample", id: asked.id, error: "" });
+    expect((await first).audio).toBe(Buffer.from("RIFF").toString("base64"));
+    const second = failure(jarvis.voices.sample(glas));
+    await until(() => sent.filter((msg) => msg.cmd === "sample").length === 2);
+    end(1);
+    expect((await second)?.message).toContain("could not speak the sample");
+    await jarvis.stop();
+  });
+});
+
+describe("the files the speech service is given", () => {
+  test("hold everything its program imports, in the place it looks", () => {
+    writeServiceFiles();
+    const app = join(HOME, "voice", "app");
+    for (const name of ["jarvis_voice.py", "engines.py", "packs.py", "packs.json", "speaker_id.py", "gpu/worker.py", "gpu/pyproject.toml", "gpu/uv.lock"]) expect([name, readFileSync(join(app, name), "utf8") === readFileSync(join(import.meta.dir, "..", "voice", name), "utf8")]).toEqual([name, true]);
   });
 });
 
