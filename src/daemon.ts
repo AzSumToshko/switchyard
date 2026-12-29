@@ -1074,7 +1074,7 @@ function serve(): void {
       phoneKnows = false;
     }
     // What the call will do goes with it: the phone offers Allow outside its page only for words it can show whole.
-    void notify({ kind: "approval", title: "An agent needs your approval", ...approvalWords(ask.id, ask.question, ask.detail), task: ask.from, taskId: ask.taskId });
+    void notify({ kind: "approval", title: "An agent needs your approval", ...approvalWords(ask.id, ask.question, ask.detail, ask.complete), task: ask.from, taskId: ask.taskId });
   };
   // ---- end policy ----
   // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).

@@ -12,6 +12,7 @@ import type { Wait } from "../waits";
 import { BrowserService, type BrowserView } from "./browser";
 import { CdpError } from "./cdp";
 import { Asks, clipboard, httpRequest, openForUser, screenCapture, type Ask } from "./misc";
+import { shortLabel } from "../phone-marks";
 import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResult } from "./outputs";
 import { ServeService, freePort, type Served } from "./serve";
 import type { DockerService } from "../docker/service";
@@ -238,7 +239,8 @@ export class Toolbox {
     if (who !== "full") {
       const task = this.hub.get(who.scope);
       const roots = [task?.cwd, task?.worktree?.path, task?.worktree?.repo, task?.projectRoot].filter((folder): folder is string => Boolean(folder));
-      return { key: `task-${who.scope}`, label: task?.title ?? `Task ${who.scope}`, taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
+      // Short and on one line: it is put in the requests the user is asked to allow (LABEL_MAX).
+      return { key: `task-${who.scope}`, label: shortLabel(task?.title ?? `Task ${who.scope}`), taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
     }
     const id = this.bind(safeKey(String(claim.id ?? "").trim() || "shared"), claim.proof);
     const pid = Number(claim.pid);
@@ -247,7 +249,8 @@ export class Toolbox {
     const cwd = typeof claim.cwd === "string" && claim.cwd ? claim.cwd : undefined;
     const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
-    return { key: `session-${id}`, label: `${claim.client || "An agent"}${where ? ` in ${where}` : ""}`, cwd, roots, client: claim.client, ...(owner ? { owner: true } : {}) };
+    // The name and the folder are what it says of itself: kept short, so neither can fill a request to act.
+    return { key: `session-${id}`, label: shortLabel(`${shortLabel(claim.client || "An agent", 40)}${where ? ` in ${shortLabel(where, 45)}` : ""}`), cwd, roots, client: claim.client, ...(owner ? { owner: true } : {}) };
   }
 
   /**

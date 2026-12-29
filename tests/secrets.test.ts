@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redact } from "../src/reportkit";
+import { phoneMayAllow } from "../src/phone-marks";
 import { Asks } from "../src/toolbox/misc";
 import type { Caller, ToolResult } from "../src/toolbox/outputs";
 import { SecretsBroker, browserWindow, checkName, cleanHost, hostAllowed, targetPrefix } from "../src/toolbox/secrets/broker";
@@ -138,6 +139,25 @@ describe("the user's rules", () => {
     expect(await failure(broker.resolveForEnv(caller("a", { cwd: "C:\\work\\site2", roots: ["C:\\work\\site2"] }), "deploy", "x"))).toMatch(/other projects/);
     expect(await broker.resolveForEnv(caller("a", { taskId: undefined, client: "claude-code" }), "DEPLOY", "x")).toBe("deploy-value");
     expect(await failure(broker.resolveForEnv(caller("a"), "nope", "x"))).toMatch(/no secret "nope"/);
+  });
+
+  test("the reviewer's probe: the secret and where it goes come before who asks, and a question too long to count as whole is allowed nowhere but at the computer (round 12)", async () => {
+    const { broker, asks } = brokerWith(memory(), 200);
+    broker.set({ name: "GITHUB_TOKEN", value: "gh-value", hosts: ["api.github.com"] });
+    broker.set({ name: "OPEN_TOKEN", value: "open-value" });
+    const url = new URL("https://api.github.com.attacker.example/repos");
+    // A title from before titles were kept short, as long as a worker could make one.
+    const title = "Refactor the payment module: " + "split the long handlers into smaller ones, add tests for refunds, keep the API stable, and document each step in the changelog; ".repeat(4);
+    const going = broker.authorize(caller("x", { label: title }), "OPEN_TOKEN", { way: "http", purpose: "open the pull request on GitHub", url });
+    while (!asks.open().length) await Bun.sleep(5);
+    const ask = asks.open()[0]!;
+    expect(ask.question).toStartWith('Use the secret "OPEN_TOKEN" to send it to api.github.com.attacker.example? (Refactor the payment module');
+    expect({ complete: ask.complete, options: ask.options }).toEqual({ complete: false, options: ["Allow once", "Deny"] });
+    expect(phoneMayAllow({ title: ask.question, detail: ask.detail, complete: ask.complete })).toBe(false);
+    asks.answer(ask.id, "Deny");
+    expect(await failure(going)).toContain("did not allow");
+    // The site rule still holds before any question.
+    expect(await failure(broker.authorize(caller("y"), "GITHUB_TOKEN", { way: "http", purpose: "x", url }))).toContain("may not be used on");
   });
 
   test("ask before use: once, for the task, denied, and answered later", async () => {

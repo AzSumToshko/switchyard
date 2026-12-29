@@ -502,6 +502,18 @@ describe("the app's message and a program's turn that has not run (round 12)", (
   });
 });
 
+describe("a task's title (round 12)", () => {
+  test("is kept on one line and at most 90 characters, whoever starts the task: it names the task in the requests the user is asked to allow", async () => {
+    const long = hub.create({ prompt: "FAKE say titled", title: `Refactor the payment module:\n${"split the long handlers into smaller ones; ".repeat(10)}`, cwd: folder(), manager: "you" });
+    expect(long.title.length).toBeLessThanOrEqual(90);
+    expect(long.title).not.toContain("\n");
+    expect(long.title.endsWith("…")).toBe(true);
+    const short = hub.create({ prompt: "FAKE say titled", title: "  Fix   the cart ", cwd: folder(), manager: "you" });
+    expect(short.title).toBe("Fix the cart");
+    await Promise.all([ended(long), ended(short)]);
+  });
+});
+
 describe("a task's folder", () => {
   test("one on another computer is refused by its spelling, before anything looks at it", () => {
     for (const cwd of ["\\\\h\\s", "//h/s", "\\/h/s", "\\??\\UNC\\h\\s", "\\\\?\\UNC\\h\\s", "\\\\.\\UNC\\h\\s", "relative\\path", ""]) {

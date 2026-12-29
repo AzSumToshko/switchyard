@@ -21,7 +21,7 @@ import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
-import { phoneMayAllow } from "./phone-marks";
+import { phoneMayAllow, shortLabel } from "./phone-marks";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
@@ -373,7 +373,9 @@ export class Hub {
 
     const task: Task = {
       id,
-      title: req.title?.trim() || (reviewed ? `Review: ${reviewed.title}` : titleFrom(prompt)),
+      // One line and LABEL_MAX at most, from every caller: the title names the task in the requests
+      // the user is asked to allow, where a long one would push the request itself out of sight.
+      title: shortLabel(req.title?.trim() || (reviewed ? `Review: ${reviewed.title}` : titleFrom(prompt))),
       prompt,
       agent,
       kind: req.kind,
