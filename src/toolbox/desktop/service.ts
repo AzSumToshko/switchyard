@@ -128,14 +128,14 @@ export function pickWindow(windows: WindowInfo[], wanted: string): { window?: Wi
 }
 
 /** Finds the program an agent means in the Start menu's list. */
-export function pickApp(apps: AppEntry[], wanted: string): { app?: AppEntry; error?: string } {
+export function pickApp(apps: AppEntry[], wanted: string): { app?: AppEntry; error?: string; among?: string[] } {
   const q = wanted.trim().toLowerCase();
   const name = (app: AppEntry) => app.name.toLowerCase();
   const tiers = [apps.filter((app) => name(app) === q || app.id.toLowerCase() === q), apps.filter((app) => basename(app.path ?? "").toLowerCase().replace(/\.exe$/, "") === q.replace(/\.exe$/, "")), apps.filter((app) => name(app).startsWith(q)), apps.filter((app) => name(app).includes(q))];
   for (const tier of tiers) {
     const unlike = tier.filter((app, index) => tier.findIndex((other) => name(other) === name(app)) === index);
     if (unlike.length === 1) return { app: tier[0] };
-    if (unlike.length) return { error: `${unlike.length} programs match ${quote(wanted)}: ${unlike.slice(0, 12).map((app) => app.name).join(", ")}. Give the full name.` };
+    if (unlike.length) return { among: unlike.map((app) => app.name), error: `${unlike.length} programs match ${quote(wanted)}: ${unlike.slice(0, 12).map((app) => app.name).join(", ")}. Give the full name.` };
   }
   const words = q.split(/\W+/).filter((word) => word.length > 2);
   const near = apps.filter((app) => words.some((word) => name(app).includes(word))).slice(0, 8);
@@ -1105,6 +1105,22 @@ export class DesktopService {
     // A shortcut that adds arguments starts more than its program: it is asked about each time.
     if (app?.args?.trim()) return undefined;
     return app?.path && /\.exe$/i.test(app.path) && isAbsolute(app.path) ? app.path : undefined;
+  }
+
+  /**
+   * A program of the Start menu for the user themself (Catalina, src/jarvis-open.ts): on their own
+   * screen, in front, with nothing added to it. No agent comes here. With `start` false it is only
+   * looked up, so the question before it can name what would start.
+   */
+  async startForUser(name: string, start: boolean): Promise<{ name?: string; among?: string[] }> {
+    const make = this.makers.get("shared");
+    if (!make) throw new ToolError("Programs cannot be started from here on this computer.");
+    const desktop = await make("user", undefined);
+    if (!this.appList || Date.now() - this.appList.at > 300_000) this.appList = { at: Date.now(), apps: await desktop.apps() };
+    const { app, among } = pickApp(this.appList.apps, name);
+    if (!app) return { among };
+    if (start) await desktop.launch({ app: app.id, focus: true, timeoutMs: 4000, key: "user" });
+    return { name: app.name };
   }
 
   launch(caller: Caller, args: { name?: string; path?: string; args?: string; focus?: boolean; timeout?: number }): Promise<ToolResult> {

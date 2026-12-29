@@ -272,6 +272,8 @@ export interface VoiceConfig {
   languages: string[];
   /** The language she always answers in; "" = the one she was spoken to in. */
   answer_in?: "" | "bg" | "en";
+  /** Answers with more to them than a sentence or two are shown on her display, a window of its own. */
+  display?: boolean;
   /** Spoken replies: piper (offline), edge (online, better), windows, or off (shown only). */
   tts: "piper" | "edge" | "windows" | "off";
   /** The engine for one language, when it differs from `tts`; "" = the same. Ignored when tts = "off". */
@@ -625,6 +627,8 @@ mic = "default"
 languages = ["bg", "en"]
 # The language she always answers in, "bg" or "en"; "" is the one she was spoken to in.
 answer_in = ""
+# Answers with more to them than a sentence or two are shown on her display, a window of its own.
+display = true
 # The engine that speaks: "piper" (on this computer), "edge" (online), "windows" or "off".
 # tts_bg and tts_en choose another engine for one language. The women's voices for Bulgarian that run on
 # this computer are downloaded in Settings; until one is, Bulgarian uses Edge: what she says in Bulgarian
@@ -839,6 +843,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     mic: text(raw?.mic, defaults.mic).slice(0, 200),
     languages: languages.length ? [...new Set(languages)] : defaults.languages,
     answer_in: one(raw?.answer_in, ["", "bg", "en"] as const, ""),
+    display: raw?.display !== false,
     tts: one(raw?.tts, ["piper", "edge", "windows", "off"] as const, defaults.tts),
     tts_bg: engine(raw?.tts_bg, defaults.tts_bg ?? ""),
     tts_en: engine(raw?.tts_en, defaults.tts_en ?? ""),
@@ -884,6 +889,7 @@ device = ${str(v.device)}
 mic = ${str(v.mic)}
 languages = [${v.languages.map((l) => str(l)).join(", ")}]
 answer_in = ${str(v.answer_in ?? "")}
+display = ${v.display !== false}
 tts = ${str(v.tts)}
 tts_bg = ${str(v.tts_bg ?? "")}
 tts_en = ${str(v.tts_en ?? "")}

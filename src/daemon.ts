@@ -42,6 +42,7 @@ import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } fr
 import { PhoneVoice, continuesInApp } from "./phone-voice";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
+import { media, mediaOf, openPage, pageOf } from "./jarvis-open";
 import { VoiceError } from "./jarvis-voices";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
@@ -1278,6 +1279,7 @@ function serve(): void {
       // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
       jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, agent: label(task.agent), detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
     }
+    if (["done", "failed"].includes(task.status)) jarvis.ended({ id: task.id, title: task.title, status: task.status, agent: label(task.agent), output: task.output, error: task.error });
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -1375,6 +1377,29 @@ function serve(): void {
     } else if (path === "/voice/confirm") {
       await jarvis.confirm(body.yes === true);
       return jarvis.status();
+    } else if (path === "/voice/display") {
+      // Her display: the window's own Close, or "show me that again".
+      if (body.open !== true) jarvis.display.hide();
+      else if (!jarvis.display.show(typeof body.id === "number" ? body.id : undefined)) throw new RoutingError("There is nothing to show yet.");
+      return jarvis.display.view();
+    } else if (path === "/voice/open") {
+      // For her alone (openThat in src/jarvis.ts asks first where it has to): a web page, or a program of the Start menu.
+      const page = typeof body.url === "string" ? pageOf(body.url) : undefined;
+      if (page) {
+        openPage(page.url);
+        return { name: page.name };
+      }
+      const program = String(body.program ?? "").trim().slice(0, 100);
+      if (!program) throw new RoutingError("Nothing to open.");
+      try {
+        return await desktopService(toolbox).startForUser(program, body.start === true);
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
+    } else if (path === "/voice/media") {
+      const what = mediaOf(String(body.target ?? ""));
+      if (!what || !(await media(what))) throw new RoutingError("The sound of this computer cannot be reached from here.");
+      return { ok: true };
     } else if (path === "/voice/memory") {
       // Without an id it is a new fact; with one, that fact in other words.
       const text = String(body.text ?? "");
@@ -1701,7 +1726,7 @@ function serve(): void {
           }
           // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, display: jarvis.display.glance(), setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           // Anyone but the app gets the settings without what unlocks something: tokens, keys,
@@ -1930,6 +1955,7 @@ function serve(): void {
           // ---- Jarvis (voice) ----
           // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
           if (path === "/voice" && !post) return json(phoneVoice.forDesktop(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status()));
+          if (path === "/voice/cards" && !post) return json(jarvis.display.view());
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());
