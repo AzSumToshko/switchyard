@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.23.5
+
+A twelfth review looked again at everything; this release closes what it found. Phones do not need
+to pair again.
+
+### Commits
+- Lock files and manifests commit again: package names like `cookie` or `jsonwebtoken`, version
+  ranges and integrity hashes are no longer taken for secrets. So are typed function signatures,
+  .NET `publicKeyToken`, `base64url`, comparisons such as `cookie == null`, and label files where a
+  key's value is just its own name ("Password").
+- More secrets are found and hidden: a default after an upper-case name (`SECRET_KEY =
+  os.environ.get("SECRET_KEY", "…")`), Postgres role passwords, PHP `define`, environment values
+  set by a call (`os.Setenv`, `set_var`, `System.setProperty`, `Set-Item Env:`), header setters in
+  any case, `curl --cookie`, credential pairs, `smtp.login`, MySQL `SET PASSWORD` and values over
+  several lines in triple quotes.
+- The terminal shown in the app hides secrets the same way the terminal list does.
+
+### Asking before acting
+- If a program added words to a task, resuming it from the app no longer lets those words act
+  without asking. Only your own message does that.
+- A permission question is never cut where you cannot see it: what is asked for and where it goes
+  come first, long task titles are shortened, and a question too long to show whole can only be
+  allowed once, at the computer.
+- A session started elsewhere that is busy or waiting is not sent a second message.
+
+### Memory
+- No program can save a note in your name or Switchyard's, and only the app can save, change or
+  forget notes for every project. Notes from your own Claude Code outside Switchyard now stay in
+  their project.
+
+### Phone
+- "Show all" counts only for the request it was pressed on, and Allow waits a second after a new
+  request appears, so a late tap cannot allow something you have not seen.
+
+### Custom models
+- A question refused because all agents together reached their share no longer counts against the
+  agent that asked.
+
 ## 0.23.4
 
 An eleventh review looked again at everything; this release closes what it found. Phones do not
