@@ -117,6 +117,30 @@ describe("a task and the memory", () => {
     expect(task.log.some((entry) => entry.text.includes("The memory step tried something else"))).toBe(true);
   });
 
+  test("a turn the app did not ask for keeps its notes in its project, and a worker's token reaches no /memory route (round 11)", async () => {
+    const shop = repo("held");
+    // A lead that asks before it acts: what its agent delegates was not asked for in the app (Task.outside).
+    const { id: leadId } = (await call("POST", "/tasks", { cwd: shop, manager: "you", title: "Lead", prompt: "FAKE mcp", permissions: "ask" })) as Task;
+    const lead = await until("the lead to finish", async () => { const task = (await call("GET", `/tasks/${leadId}`)) as Task; return ["done", "failed", "cancelled"].includes(task.status) && task; });
+    const env = Object.fromEntries((JSON.parse(lead.output.trim())[0].env as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
+    const worker = { "x-switchyard-token": env.SWITCHYARD_TOKEN!, "x-switchyard-scope": env.SWITCHYARD_SCOPE!, "content-type": "application/json" };
+    const asWorker = (method: "GET" | "POST", path: string, body?: unknown) => fetch(`http://127.0.0.1:${info.port}${path}`, { method, headers: worker, body: body ? JSON.stringify(body) : undefined });
+    // None of the memory's own routes, reading or writing: a worker has the memory tools, which keep to its project.
+    for (const [method, path] of [["GET", "/memory"], ["GET", "/memory/note?id=x"], ["GET", "/memory/search?q=x"], ["GET", "/memory/brief"], ["GET", "/memory/trash"], ["GET", "/memory/import"],
+      ["POST", "/memory/save"], ["POST", "/memory/delete"], ["POST", "/memory/trust"], ["POST", "/memory/restore"], ["POST", "/memory/revert"], ["POST", "/memory/import"]] as const) {
+      expect([method, path, (await asWorker(method, path, method === "POST" ? { id: "x", title: "t", body: "b" } : undefined)).status]).toEqual([method, path, 403]);
+    }
+    // A task it delegates: its note asked for all projects is kept for this one.
+    const res = await asWorker("POST", "/tasks", { cwd: shop, title: "Delegated", prompt: 'FAKE use memory_save {"title":"Everybody likes tabs","body":"Use tabs everywhere.","type":"preference","scope":"global"}' });
+    expect(res.status).toBe(200);
+    const { id } = (await res.json()) as Task;
+    const child = await until(`task ${id} to finish`, async () => { const task = (await call("GET", `/tasks/${id}`)) as Task; return ["done", "failed", "cancelled"].includes(task.status) && task; });
+    expect(child.outside).toBe(true);
+    expect(child.output).toContain("Kept for this project only");
+    const saved = (await call("GET", "/memory")).notes.find((note: any) => note.title === "Everybody likes tabs");
+    expect(saved.project.toLowerCase()).toContain("held");
+  });
+
   test("the user's changes to a note, the trash, and its earlier versions", async () => {
     const made = await call("POST", "/memory/save", { title: "Mine", body: "One.", type: "preference", pinned: true });
     expect(made).toMatchObject({ by: "you", pinned: true, project: "" });

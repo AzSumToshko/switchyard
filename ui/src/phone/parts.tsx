@@ -1,7 +1,7 @@
 // The pieces the phone's pages are made of: an agent's mark, a card for a task or an agent, a
 // question with its answers, a picture, a switch, a text box, a page over the tabs.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { shownMarks } from "../../../src/phone-marks";
+import { readToEnd, shownMarks, shownRequest } from "../../../src/phone-marks";
 import { AGENT_MARKS } from "../components/marks";
 import { cap } from "../lib/format";
 import { picture, type LiveAgent, type Permission, type PhoneTask, type Wait } from "./api";
@@ -59,13 +59,32 @@ export function LiveCard({ a, extra }: { a: LiveAgent; extra?: string }) {
 
 /**
  * What a request will run, as text, with every hidden character written out (⟨U+202E⟩) so it reads
- * in the order it runs. A long one shows its start, and all of it on request.
+ * in the order it runs, and each long run of blanks written as how many there are. A long one
+ * shows its start, and all of it on request. `onSeen` is told once all of it has been on screen:
+ * it fits, it was scrolled to its end, or it was opened whole. Allow waits for that.
  */
-export function RequestText({ text }: { text: string }) {
+export function RequestText({ text, onSeen }: { text: string; onSeen?: (text: string) => void }) {
   const [open, setOpen] = useState(false);
-  const shown = shownMarks(text);
+  const box = useRef<HTMLPreElement>(null);
+  const shown = shownRequest(text);
   const long = shown.length > 600 || shown.split("\n").length > 12;
-  return <><pre className={"detail" + (open ? " tall" : "")}>{shown}</pre>{long ? <button className="more" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button> : null}</>;
+  const check = () => { const node = box.current; if (onSeen && node && (open || readToEnd(node))) onSeen(text); };
+  // After each drawing: a request that fits whole counts as seen at once.
+  useEffect(check);
+  return <><pre ref={box} className={"detail" + (open ? " tall" : "")} onScroll={check}>{shown}</pre>{long ? <button className="more" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button> : null}</>;
+}
+
+/** Said under a request that can be allowed here once it has been read to its end. */
+export const READ_TO_END = "Scroll to the end of the request to allow it.";
+
+/**
+ * Whether a request's detail has been read to its end, and what to give RequestText to learn it.
+ * A request with no detail of its own (or one the same as its title) is read once it is shown.
+ * Kept by the text seen, so a new request in the same place has to be read again.
+ */
+export function useReadToEnd(detail: string | undefined, boxed: boolean): { read: boolean; onSeen: (text: string) => void } {
+  const [seen, setSeen] = useState<string | null>(null);
+  return { read: !boxed || seen === detail, onSeen: setSeen };
 }
 
 /** Said under a request that can be denied here, but allowed only at the computer. */
@@ -83,15 +102,18 @@ export function Approval({ taskId, p, head }: { taskId: string; p: Permission; h
   // A standing answer ("allow always", "use auto mode") is given at the computer: a phone takes
   // freedom back, it never grants it (the daemon refuses it too).
   const options = (p.options || []).filter((o) => o.kind !== "allow_always" && (whole || !o.kind.startsWith("allow"))).sort((a, b) => rank(a.kind) - rank(b.kind));
+  // Allow waits until the whole request has been on screen: padding must not hide what it runs.
+  const boxed = Boolean(p.detail && p.detail !== p.title);
+  const { read, onSeen } = useReadToEnd(p.detail, boxed);
   return (
     <div className="card attn">
       {head || null}
       <div className="t" style={{ marginTop: head ? "8px" : 0 }}>{shownMarks(p.title ?? "")}</div>
-      {p.detail && p.detail !== p.title ? <RequestText text={p.detail} /> : null}
-      {whole ? null : <div className="m" style={gap8}>{ALLOW_AT_COMPUTER}</div>}
+      {boxed && p.detail ? <RequestText text={p.detail} onSeen={onSeen} /> : null}
+      {whole ? (read || (options.length && !options.some((o) => o.kind.startsWith("allow"))) ? null : <div className="m" style={gap8}>{READ_TO_END}</div>) : <div className="m" style={gap8}>{ALLOW_AT_COMPUTER}</div>}
       {options.length
-        ? <div className="opts">{options.map((o, index) => <button key={index} className={"b " + (o.kind === "allow_once" ? "go" : o.kind.startsWith("reject") ? "no" : "")} onClick={() => answer(o)}>{o.name}</button>)}</div>
-        : <div className="btns"><button className="b no" onClick={() => answer({ id: undefined, kind: "reject_once" })}>Deny</button>{whole ? <button className="b go" onClick={() => answer({ id: undefined, kind: "allow_once" })}>Allow</button> : null}</div>}
+        ? <div className="opts">{options.map((o, index) => <button key={index} className={"b " + (o.kind === "allow_once" ? "go" : o.kind.startsWith("reject") ? "no" : "")} disabled={o.kind.startsWith("allow") && !read} onClick={() => answer(o)}>{o.name}</button>)}</div>
+        : <div className="btns"><button className="b no" onClick={() => answer({ id: undefined, kind: "reject_once" })}>Deny</button>{whole ? <button className="b go" disabled={!read} onClick={() => answer({ id: undefined, kind: "allow_once" })}>Allow</button> : null}</div>}
     </div>
   );
 }
