@@ -333,6 +333,27 @@ export function reachingFormula(value: Cell): string | undefined {
   if (typeof value !== "string" || !/^\s*[=+\-@]/.test(value)) return undefined;
   return reachesOut(value) || REACHING_FILES.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
 }
+/** A function of REACHING_NAMES called anywhere in a text: WEBSERVICE( with nothing between. */
+const CALLED = new RegExp(`(?:^|[^A-Za-z0-9_.])(?:_xlfn\\.|_xlws\\.)*(?:${REACHING_NAMES.map((name) => name.replace(/\./g, "\\.")).join("|")})\\(`, "i");
+
+/**
+ * Whether text typed into a spreadsheet, as keys, may end as a formula that reaches outside the
+ * workbook, which the excel tool refuses to write (reachingFormula): one that reaches out as it
+ * stands; one that calls such a function anywhere, typed as plain text first and made a formula
+ * after (F2, home, "="); and a formula that ends in the start of such a name, which Excel's
+ * autocomplete finishes with tab ("=W" and tab is =WEBSERVICE( ). Each line, and each stretch
+ * between tabs, is a cell's entry of its own.
+ */
+export function typedReaches(text: string): boolean {
+  for (const entry of text.split(/[\r\n\t]/)) {
+    if (reachingFormula(entry) || CALLED.test(entry)) return true;
+    if (!/^\s*[=+\-@]/.test(entry)) continue;
+    const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+    if (last && REACHING_NAMES.some((name) => name.startsWith(last))) return true;
+  }
+  return false;
+}
+
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
 const cut = (text: string, max: number, from = 0) => {

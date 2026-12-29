@@ -8,12 +8,26 @@ import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from ".
 import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
-import { chords as readChords, isClose } from "./keys";
+import { typedReaches } from "../extras/office";
+import { chords as readChords, isClose, typedText } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
 
 export type DesktopMode = "shared" | "own";
+
+/** Spreadsheets, whose cells take a formula typed in: Excel, LibreOffice Calc, WPS Spreadsheets. */
+const SPREADSHEETS = new Set(["excel", "scalc", "soffice", "soffice.bin", "et"]);
+
+/**
+ * Refuses keys or text that would put a formula reaching outside the workbook into a spreadsheet
+ * (=WEBSERVICE(...), =CALL(...)): the excel tool refuses to write one (reachingFormula), and typing
+ * it on the screen is the same thing. The text is never quoted back, as it may be a secret's value.
+ */
+export function refuseReachingFormula(window: Pick<WindowInfo, "process">, text: string | undefined): void {
+  if (text === undefined || !SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""))) return;
+  if (typedReaches(text)) throw new ToolError(`That would put a formula into ${window.process} that reaches outside the workbook (the web, another program, code or a file), or start one that autocomplete finishes as such. Formulas like that are written by the user, not by agents.`);
+}
 
 export interface DesktopHooks {
   log(message: string): void;
@@ -787,6 +801,7 @@ export class DesktopService {
       if (args.target && !item) throw new ToolError("Name the field, not a point: or click the point first and type without a target.");
       if (item && (has(item, "disabled") || has(item, "readonly"))) throw new ToolError(`${line(item, 40)} is ${has(item, "disabled") ? "disabled" : "read-only"}.`);
       this.mayAct(seat, desktop, spot);
+      refuseReachingFormula(spot.window, args.text);
       // A field is replaced, as a person fills in a form; a document is added to, as nobody wants it wiped by mistake.
       const clear = args.clear ?? (item ? item.role !== "document" : false);
       const inDocument = item?.role === "document";
@@ -829,6 +844,8 @@ export class DesktopService {
       const wait = this.waitFor(args);
       const spot: Spot = args.target ? await this.spot(seat, desktop, { target: args.target, window: args.window }, { field: true }) : await this.place(seat, desktop, args.window).then(async (place) => ({ ...place, items: (await this.read(seat, desktop, place.window)).items, point: centre(place.window.bounds) }));
       this.mayAct(seat, desktop, spot);
+      // A formula typed key by key is judged as one typed as text.
+      refuseReachingFormula(spot.window, typedText(list));
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
         if (list.length === 1 && isClose(list[0]!)) {
@@ -865,6 +882,7 @@ export class DesktopService {
       if (!item) throw new ToolError(`${args.action} needs a control, and there is none that can be worked at that point.`);
       if (has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
+      if (args.action === "set_value") refuseReachingFormula(spot.window, args.value);
       const focusing = args.action === "focus";
       await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point, borrowing: focusing });
       await this.point(seat, desktop, spot.point, spot.window, { ripple: !focusing });
