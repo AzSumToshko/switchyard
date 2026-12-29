@@ -350,11 +350,11 @@ export async function runMcp(): Promise<void> {
         title: "Ask one of the user's own models",
         description:
           `Send one question to a model on the user's own server and get its answer back. No tools, no files, no project: only the text you send. ` +
-          `It costs nothing on any subscription, so use it for small self-contained jobs (summarise this text, draft a message, a quick second opinion). For work in the project, delegate to it instead.\n\n` +
+          `It does not use a Claude or ChatGPT plan, but a paid server still bills the user's key, so ask only what the job needs. Use it for small self-contained jobs (summarise this text, draft a message, a quick second opinion). For work in the project, delegate to it instead.\n\n` +
           `Models:\n${ownModels.map((a) => `- ${a.id}: ${a.custom!.model}${a.available ? "" : ` (UNAVAILABLE: ${a.unavailableReason})`}`).join("\n")}`,
         inputSchema: {
           question: z.string().describe("The whole question, with any text it is about. The model knows nothing else."),
-          model: z.string().optional().describe(`Which one: ${ownModels.map((a) => a.id).join(", ")}, or "<id>/<model name>". Defaults to the first that answers.`),
+          model: z.string().optional().describe(`Which one: ${ownModels.map((a) => a.id).join(", ")}, or "<id>/<model name>" with a model listed above or chosen for it in the user's settings. Defaults to the first that answers.`),
           system: z.string().optional().describe("Instructions for how to answer (tone, format, length)."),
         },
       },

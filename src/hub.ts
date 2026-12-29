@@ -5,7 +5,7 @@ import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
-import { agentLaunch, keysReady, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
+import { agentLaunch, keysReady, listedModel, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
@@ -360,6 +360,17 @@ export class Hub {
     const routed = this.route({ ...req, agent: req.agent && req.agent !== "auto" ? req.agent : !reviewed && profile?.agent ? profile.agent : req.agent });
     const { agent } = routed;
     const reason = !req.agent || req.agent === "auto" ? (profile?.agent === agent && !reviewed ? `${profile.name}'s default agent` : routed.reason) : routed.reason;
+    // ---- custom models: a task started outside the app runs only a model the user listed ----
+    // Its options.model goes to the server as it is (startWorker), and a paid server bills the
+    // user's key for whichever model is named; the app may name any, as with a question (mustBeListed).
+    const customId = this.config.agents[agent]?.custom;
+    const custom = customId ? this.config.custom_models?.[customId] : undefined;
+    const named = req.options?.model;
+    if (req.outside === true && custom && named !== undefined && (typeof named !== "string" || !listedModel(custom, named))) {
+      const offered = [...new Set([custom.model, ...custom.models].filter(Boolean))].join(", ");
+      throw new RoutingError(`"${String(named)}" is not one of the models chosen for ${custom.label}. Use ${offered || "the one set in Settings > Custom models"}.`);
+    }
+    // ---- end custom models ----
 
     const id = `t${Date.now().toString(36)}${(this.seq++).toString(36)}`;
     let worktree: Task["worktree"];

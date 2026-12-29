@@ -568,6 +568,23 @@ describe("custom models in the roster", () => {
     }
   });
 
+  test("a task started outside the app runs only a model the user listed (round 13)", () => {
+    const hub = new Hub(roster({ box: model({ api: "anthropic", base_url: anthropic.url, models: ["glm-4.6", "glm-4.5-air"], model: "glm-4.6" }) }), { command: "bun", args: [] });
+    hub.freshHealth = async () => ({ state: "down", checkedAt: Date.now(), error: "not started in this test" });
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "switchyard-custom-"));
+      const outside = { prompt: "FAKE say hi", agent: "box", cwd: dir, manager: "you", outside: true } as const;
+      expect(() => hub.create({ ...outside, options: { model: "claude-opus-4" } })).toThrow(RoutingError);
+      expect(() => hub.create({ ...outside, options: { model: "claude-opus-4" } })).toThrow(/"claude-opus-4" is not one of the models chosen for Local\. Use glm-4\.6, glm-4\.5-air\./);
+      expect(hub.create({ ...outside, options: { model: "glm-4.5-air" } }).options?.model).toBe("glm-4.5-air");
+      expect(hub.create({ ...outside }).agent).toBe("box");
+      // The app may name any model, as the user does in the settings.
+      expect(hub.create({ ...outside, outside: undefined, options: { model: "claude-opus-4" } }).options?.model).toBe("claude-opus-4");
+    } finally {
+      hub.shutdown();
+    }
+  });
+
   test("a task is not started when the server has stopped answering", async () => {
     const hub = new Hub(roster({ box: model({ base_url: deadAddress() }) }), { command: "bun", args: [] });
     const health = new CustomHealth(() => hub.getConfig().custom_models ?? {});
@@ -603,6 +620,18 @@ describe("asking a custom model", () => {
     const sent = ollama.requests.filter((r) => r.path === "/api/chat").at(-1)!.body;
     expect(sent.messages).toEqual([{ role: "system", content: "Be brief." }, { role: "user", content: "What is 2 + 2?" }]);
     expect(sent.stream).toBe(false);
+  });
+
+  test("anyone but the app names only a model the user listed (round 13)", async () => {
+    const cfg = { ...config.loadConfig(), custom_models: { box: model({ api: "ollama", base_url: ollama.url, models: ["qwen3-coder:30b"] }) } };
+    const before = ollama.requests.length;
+    // The server serves gpt-oss:20b too, but the user chose only qwen3-coder:30b.
+    await expect(askModel(cfg, "box/gpt-oss:20b", "Hi.", { listedOnly: true })).rejects.toThrow(/"gpt-oss:20b" is not one of the models chosen for Local\. Use qwen3-coder:30b\./);
+    expect(ollama.requests.length).toBe(before);
+    expect(await askModel(cfg, "box/qwen3-coder:30b", "Hi.", { listedOnly: true })).toMatchObject({ text: "ready", model: "qwen3-coder:30b" });
+    expect(await askModel(cfg, "box", "Hi.", { listedOnly: true })).toMatchObject({ model: "qwen3-coder:30b" });
+    // The app may name any, as the user does in the settings.
+    expect(await askModel(cfg, "box/gpt-oss:20b", "Hi.")).toMatchObject({ model: "gpt-oss:20b" });
   });
 
   test("Jarvis can think with a custom model, and Claude answers when it cannot, if the settings allow it", async () => {
@@ -863,6 +892,36 @@ permissions = "allow"
     expect(statuses.slice(18)).toEqual([429, 429]);
     // Its share is its own: a program holding the daemon's token still has its.
     expect((await post("/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready." })).status).toBe(200);
+  });
+
+  test("a worker or a program asks only the models the user listed; the app any (round 13)", async () => {
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${info.port}${path}`, { method: "POST", headers: { "x-switchyard-token": info.token, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const sent = () => openai.requests.filter((one) => one.method === "POST").length;
+    // A program holding the daemon's token: a model the server may serve but the user did not choose is refused before anything is sent.
+    let before = sent();
+    const program = await post("/custom-models/ask", { model: "homelab-qwen/openai/o1-pro", prompt: "Say ready." });
+    expect(program.status).toBe(400);
+    expect(((await program.json()) as any).error).toBe('"openai/o1-pro" is not one of the models chosen for Homelab Qwen. Use qwen3-coder:30b, llama3.1:8b.');
+    expect(sent()).toBe(before);
+    expect((await (await post("/custom-models/ask", { model: "homelab-qwen/llama3.1:8b", prompt: "Say ready." })).json()) as any).toMatchObject({ answer: "ready", model: "llama3.1:8b" });
+
+    // A worker, with its scoped token: the same.
+    const manager = (await call("POST", "/tasks", { cwd: home, manager: "you", agent: "claude", title: "Lead", prompt: "FAKE mcp" })) as Task;
+    let done = manager;
+    for (const end = Date.now() + 60_000; !["done", "failed"].includes(done.status) && Date.now() < end; await Bun.sleep(100)) done = await call("GET", `/tasks/${manager.id}`);
+    const env = Object.fromEntries((JSON.parse(done.output.trim())[0].env as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
+    const worker = { "x-switchyard-token": env.SWITCHYARD_TOKEN!, "x-switchyard-scope": env.SWITCHYARD_SCOPE! };
+    before = sent();
+    expect((await post("/custom-models/ask", { model: "homelab-qwen/openai/o1-pro", prompt: "Say ready." }, worker)).status).toBe(400);
+    expect(sent()).toBe(before);
+    expect((await (await post("/custom-models/ask", { model: "homelab-qwen/llama3.1:8b", prompt: "Say ready." }, worker)).json()) as any).toMatchObject({ answer: "ready", model: "llama3.1:8b" });
+
+    // The app names any model: this one reaches the server, which does not have it.
+    const { owner } = (await (await post("/owner/session", {})).json()) as { owner: string };
+    before = sent();
+    const app = await post("/custom-models/ask", { model: "homelab-qwen/openai/o1-pro", prompt: "Say ready." }, { "x-switchyard-owner": owner });
+    expect(((await app.json()) as any).error ?? "").not.toContain("not one of the models chosen");
+    expect(sent()).toBeGreaterThan(before);
   });
 
   test("turning one off and removing it, with its key", async () => {
