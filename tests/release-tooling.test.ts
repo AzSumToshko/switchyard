@@ -7,7 +7,7 @@
 // latest only when no published one is higher, and the update's notes end at a whole sentence.
 // The workflow is read as text; the scripts it runs are run here on made-up files.
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -149,9 +149,11 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
   const tag = "github.event_name == 'push'";
   const dry = "github.event_name == 'workflow_dispatch'";
-  // The checks only a tag can pass are left out of a dry run; the tests are not.
+  // The check only a tag can pass is left out of a dry run; the tests are not, nor is the version
+  // check, which takes package.json's version for the tag (round 11).
   const test = jobs.test!;
-  for (const name of ["The tagged commit must be on prod", "The tag must match the version in the source"]) expect(test.steps.find((step) => step.name === name)!.if, name).toBe(tag);
+  expect(test.steps.find((step) => step.name === "The tagged commit must be on prod")!.if).toBe(tag);
+  expect(test.steps.find((step) => step.name === "The tag must match the version in the source")!.if).toBeUndefined();
   expect(test.steps.some((step) => step.run === "bun run test" && !step.if)).toBe(true);
   // No job that runs in a dry run names a secret except in a step only a tag runs, or may write.
   for (const [name, job] of Object.entries(jobs)) {
@@ -471,3 +473,49 @@ test("a hash the jobs hand on is never taken by a Windows path, which sha256sum 
   expect(hashing.length).toBeGreaterThan(0);
   for (const line of hashing) expect(line, line.trim()).not.toMatch(/sha256sum\s+-b\s+"?\$/);
 });
+
+/** A folder with the files the version checks read, all at `version` unless `other` says otherwise. */
+const versionFolder = (version: string, other: Partial<Record<"package" | "cargo" | "tauri" | "daemon" | "changelog", string>> = {}): string => {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-version-"));
+  mkdirSync(join(dir, "app"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version: other.package ?? version }));
+  writeFileSync(join(dir, "app", "Cargo.toml"), `[package]\nname = "x"\nversion = "${other.cargo ?? version}"\n`);
+  writeFileSync(join(dir, "app", "tauri.conf.json"), `{\n  "productName": "x",\n  "version": "${other.tauri ?? version}",\n}\n`);
+  writeFileSync(join(dir, "src", "daemon.ts"), `export const VERSION = "${other.daemon ?? version}";\n`);
+  writeFileSync(join(dir, "CHANGELOG.md"), other.changelog ?? `# Changelog\n\n## ${version}\n\nWhat changed.\n\n## 0.0.1\n\nThe first.\n`);
+  return dir;
+};
+
+/** One step's script from release.yml, run with bash in `dir` as GitHub would run it for `event` on `ref`. */
+const runStep = (name: string, dir: string, event: string, ref: string, upTo?: string) => {
+  const { jobs } = workflow();
+  const step = Object.values(jobs).flatMap((one) => one.steps).find((one) => one.name === name)!;
+  expect(step.run, name).toBeString();
+  const script = upTo ? step.run!.slice(0, step.run!.indexOf(upTo)) : step.run!;
+  return Bun.spawnSync([bash!, "-c", `set -eo pipefail\n${script}`], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: ref } });
+};
+
+test.skipIf(!bash)("a dry run checks the version and the changelog as a tag would, with package.json's version for the tag", () => {
+  const check = "The tag must match the version in the source";
+  expect(runStep(check, versionFolder("1.2.3"), "workflow_dispatch", "dev").exitCode).toBe(0);
+  expect(runStep(check, versionFolder("1.2.3"), "push", "v1.2.3").exitCode).toBe(0);
+  expect(runStep(check, versionFolder("1.2.3"), "push", "v1.2.4").exitCode).toBe(1);
+  for (const other of [{ cargo: "1.2.2" }, { tauri: "1.2.2" }, { daemon: "1.2.2" }, { changelog: "# Changelog\n\n## 1.2.2\n\nOlder.\n" }, { changelog: "# Changelog\n\n## 1.2.3\n\n## 1.2.2\n\nOlder.\n" }]) {
+    const ran = runStep(check, versionFolder("1.2.3", other), "workflow_dispatch", "dev");
+    expect(ran.exitCode, JSON.stringify(other)).toBe(1);
+  }
+  // latest.json's notes come from the same section, found by package.json's version in a dry run.
+  const notes = "Write latest.json";
+  const dir = versionFolder("1.2.3");
+  const ran = runStep(notes, dir, "workflow_dispatch", "dev", "setup=$(");
+  expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+  expect(readFileSync(join(dir, "notes.md"), "utf8").trim()).toBe("What changed.");
+  expect(runStep(notes, versionFolder("1.2.3", { changelog: "# Changelog\n\n## 1.2.2\n\nOlder.\n" }), "workflow_dispatch", "dev", "setup=$(").exitCode).toBe(1);
+  expect(runStep(notes, versionFolder("1.2.3"), "push", "v1.2.4", "setup=$(").exitCode).toBe(1);
+  // The python that writes latest.json is given the tag, not the branch.
+  const release = read(".github/workflows/release.yml");
+  expect(release).toContain('TAG="$tag" python - "$setup" <<\'PY\'');
+  expect(release).toContain('tag = os.environ["TAG"]');
+  // Each step starts bash, and the version check bun: slow on a busy runner.
+}, 240_000);

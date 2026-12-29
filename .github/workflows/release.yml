@@ -34,11 +34,13 @@ name: Release
 # so a broken sign job shows before a tag is pushed. Its sign job is sign-dry-run, which runs the
 # sign job's own steps (a YAML alias of them) without the release environment. It signs with a
 # certificate, an Android key and an update key made in the job and thrown away; it uses no secret
-# and no environment, skips the checks that only a tag can pass, and publishes nothing. Its publish
-# job is publish-dry-run, which runs the publish job's own steps (a YAML alias of them) with only
-# the right to read: it checks the signed files, writes latest.json, SHA256SUMS and the list of
-# what the provenance is for, and skips recording the provenance and making the release. No job
-# that runs can write to the repository. What it built stays a day as the run's artifacts.
+# and no environment, skips the checks that only a tag can pass, and publishes nothing. Where a
+# step needs the tag (the version checks, the changelog's section, latest.json), the version in
+# package.json stands for it. Its publish job is publish-dry-run, which runs the publish job's own
+# steps (a YAML alias of them) with only the right to read: it checks the signed files, writes
+# latest.json, SHA256SUMS and the list of what the provenance is for, and skips recording the
+# provenance and making the release. No job that runs can write to the repository. What it built
+# stays a day as the run's artifacts.
 on:
   push:
     tags: ["v*"]
@@ -80,12 +82,18 @@ jobs:
           bun-version: 1.3.11
           no-cache: true
       - run: bun install --frozen-lockfile
+      # A dry run has no tag: the version in package.json stands for it, and the same checks run, so
+      # a version left unequal somewhere or a changelog without its section shows before a tag is pushed.
       - name: The tag must match the version in the source
-        if: github.event_name == 'push'
         shell: bash
         run: |
           version=$(bun -e "console.log(require('./package.json').version)")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then tag="$GITHUB_REF_NAME"; else tag="v$version"; fi
+          if [ "v$version" != "$tag" ]; then echo "Tag $tag does not match version $version"; exit 1; fi
+          grep -qxF "version = \"$version\"" app/Cargo.toml || { echo "app/Cargo.toml does not say version $version"; exit 1; }
+          grep -qF "\"version\": \"$version\"" app/tauri.conf.json || { echo "app/tauri.conf.json does not say version $version"; exit 1; }
+          grep -qF "export const VERSION = \"$version\";" src/daemon.ts || { echo "src/daemon.ts does not say version $version"; exit 1; }
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md | grep -q '[^[:space:]]' || { echo "CHANGELOG.md has no section for $version"; exit 1; }
       - run: bun run typecheck
       - run: bun run test
       # The desktop app's build step needs the daemon's executable beside it.
@@ -502,14 +510,16 @@ jobs:
       - name: Write latest.json
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          # A dry run's ref is a branch: the version in package.json stands for the tag, as in the test job.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then tag="$GITHUB_REF_NAME"; else tag="v$(python -c "import json; print(json.load(open('package.json', encoding='utf-8'))['version'])")"; fi
+          version="${tag#v}"
           awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "See the changelog." > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $version."; exit 1; }
           setup=$(cd release && ls *-setup.exe)
-          python - "$setup" <<'PY'
+          TAG="$tag" python - "$setup" <<'PY'
           import datetime, json, os, sys
           setup = sys.argv[1]
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["TAG"]
           url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{setup}"
           signature = open(f"release/{setup}.sig", encoding="utf-8").read().strip()
           platform = {"signature": signature, "url": url}
