@@ -1,0 +1,17 @@
+{
+  "login": {
+    "title": "Sign in",
+    "username": "User name",
+    "password": "Password",
+    "forgotPassword": "Forgot your password?",
+    "showPassword": "Show password",
+    "token": "Token",
+    "apiKey": "API key",
+    "passwordTooShort": "The password must be at least 8 characters.",
+    "token_expired": "Your session has expired. Please sign in again.",
+    "resetPassword": "Reset password",
+    "newPassword": "New password",
+    "confirmPassword": "Confirm your new password",
+    "secret": "Secret"
+  }
+}

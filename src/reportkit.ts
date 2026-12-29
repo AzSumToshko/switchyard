@@ -93,14 +93,6 @@ export function knownValues(): { source: string; values: KnownValue[] }[] {
   return [...knownLists].map(([source, values]) => ({ source, values: values() }));
 }
 
-/**
- * Whether text holds a value known exactly (a stored secret, a model server's key). The commit scan
- * reads text in a worker of its own, where none of these is known, so it asks this here first.
- */
-export function holdsKnown(text: string): boolean {
-  return hideKnown(text) !== text;
-}
-
 /** Tokens whose shape alone says what they are. */
 const TOKEN_SHAPES = new RegExp(String.raw`\b(?:` + [
   String.raw`gh[pousr]_[A-Za-z0-9]{20,}`, String.raw`github_pat_[A-Za-z0-9_]{20,}`, String.raw`glpat-[A-Za-z0-9_-]{16,}`, String.raw`npm_[A-Za-z0-9]{30,}`,
@@ -306,11 +298,12 @@ const TYPE_WORDS = new Set([
 ]);
 const REFERENCE_VALUE = /^["']?(?:\$\{?[A-Za-z_]\w*(?::?-[^}]*)?\}?|%[A-Za-z_]\w*%|\$env:[A-Za-z_]\w*)["']?[;,]?$|^["']?\$\{\{/i;
 /**
- * Code that reads the value from elsewhere: a call (nextToken(), z.string().min(8), os.Getenv(), an
- * index (tokens[0]), or a member of something code keeps its settings in (process.env.SECRET,
- * self.password). A dotted value under another first name may be a password with dots in it.
+ * Code that reads the value from elsewhere: a call (nextToken(), z.string().min(8), os.Getenv(),
+ * PowerShell's [guid]::NewGuid()), an index (tokens[0]), or a member of something code keeps its
+ * settings in (process.env.SECRET, self.password). A dotted value under another first name may be
+ * a password with dots in it.
  */
-const CALL_VALUE = /^[A-Za-z_$][\w$]{0,80}(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]{0,80}){0,10}\(/;
+const CALL_VALUE = /^(?:\[[A-Za-z_][\w.]{0,80}\]::)?[A-Za-z_$][\w$]{0,80}(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]{0,80}){0,10}\(/;
 const INDEX_VALUE = /^[A-Za-z_$][\w$]{0,80}(?:\.[A-Za-z_$][\w$]{0,80}){0,10}\[[^\]\n]{0,80}\][;,)]*$/;
 const CODE_ROOTS = "process|os|self|this|config|cfg|conf|settings|env|window|document|globalThis|req|request|res|ctx|context|props|state|options|opts|args|params|secrets|vars|inputs|Environment|System|std|app|data|form|values|creds|credentials|session|store";
 const MEMBER_VALUE = new RegExp(String.raw`^(?:${CODE_ROOTS})(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]{0,80}){1,10}!?[;,)]*$`);
@@ -319,8 +312,226 @@ const FLAG_VALUE = /^["']?(?:true|false|yes|no|on|off|none|null|required|optiona
 const ABOUT_SECRET = /_(?:MIN|MAX|MIN_LENGTH|MAX_LENGTH|LENGTH|LEN|SIZE|COUNT|TTL|EXPIRY|EXPIRES(?:_IN)?|LIFETIME|TIMEOUT|ROUNDS|ATTEMPTS|RETRIES|LIMIT|ENABLED|DISABLED|REQUIRED|POLICY|FILE|PATH|DIR|URL|URI|ENDPOINT|HOST|PORT|TYPE|MODE|PROVIDER|NAME|HEADER|FIELD|PARAM|PREFIX|ALGORITHM|ALGO|STRATEGY|SCOPE|SCOPES|AUDIENCE|ISSUER)$/;
 
 /** Whether a value set under a secret-looking environment-style name is no secret at all. */
-function plainEnvValue(name: string, value: string): boolean {
-  return ABOUT_SECRET.test(name) || FLAG_VALUE.test(value) || REFERENCE_VALUE.test(value);
+function plainEnvValue(name: string, value: string, next = ""): boolean {
+  if (ABOUT_SECRET.test(name) || FLAG_VALUE.test(value) || REFERENCE_VALUE.test(value)) return true;
+  // Git's settings given by the environment: GIT_CONFIG_KEY_0=core.fsmonitor names a setting.
+  if (/^GIT_CONFIG_KEY_\d+$/.test(name)) return true;
+  if (value.startsWith('"') || value.startsWith("'")) {
+    // The first two quotes of three ("""): a value over several lines, which hideTripleQuoted reads.
+    return (value === next.repeat(2) && (next === '"' || next === "'")) || dependencyValue(value.slice(1, -1));
+  }
+  // Code rather than a value: a call or an index that goes on in quotes or brackets
+  // (os.environ.get("X", "default"), ENV["X"]), a pattern (/^gh[pousr]_/). The rules for code judge
+  // it, and hide a default written inside it.
+  return CALL_VALUE.test(value) || (next !== "" && /[([{]$/.test(value) && "\"'`([{".includes(next)) || regexLiteral(value) || dependencyValue(value);
+}
+
+// ---------------- values that are no secret whatever their name ----------------
+
+/**
+ * Whether a value is a pattern as code writes one, /.../ with its flags: /pass(?:word)?$/i. Only
+ * one with a mark a path has no use for counts (/etc/secret/ is a path), or one that begins as no
+ * path does (/^, /(, /[, /\), as the end of a pattern with a space in it is not read.
+ */
+function regexLiteral(value: string): boolean {
+  if (value[0] !== "/" || value[1] === "/" || value[1] === "*") return false;
+  if ("^([\\".includes(value[1] ?? "")) return true;
+  let end = value.length;
+  while (end > 0 && ";,)".includes(value[end - 1]!)) end--;
+  while (end > 0 && "dgimsuyv".includes(value[end - 1]!)) end--;
+  if (end < 3 || value[end - 1] !== "/") return false;
+  return /[\\()[\]|?*+^$]/.test(value.slice(1, end - 1));
+}
+
+/** One comparator of a version range: ^1.2.3, ~0.7, >=2, 1.x, 1.0.0-beta.1. */
+const COMPARATOR = /^(?:[~^]|[<>]=?|=)?v?(?:\d{1,9}|[xX*])(?:\.(?:\d{1,9}|[xX*])){0,3}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+/** Words a manifest gives in place of a version. */
+const DIST_TAGS = new Set(["latest", "next", "beta", "alpha", "canary", "rc", "nightly", "stable", "*", "x"]);
+
+/**
+ * Whether a value is a version or a range of them, as a manifest or a lock file writes a
+ * dependency's: ^9.0.2, ~0.7.1, >= 0.6, 1.2.3 - 2.0.0, ^1 || ^2, 4.x, latest. A bare whole number
+ * (12345678) is not one: it may be a PIN. Read a word at a time.
+ */
+export function versionRange(value: string): boolean {
+  if (!value || value.length > 200) return false;
+  if (DIST_TAGS.has(value)) return true;
+  // Every range begins as a comparator does.
+  if (!"~^<>=vxX*0123456789 ".includes(value[0]!)) return false;
+  let marked = false;
+  for (const alternative of value.split("||")) {
+    const words = alternative.trim().split(/\s+/);
+    if (!words[0]) return false;
+    for (let at = 0; at < words.length; at++) {
+      let word = words[at]!;
+      // An operator apart from its version: ">= 0.6".
+      if (/^(?:[<>]=?|=|[~^])$/.test(word) && at + 1 < words.length) word += words[++at]!;
+      // A range between two versions: "1.2.3 - 2.0.0".
+      if (word === "-" && at > 0 && at + 1 < words.length) continue;
+      if (!COMPARATOR.test(word)) return false;
+      if (/[.~^<>=*xX]/.test(word)) marked = true;
+    }
+  }
+  return marked;
+}
+
+/** How long each kind of package hash is in base64, as lock files keep it. */
+const INTEGRITY_LENGTH = new Map([["sha1", 28], ["sha256", 44], ["sha384", 64], ["sha512", 88]]);
+
+/** Whether a value is a hash of a package's contents (subresource integrity): sha512-<88 base64>. Public, never a secret. */
+function integrityValue(value: string): boolean {
+  const dash = value.indexOf("-");
+  const length = dash > 0 ? INTEGRITY_LENGTH.get(value.slice(0, dash)) : undefined;
+  return length !== undefined && value.length === dash + 1 + length && /^[A-Za-z0-9+/]+={0,2}$/.test(value.slice(dash + 1));
+}
+
+/**
+ * A package's name as npm writes it, in lower case: jsonwebtoken, @octokit/auth-token. Upper case is
+ * left out, so a password with an "@" and a number after it (Secret@1.0) is no package.
+ */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]{0,100}\/)?[a-z0-9][a-z0-9._-]{0,200}$/;
+/** Where a dependency comes from, written before it: npm:, workspace:, file:, git+https:. */
+const PACKAGE_SOURCE = /^(?:npm|workspace|file|link|portal|patch|catalog|jsr|git\+(?:https?|ssh|file)|git|github|gitlab|bitbucket|https?):/;
+
+/**
+ * Whether a value says which version of a package to take, as manifests and lock files write it:
+ * a version or range (versionRange), a package hash (integrityValue), a package with its version
+ * (jsonwebtoken@9.0.2, @octokit/auth-token@^5), one from elsewhere (npm:x@^1, workspace:*,
+ * file:../x, git+https://host/x.git#v1, a tarball's address), Gradle's and Maven's group:name:version,
+ * and pnpm's version with those of its peers (9.0.2(supports-color@8.1.1)).
+ */
+export function dependencyValue(value: string, depth = 0): boolean {
+  let text = value.trim();
+  if (!text || text.length > 400 || depth > 3) return false;
+  // pnpm writes the versions a package was resolved with after its own: 9.0.2(supports-color@8.1.1)(debug@4.3.4).
+  for (let groups = 0; text.endsWith(")") && groups < 8; groups++) {
+    const open = text.lastIndexOf("(");
+    if (open <= 0 || !dependencyValue(text.slice(open + 1, -1), depth + 1)) return false;
+    text = text.slice(0, open);
+  }
+  // Every form has a digit, a ":", an "@" or a "*" in it, or is a word in place of a version.
+  if (!/[\d:@*]/.test(text)) return DIST_TAGS.has(text);
+  if (versionRange(text)) return true;
+  if (/\s/.test(text)) return text.split(" ").every(integrityValue);
+  if (integrityValue(text)) return true;
+  // Maven's and Gradle's coordinates, in lower case as they are written: io.jsonwebtoken:jjwt-api:0.12.6, jjwt-api:0.12.6.
+  const colon = text.includes(":");
+  if (colon && /^(?:[a-z][\w.-]{0,100}:)?[a-z][a-z0-9._-]{0,100}:v?\d{1,9}(?:\.\d{1,9}){1,3}[\w.+-]{0,40}$/.test(text)) return true;
+  const at = text.indexOf("@", 1);
+  if (at > 0 && PACKAGE_NAME.test(text.slice(0, at)) && dependencyValue(text.slice(at + 1), depth + 1)) return true;
+  const source = colon ? PACKAGE_SOURCE.exec(text)?.[0] : undefined;
+  if (!source) return false;
+  const rest = text.slice(source.length);
+  if (source === "npm:" || source === "jsr:") return versionRange(rest) || dependencyValue(rest, depth + 1);
+  if (source === "workspace:") return /^(?:[*^~]|\.{1,2}(?:\/[\w.@/-]*)?)?$/.test(rest) || versionRange(rest);
+  if (source === "file:" || source === "link:" || source === "portal:" || source === "patch:" || source === "catalog:") return true;
+  // From an address: never one that carries a password (https://me:pw@host), and a web address
+  // only to a package's file (.tgz) or a commit or tag (#...).
+  if (/^\/\/[^/@]*:[^/@]*@/.test(rest)) return false;
+  return !source.startsWith("http") || /\.tgz(?:#|$)|#[\w.^~:-]+$/.test(rest);
+}
+
+/** Small words that make a short phrase a sentence for people: "Forgot your password?". */
+const LABEL_WORDS = new Set([
+  "your", "the", "a", "an", "to", "of", "for", "and", "or", "is", "are", "was", "has", "have", "in", "on", "not", "no", "please", "enter",
+  "with", "by", "this", "that", "be", "you", "my", "our", "new", "here", "from", "at", "it", "its", "can", "will", "must", "should", "been",
+  "as", "if", "when", "show", "hide", "forgot", "reset", "change", "confirm", "invalid", "wrong", "required", "expired", "missing", "name",
+]);
+
+/** A name or a value with case and marks taken out: "API key" and api_key are both "apikey". */
+function flat(text: string): string {
+  let out = "";
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if ((code >= 48 && code <= 57) || (code >= 97 && code <= 122)) out += text[at];
+    else if (code >= 65 && code <= 90) out += String.fromCharCode(code + 32);
+    else if (code > 127 && /[\p{L}\p{N}]/u.test(text[at]!)) out += text[at]!.toLowerCase();
+  }
+  return out;
+}
+
+/**
+ * Whether a quoted value is a label for people rather than a secret, as a locale file or a list of
+ * names keeps it: the key's own name ("password": "Password", api_key: "API key"), one capitalised
+ * word that begins as the name does ("Passwort"), or a short phrase of words that reads as a sentence ("Forgot your password?",
+ * "User name and password"). A phrase with no small word in it ("Correct Horse Battery Staple") may
+ * be a passphrase and is not one.
+ */
+function labelValue(name: string, said: string): boolean {
+  if (!said || said.length > 120) return false;
+  // The name itself, in words: a short value of letters, digits, spaces and marks between words.
+  if (said.length <= name.length + 4 && /^[\p{L}\p{N} _.-]+$/u.test(said) && flat(said) === flat(name)) return true;
+  const first = said.charCodeAt(0);
+  if (first < 128 && !(first >= 65 && first <= 90)) return false;
+  // One capitalised word that begins as the name's last word does (password: "Passwort"); any
+  // other capitalised word may be the password itself.
+  const last = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).at(-1) ?? "";
+  if (/^\p{Lu}\p{Ll}{2,23}$/u.test(said) && last.length >= 4 && said.toLowerCase().startsWith(last.slice(0, 4))) return true;
+  if (!/^\p{Lu}/u.test(said)) return false;
+  const sentence = /[.?!:…]$/.test(said);
+  const words = (sentence ? said.slice(0, -1) : said).split(" ");
+  if (words.length < 2 || words.length > 12 || !words.every((word) => /^[\p{L}'’-]{1,24}$/u.test(word))) return false;
+  return sentence || words.some((word) => LABEL_WORDS.has(word.toLowerCase()));
+}
+
+/** The whole name a secret's keyword is part of (forgotPassword, notify_token), read back from where the keyword starts. `name` is the part from the keyword on. */
+function nameAround(whole: string, from: number, name: string): string {
+  let start = from;
+  while (start > 0 && from - start < 120 && nameCode(whole.charCodeAt(start - 1))) start--;
+  return whole.slice(start, from) + name;
+}
+
+/** `text` without the closing marks at its end (;,)]}), taken off one by one. */
+function closersOff(text: string): string {
+  let end = text.length;
+  while (end > 0 && ";,)]}".includes(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
+
+/** Programs a manifest's scripts run, as the first word of a command line. */
+const COMMANDS = new Set([
+  "node", "bun", "bunx", "deno", "npm", "npx", "pnpm", "yarn", "tsc", "tsx", "ts-node", "vite", "vitest", "jest", "mocha", "eslint", "prettier",
+  "next", "nuxt", "astro", "webpack", "rollup", "esbuild", "cross-env", "dotenv", "concurrently", "nodemon", "rimraf", "playwright", "cypress",
+  "python", "python3", "pip", "uv", "pytest", "go", "cargo", "dotnet", "docker", "git", "sh", "bash", "pwsh", "powershell", "make", "gradle", "mvn",
+]);
+
+/** Whether a quoted value is a command line: a program's name, then its arguments ("node --test token.test.js"). */
+function commandLine(said: string): boolean {
+  const space = said.indexOf(" ");
+  return space > 0 && COMMANDS.has(said.slice(0, space));
+}
+
+/** A string value without its closing marks (;,)]}) and its quotes, with what quotes it: Python's b"" and C#'s @"" included. */
+function unquote(value: string): { said: string; quoted: boolean } {
+  const text = closersOff(value);
+  // Its prefix: at most two of r, b, u, f (Python) or of @ and $ (C#).
+  let open = 0;
+  while (open < 2 && open < text.length && "rbufRBUF@$".includes(text[open]!)) open++;
+  const quote = text[open];
+  if (quote !== '"' && quote !== "'" && quote !== "`") open = 0;
+  const mark = text[open];
+  if ((mark === '"' || mark === "'" || mark === "`") && text.length - open >= 2 && text[text.length - 1] === mark) return { said: text.slice(open + 1, -1), quoted: true };
+  return { said: text, quoted: false };
+}
+
+/**
+ * Whether a value written after a name is its type, as a signature or a declaration names it:
+ * password: string; token: Option<String>, and before the marks that close a signature and the
+ * colon a return type follows (login(password: string): Promise<Session>, fun f(password: String): Boolean),
+ * and one that may be null (val signingPassword: String? by project).
+ */
+function typeValue(value: string): boolean {
+  let end = value.length;
+  if (value[end - 1] === ":" && ";,)]".includes(value[end - 2] ?? "")) end--;
+  const marks = end;
+  while (end > 0 && marks - end < 3 && ";,)]".includes(value[end - 1]!)) end--;
+  const closer = end < marks ? value[end]!.replace("]", ")") : "";
+  // A type that may be null, as Kotlin, C# and Swift write it: String?, Int?.
+  const nullable = value[end - 1] === "?";
+  if (nullable) end--;
+  // The type with the first of its closing marks, as TYPE_VALUE reads it.
+  const shown = value.slice(0, end) + (closer || (nullable ? ";" : ""));
+  return TYPE_VALUE.test(shown) && TYPE_WORDS.has(WORD_VALUE.exec(shown)?.[1] ?? "Type");
 }
 
 /**
@@ -330,16 +541,39 @@ function plainEnvValue(name: string, value: string): boolean {
 function plainCodeValue(head: string, value: string, before: string, whole = "", from = 0, to = 0): boolean {
   const separator = /(?:=>|<-|:=|[:=])\s*$/.exec(head)?.[0] ?? "";
   const name = head.replace(/["']?\s*(?:=>|<-|:=|[:=])\s*$/, "");
-  // A type, in TypeScript, Python or Rust: password: string; token: Option<String>.
-  if (separator.startsWith(":") && TYPE_VALUE.test(value) && TYPE_WORDS.has(WORD_VALUE.exec(value)?.[1] ?? "Type")) return true;
+  // A type, in TypeScript, Python, Rust or Kotlin: password: string; token: Option<String>.
+  if (separator.startsWith(":") && typeValue(value)) return true;
   // Also as a default in a signature, before its closing bracket: def login(user, password=None):
   if (REFERENCE_VALUE.test(value) || /^["']?(?:true|false|null|none|nil|undefined)["']?[;,)\]:]{0,3}$/i.test(value)) return true;
   // Code that reads the value from elsewhere (CALL_VALUE): not where the value is written.
-  if (CALL_VALUE.test(value) || INDEX_VALUE.test(value) || MEMBER_VALUE.test(value)) return true;
+  if (CALL_VALUE.test(value) || INDEX_VALUE.test(value) || MEMBER_VALUE.test(value) || regexLiteral(value)) return true;
   // A test runner's verdict (--- PASS: TestX, PASS: 12 tests), not a password: an upper-case PASS with a colon.
   if (/^PASS$/.test(name) && separator.startsWith(":") && /^\s?$/.test(before)) return true;
+  // A command-line flag's name, as text that lists them says it (secret: --token, --db-password).
+  if (value.startsWith("--") && /^--[A-Za-z][\w-]{0,80}[;,)]?$/.test(value)) return true;
   // The shell's working folder: PWD=/home/me, PWD=C:\work. A password set under PWD is not a path.
   if (/^pwd$/i.test(name) && /^["']?(?:[A-Za-z]:[\\/]|[\\/~])/.test(value)) return true;
+  // In YAML, the next line's key under a name with nothing after it: a mapping, not a value
+  // ('@octokit/auth-token':\n  specifier: ^5.1.1).
+  if (head.includes("\n") && value.endsWith(":") && /\n\s*$/.test(head) && /^[\w.'"@/-]{1,120}:$/.test(value)) return true;
+  const { said, quoted } = unquote(value);
+  // A dependency's version in a manifest or a lock file ("jsonwebtoken": "^9.0.2"), a header's
+  // scheme alone ("Bearer "), and a command a manifest runs ("test:token": "node --test token.test.js").
+  if (dependencyValue(said) || (!quoted && dependencyValue(value)) || (quoted && (/^\s*(?:bearer|basic|token|digest)\s*$/i.test(said) || commandLine(said)))) return true;
+  if (whole) {
+    const full = nameAround(whole, from, name.replace(/["'\]]+$/, ""));
+    // A label for people: "password": "Password", forgotPassword: "Forgot your password?", and unquoted in YAML (password: Password).
+    if (quoted ? labelValue(full, said) : /^[A-Z]/.test(said) && flat(said) === flat(full)) return true;
+    // .NET's public key token names an assembly's signer, in public: publicKeyToken="cc7b13ffcd2ddd51".
+    if ((said.length === 16 || said.length === 4) && /^(?:[0-9a-f]{16}|null)$/i.test(said) && /publickeytoken$/i.test(full)) return true;
+    // A name in quotes after "?" is one of a choice's values, not a key: part === "username" ? "password" : "username".
+    let back = from - 1;
+    if (whole[back] === '"' || whole[back] === "'") {
+      back--;
+      while (back > 0 && from - back < 40 && (whole[back] === " " || whole[back] === "\t")) back--;
+      if (whole[back] === "?") return true;
+    }
+  }
   // A message that names a token, as an error says it (Error: token: unexpected EOF): a label stands
   // before the name on its line, and the value is a word with more words after it.
   if (whole && separator.startsWith(":") && /^[a-z]+$/.test(value)) {
@@ -373,7 +607,7 @@ const NAME_REACH = 100;
 
 /**
  * The stretches of text a cut must not fall in: from the name of a quoted value to its closing quote,
- * or to the end of its line when it has none. A space inside the quotes (API_TOKEN="Sup3r Secr3t")
+ * or to the end of its line when it has none. A space inside the quotes (API_TOKEN="made up")
  * would part the secret, and neither piece would be known for one. Read once, front to back.
  */
 function quotedValues(text: string): { from: number; to: number }[] {
@@ -640,7 +874,7 @@ function netrcEntry(text: string, start: number): NetrcEntry | undefined {
     // A macro's lines follow its name; they are no keywords.
     if (key === "macdef") break;
   }
-  const sentence = prose || /^[a-z]+[.!?,;]$/.test(last);
+  const sentence = prose || /^[a-z]+[.!?,;]["')\]]{0,3}[.,;]?$/.test(last);
   const hostLike = host !== undefined && /[.:]|^localhost$|^\d/i.test(host);
   return { end: at, hidden, counts: !sentence && (hostLike || (login && !(words && host !== undefined))) };
 }
@@ -877,6 +1111,8 @@ function hideFlags(text: string): string {
     }
     // Two-pass encoding (x264 --pass 1) names a pass, not a password.
     if (last === "pass" && /^\d{1,2}$/.test(text.slice(value, end))) continue;
+    // Where the tool reads it from, as apksigner and openssl name it: --ks-pass env:NAME, file:path, stdin.
+    if (/^(?:(?:env|file|fd):[^\s"']+|stdin)$/.test(text.slice(value, end))) continue;
     // Prose that names the flag: "use the --token flag to sign in".
     if (FLAG_PROSE.has(text.slice(value, end).toLowerCase())) continue;
     out.push(text.slice(copied, value), HIDDEN);
@@ -890,7 +1126,9 @@ function hideFlags(text: string): string {
 
 /**
  * A value that stands for one to be filled in: empty, xxx, changeme, <your key>, ${X}, %X%,
- * your-key-here. Sentence marks after it (API_TOKEN=<your-token>.) are read as the sentence's.
+ * your-key-here, made-up, fake-token, the name of what it stands for (password, token), a word in
+ * brackets ([stored]), or text left out (password=…). Sentence marks after it
+ * (API_TOKEN=<your-token>.) are read as the sentence's.
  */
 export function placeholderValue(value: string): boolean {
   let text = value.trim();
@@ -899,10 +1137,11 @@ export function placeholderValue(value: string): boolean {
   while (end > 1 && ".,;:!?".includes(text[end - 1]!)) end--;
   if (end < text.length && end > 0) text = text.slice(0, end);
   if (!text || /^(.)\1*$/s.test(text)) return true;
-  if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%\s]+%|\$[A-Za-z_]\w*|\$\([^)]*\))$/.test(text)) return true;
+  if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%\s]+%|\$[A-Za-z_]\w*|\$\([^)]*\)|\[[A-Za-z][A-Za-z _-]{0,40}\])$/.test(text)) return true;
+  if (/^(?:hidden|masked|stored|secret|password|passwd|pass|pwd|pw|token|unset)$/i.test(text)) return true;
   // The words between "your" and "here" are read 40 characters far at most: a long run of "your"
   // would otherwise be read to its end from each one.
-  return /change[-_ ]?me|replace[-_ ]?me|your[-_ ]?\w{0,40}?[-_ ]?here|^your[-_ ]|placeholder|dummy|example|sample|redacted|xxxx|\*\*\*\*|todo|fixme/i.test(text);
+  return /change[-_ ]?me|replace[-_ ]?me|your[-_ ]?\w{0,40}?[-_ ]?here|^your[-_ ]|placeholder|dummy|example|sample|redacted|xxxx|\*\*\*\*|todo|fixme|fake|made[-_ ]?up|…|\.\.\./i.test(text);
 }
 
 // ---------------- values set in other ways ----------------
@@ -944,6 +1183,52 @@ function hideYamlBlocks(text: string): string {
   return changed ? lines.join("\n") : text;
 }
 
+/** How many lines of a triple-quoted value are hidden at most. */
+const TRIPLE_REACH = 200;
+
+/**
+ * A value in three quotes over several lines after a secret's name (Python's SECRET = """ at the end
+ * of a line, TOML's password = '''): each line after the opening quotes and what stands before the
+ * closing ones are hidden, indents kept, so the text keeps its lines. Read a line at a time, once.
+ */
+function hideTripleQuoted(text: string): string {
+  if (!text.includes('"""') && !text.includes("'''")) return text;
+  const lines = text.split("\n");
+  let changed = false;
+  const hideLine = (at: number, from: number, to: number) => {
+    const line = lines[at]!;
+    const part = line.slice(from, to);
+    if (!part.trim() || part.trim() === HIDDEN) return;
+    const lead = part.length - part.trimStart().length;
+    const trail = part.length - part.trimEnd().length;
+    lines[at] = `${line.slice(0, from + lead)}${HIDDEN}${line.slice(to - trail)}`;
+    changed = true;
+  };
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at]!;
+    if (line.length > 400) continue;
+    const double = line.indexOf('"""');
+    const single = line.indexOf("'''");
+    const open = double < 0 ? single : single < 0 ? double : Math.min(double, single);
+    if (open < 0) continue;
+    const quotes = line.slice(open, open + 3);
+    // Closed on its own line, the rules for a value on one line read it; and the quotes must end
+    // the line that opens the value, so prose that names them ("SECRET = ''' then the lines") is no value.
+    if (line.slice(open + 3).trim()) continue;
+    const head = /([A-Za-z_][\w-]{0,100})["']?\]?[ \t]*(?::[ \t]*[\w.[\], ]{1,60})?[:=][ \t]*[rbuRBU]{0,2}$/.exec(line.slice(0, open));
+    if (!head || !secretEnvName(head[1]!)) continue;
+    let next = at + 1;
+    for (; next < lines.length && next - at <= TRIPLE_REACH; next++) {
+      const body = lines[next]!.replace(/\r$/, "");
+      const close = body.indexOf(quotes);
+      hideLine(next, 0, close >= 0 ? close : body.length);
+      if (close >= 0) break;
+    }
+    at = next;
+  }
+  return changed ? lines.join("\n") : text;
+}
+
 /** A Dockerfile's ENV in its older form, name and value parted by spaces: ENV DB_PASSWORD x. */
 function hideDockerEnv(text: string): string {
   if (!text.includes("ENV")) return text;
@@ -951,19 +1236,69 @@ function hideDockerEnv(text: string): string {
     (value.trim() && !value.startsWith("$") && secretEnvName(name) ? `${env}${name}${gap}${HIDDEN}${cr}` : all));
 }
 
-/** Windows' setx NAME value, and .NET's or PowerShell's SetEnvironmentVariable("NAME", "value"). */
+/**
+ * Secrets put into the environment or a program's settings by a command or a call: Windows' setx
+ * NAME value; SetEnvironmentVariable("NAME", "value") in .NET and PowerShell; os.Setenv, os.putenv,
+ * os.environ.setdefault, std::env::set_var, System.setProperty("db.password", "x"); PHP's
+ * define('DB_PASSWORD', 'x'); PowerShell's Set-Item Env:NAME -Value "x".
+ */
 function hideSetEnvironment(text: string): string {
   return text
     .replace(/(\bsetx(?:\.exe)?[ \t]+(?:\/m[ \t]+)?("?)([A-Za-z_][\w.-]{0,100})\2[ \t]+)(?!\[redacted\])("[^"\n]*"|[^\s"]+)/gi, (all, head: string, _q: string, name: string) =>
       (secretEnvName(name) ? `${head}${HIDDEN}` : all))
-    .replace(/(\bSetEnvironmentVariable\s*\(\s*(["'])([A-Za-z_][\w.-]{0,100})\2\s*,\s*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*')/g, (all, head: string, _q: string, name: string, value: string) =>
+    .replace(/(\b(?:SetEnvironmentVariable|Setenv|setenv|putenv|setdefault|set_var|setProperty|setEnv|set_env|define)[ \t]*\([ \t]*(["'])([A-Za-z_][\w.-]{0,100})\2[ \t]*,[ \t]*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*')/g, (all, head: string, _q: string, name: string, value: string) =>
+      (secretEnvName(name) && value.length > 2 && !placeholderValue(value.slice(1, -1)) ? `${head}${HIDDEN}` : all))
+    .replace(/(\b(?:Set-Item|New-Item|Set-Content|Add-Content)[ \t]+(?:-Path[ \t]+)?(["']?)Env:([A-Za-z_][\w.-]{0,100})\2[ \t]+(?:-Value[ \t]+)?)(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"'$(-][^\s"']*)/gi, (all, head: string, _q: string, name: string, value: string) =>
       (secretEnvName(name) && value.length > 2 ? `${head}${HIDDEN}` : all));
 }
 
-/** SQL that sets a password: WITH PASSWORD 'x', IDENTIFIED BY 'x', SET PASSWORD FOR u = 'x'. */
+/** Where a role's or a user's options are read for its password: to the end of the statement, at most this far. */
+const SQL_ROLE_REACH = 300;
+
+/**
+ * SQL that sets a password: WITH PASSWORD 'x', IDENTIFIED BY 'x', SET PASSWORD FOR u = 'x' and
+ * = PASSWORD('x'), N'x' (SQL Server), and PostgreSQL's options after a role or a user in any order
+ * (CREATE ROLE app WITH LOGIN PASSWORD 'x', ALTER ROLE app PASSWORD 'x').
+ */
 function hideSql(text: string): string {
   if (!/password|identified/i.test(text)) return text;
-  return text.replace(/(\b(?:WITH[ \t]+(?:(?:ENCRYPTED|UNENCRYPTED)[ \t]+)?PASSWORD|IDENTIFIED[ \t]+(?:WITH[ \t]+\w{1,40}[ \t]+)?BY|SET[ \t]+PASSWORD(?:[ \t]+FOR[ \t]+[^\s=]{1,200})?)[ \t]*=?[ \t]*)(?!\[redacted\])('[^'\n]+'|"[^"\n]+")/gi, `$1${HIDDEN}`);
+  const set = text.replace(/(\b(?:WITH[ \t]+(?:(?:ENCRYPTED|UNENCRYPTED)[ \t]+)?PASSWORD|IDENTIFIED[ \t]+(?:WITH[ \t]+\w{1,40}[ \t]+)?BY|SET[ \t]+PASSWORD(?:[ \t]+FOR[ \t]+[^\s=]{1,200})?)[ \t]*=?[ \t]*(?:(?:OLD_)?PASSWORD[ \t]*\([ \t]*)?N?)(?!\[redacted\])('[^'\n]+'|"[^"\n]+")/gi, `$1${HIDDEN}`);
+  // PostgreSQL: the word PASSWORD and a quoted value among a role's options, read word by word.
+  const roles = /\b(?:CREATE|ALTER)[ \t]+(?:ROLE|USER|GROUP)\b/gi;
+  const out: string[] = [];
+  let copied = 0;
+  for (let found = roles.exec(set); found; found = roles.exec(set)) {
+    let at = found.index + found[0].length;
+    const limit = Math.min(set.length, at + SQL_ROLE_REACH);
+    while (at < limit && set[at] !== ";" && set[at] !== "\n") {
+      if (/[Pp]/.test(set[at]!) && /^password\b/i.test(set.slice(at, at + 9)) && !/[\w]/.test(set[at - 1] ?? "")) {
+        let value = at + 8;
+        while (set[value] === " " || set[value] === "\t") value++;
+        const quote = set[value];
+        if ((quote === "'" || quote === '"') && value > at + 8 && !set.startsWith(HIDDEN, value + 1)) {
+          const close = set.indexOf(quote, value + 1);
+          const line = set.indexOf("\n", value);
+          if (close > value + 1 && (line < 0 || close < line)) {
+            out.push(set.slice(copied, value), HIDDEN);
+            copied = close + 1;
+            at = close + 1;
+            continue;
+          }
+        }
+      }
+      // A name in quotes is passed whole: "my;role".
+      if (set[at] === '"' || set[at] === "'") {
+        const close = set.indexOf(set[at]!, at + 1);
+        at = close > at && close < limit ? close + 1 : at + 1;
+        continue;
+      }
+      at++;
+    }
+    roles.lastIndex = Math.max(roles.lastIndex, at);
+  }
+  if (!out.length) return set;
+  out.push(set.slice(copied));
+  return out.join("");
 }
 
 /** A header's name as code names it to set one: X-Api-Key, Authorization, Cookie. */
@@ -979,11 +1314,37 @@ function interpolationOnly(value: string): boolean {
   return !inner.replace(/\$?\{[^}\n]*\}/g, "").replace(/^\s*(?:bearer|basic|token|digest)\b/i, "").trim();
 }
 
-/** A header named and set in one call: headers.Add("X-Api-Key", "x"), setRequestHeader('X-Auth-Token', 'x'). */
+/**
+ * A header named and set in one call, whatever case the call is written in: headers.Add("X-Api-Key",
+ * "x"), setRequestHeader('X-Auth-Token', 'x'), Go's Header.Set("Authorization", "x"), RestSharp's
+ * AddHeader. A scheme alone ("Bearer ", with the token added after it) is no value.
+ */
 function hideHeaderPairs(text: string): string {
   if (!/\(\s*["']/.test(text)) return text;
-  return text.replace(/(\b(?:setRequestHeader|setHeader|addHeader|header|append|set|add|Add|TryAddWithoutValidation|put)[ \t]*\([ \t]*(["'])([\w-]{1,128})\2[ \t]*,[ \t]*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/g, (all, head: string, _q: string, name: string, value: string) =>
-    (secretHeaderName(name) && value.length > 2 && !interpolationOnly(value) ? `${head}${HIDDEN}` : all));
+  return text.replace(/(\b(?:setRequestHeader|setHeader|addHeader|header|append|set|add|TryAddWithoutValidation|put)[ \t]*\([ \t]*(["'])([\w-]{1,128})\2[ \t]*,[ \t]*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/gi, (all, head: string, _q: string, name: string, value: string) =>
+    (secretHeaderName(name) && value.length > 2 && !interpolationOnly(value) && !/^.\s*(?:bearer|basic|token|digest)\s*.$/i.test(value) ? `${head}${HIDDEN}` : all));
+}
+
+/** One argument before the one that matters: a string or a name (a variable, a member). */
+const ARGUMENT = String.raw`(?:"[^"\n]*"|'[^'\n]*'|[\w$.]{1,200})`;
+
+/**
+ * A user and a password given together to a call: new NetworkCredential("me", "x"), PSCredential,
+ * Apache's UsernamePasswordCredentials, Java's PasswordAuthentication, requests' HTTPBasicAuth, and
+ * a login with both (smtp.login(user, "x")). The password, a string, is hidden.
+ */
+const CREDENTIAL_PAIR = new RegExp(String.raw`(\b(?:NetworkCredential|PSCredential|UsernamePasswordCredentials|UsernamePasswordAuthenticationToken|PasswordAuthentication|HTTPBasicAuth|HTTPDigestAuth|HttpBasicAuth|BasicAuth)[ \t]*\([ \t]*${ARGUMENT}[ \t]*,[ \t]*|\.login[ \t]*\([ \t]*${ARGUMENT}[ \t]*,[ \t]*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*')`, "g");
+
+function hideCredentialPairs(text: string): string {
+  if (!/Credential|Auth|\.login/.test(text)) return text;
+  return text.replace(CREDENTIAL_PAIR, (all, head: string, value: string) => (value.length > 2 && !placeholderValue(value.slice(1, -1)) ? `${head}${HIDDEN}` : all));
+}
+
+/** curl's cookies given on the command line: -b "session=…", --cookie "a=…; b=…". A value without "=" names a file of them, which is left. */
+function hideCurlCookies(text: string): string {
+  if (!text.includes("curl")) return text;
+  return text.replace(/(\bcurl\b[^\n|;&]{0,300}?\s(?:-b|--cookie)(?:[ \t]+|=))(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, (all, head: string, value: string) =>
+    (value.includes("=") && !placeholderValue(value.replace(/^["']|["']$/g, "")) ? `${head}${HIDDEN}` : all));
 }
 
 // ---------------- every literal of a secret's value ----------------
@@ -997,8 +1358,12 @@ function hideHeaderPairs(text: string): string {
 const ASSIGNED = new RegExp(String.raw`(?:` + SECRET_NAME + String.raw`|(?<![\w-])_?auth(?![\w-]))(?:["']\]?)?[ \t]*(?:=>|<-|::=|:=|\?\?=|\|\|=|\?=|\+=|=(?!=)|:(?![:=])|\()`, "iy");
 /** How far after its name a value is read. */
 const RHS_REACH = 400;
-/** A string that names something rather than holding a secret: words with a short number after each, joined by _ . : - / (api_key, X-Api-Key, utf-8, base64, eu-west-1). */
-const NAME_LIKE = /^(?:[A-Za-z]+\d{0,3}|\d{1,3})(?:[_.:/-](?:[A-Za-z]+\d{0,3}|\d{1,3}))*$/;
+/**
+ * A string that names something rather than holding a secret: words with a short number after each,
+ * joined by _ . : - / (api_key, X-Api-Key, utf-8, base64, eu-west-1), and an encoding's name with a
+ * word after its number (base64url, utf16le, base32hex).
+ */
+const NAME_LIKE = /^(?:[A-Za-z]+(?:\d{1,3}(?:url|le|be|hex))?\d{0,3}|\d{1,3})(?:[_.:/-](?:[A-Za-z]+\d{0,3}|\d{1,3}))*$/;
 
 interface Literal { from: number; to: number; said: string }
 
@@ -1082,12 +1447,19 @@ function literalAt(text: string, at: number, limit: number): Literal | undefined
   return null;
 }
 
-/** Whether a string after the first part of a secret's value is hidden: a default (after ||, ??, ?, or, :) by the rule for a value, any other only when it looks made up of random letters and digits. */
+/**
+ * Whether a string after the first part of a secret's value is hidden: a default (after ||, ??, ?,
+ * or, :, or after the name of the setting it is read from) by the rule for a value, any other only
+ * when it looks made up of random letters and digits. A package's version or hash (bun.lock's
+ * "jsonwebtoken@9.0.2", "sha512-...") is neither.
+ */
 function hidesHere(literal: Literal, previous: string, depth: number): boolean {
   const said = literal.said.trim();
-  if (said.length < 6 || /\s/.test(said) || said.includes(HIDDEN) || placeholderValue(said)) return false;
+  if (said.length < 6 || /\s/.test(said) || said.includes(HIDDEN) || placeholderValue(said) || dependencyValue(said)) return false;
   if (/^[\d.,_:+-]+$/.test(said) && said.replace(/\D/g, "").length < 8) return false;
   if (/^(?:~|\.{1,2})?[\\/][^\s:]*$|^[A-Za-z]:[\\/]|^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(said)) return false;
+  // A host and its port: localhost:3000, db.example.org:5432.
+  if (/^[A-Za-z][\w.-]{0,200}:\d{1,5}$/.test(said)) return false;
   if (previous === "||" || previous === "??" || previous === "?" || previous === "or" || (previous === ":" && depth === 0)) return true;
   return !NAME_LIKE.test(said) && /[A-Za-z]/.test(said) && /\d/.test(said) && !/[[\]{}()^$\\*?|<>%]/.test(said);
 }
@@ -1104,12 +1476,16 @@ function valueLiterals(text: string, from: number, spans: [number, number][]): n
   const limit = Math.min(text.length, from + RHS_REACH);
   let depth = 0;
   let previous = "";
+  // The depth of a call whose first argument names a setting in the environment's style
+  // (os.getenv("API_KEY", "x"), ENV.fetch("TOKEN", "x"), config("JWT_SECRET", default="x")): what
+  // follows it there is the setting's default.
+  let setting = -1;
   while (i < limit) {
     const c = text[i]!;
     if (c === "\n" || c === "\r") break;
     if ((c === ";" || c === ",") && depth === 0) break;
     if (c === "(" || c === "[" || c === "{") { depth++; previous = c; i++; continue; }
-    if (c === ")" || c === "]" || c === "}") { if (depth === 0) break; depth--; previous = c; i++; continue; }
+    if (c === ")" || c === "]" || c === "}") { if (depth === 0) break; depth--; if (depth < setting) setting = -1; previous = c; i++; continue; }
     if (c === " " || c === "\t") { i++; continue; }
     if (c === "/" && text[i + 1] === "/") break;
     if (c === "#" && i > start && /\s/.test(text[i - 1]!)) break;
@@ -1122,7 +1498,9 @@ function valueLiterals(text: string, from: number, spans: [number, number][]): n
     const literal = literalAt(text, i, limit);
     if (literal === null) break;
     if (literal) {
-      if (literal.from !== start && hidesHere(literal, previous, depth)) spans.push([literal.from, literal.to]);
+      const defaults = setting === depth && (previous === "," || previous === "=");
+      if (literal.from !== start && hidesHere(literal, defaults ? "||" : previous, depth)) spans.push([literal.from, literal.to]);
+      if (previous === "(" && /^[A-Z][A-Z0-9_]{2,100}$/.test(literal.said)) setting = depth;
       previous = "literal";
       i = literal.to;
       continue;
@@ -1143,6 +1521,22 @@ function valueLiterals(text: string, from: number, spans: [number, number][]): n
   return i;
 }
 
+/**
+ * Whether the call whose name starts at `at` and whose "(" is at `open` sets a secret:
+ * setPassword(...), with_token(...); and given a string first, a builder's .password("x") or one
+ * alone at the start of its line (password("x")).
+ */
+function setterCall(text: string, at: number, open: number): boolean {
+  if (/(?:^|[^\w$])(?:set|with)_?$/i.test(text.slice(Math.max(0, at - 6), at))) return true;
+  let first = open + 1;
+  while (text[first] === " " || text[first] === "\t") first++;
+  if (!/^(?:[rbuf@$]{0,2})["'`]/i.test(text.slice(first, first + 3))) return false;
+  if (text[at - 1] === ".") return true;
+  let back = at;
+  while (back > 0 && at - back < 200 && (text[back - 1] === " " || text[back - 1] === "\t")) back--;
+  return back === 0 || text[back - 1] === "\n";
+}
+
 /** Every string past the first in what a name that says it holds a secret is set to, hidden when it may be one (hidesHere). */
 function hideMoreLiterals(text: string): string {
   const spans: [number, number][] = [];
@@ -1153,8 +1547,9 @@ function hideMoreLiterals(text: string): string {
     ASSIGNED.lastIndex = found.index;
     const match = ASSIGNED.exec(text);
     let from = match ? match.index + match[0].length : -1;
-    // A call is read only when it sets the secret: setPassword(...), withToken(...).
-    if (match && match[0].endsWith("(")) from = /(?:^|[^\w$])(?:set|with)_?$/i.test(text.slice(Math.max(0, match.index - 6), match.index)) ? from - 1 : -1;
+    // A call is read only when it sets the secret: setPassword(...), withToken(...), a builder's
+    // .password(...), and one alone on its line as Gradle's Kotlin writes it (password("x")).
+    if (match && match[0].endsWith("(")) from = setterCall(text, match.index, from - 1) ? from - 1 : -1;
     if (from < 0) {
       keywords.lastIndex = found.index + 1;
       continue;
@@ -1185,7 +1580,7 @@ function redactPieceBeforeNetrc(text: string): string {
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // The sign-in part of an address, up to the last "@" before the path, since a password may
-    // itself hold an "@" (postgres://u:p@ss@host): its password, with a user or without one
+    // itself hold an "@" (postgres://user:…@…@host): its password, with a user or without one
     // (redis://:password@host), or a token given as the user (https://<token>@dev.azure.com).
     .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^\s/?#'"<>]*)@/gi, (all, scheme: string, userinfo: string) => {
       const colon = userinfo.indexOf(":");
@@ -1194,30 +1589,35 @@ function redactPieceBeforeNetrc(text: string): string {
       if (tokenLike(user)) return `${scheme}${hidden}@`;
       return colon < 0 || colon === userinfo.length - 1 || userinfo.slice(colon + 1).startsWith(hidden) ? all : `${scheme}${user}:${hidden}@`;
     })
-    // A shared access signature in an address: ...?sv=2022&sig=abc%2B.
+    // A shared access signature in an address: ...?sv=2022&sig=….
     .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
     // A key or token given as a query parameter of an address: ?key=..., &access_token=..., &code=...
     .replace(/([?&](?:key|api[_-]?key|access[_-]?token|id[_-]?token|token|auth|signature|code|client[_-]?secret|secret|password|pwd)=)(?!\[redacted\])[^\s&#"'<>]+/gi, `$1${hidden}`)
     // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x". An x- name is
     // only looked at from its start, so a long run of "x-x-x-" is read once, not once per "x-".
-    // A cookie header carries every cookie to the end of its value (a=b; session=x): all of it is hidden.
-    .replace(/\b((?:set-)?cookie)(["'`]?[ \t]*[:=][ \t]*["'`]?)(?!\[redacted\])([^\n"'`}]*)/gi, (all, name: string, gap: string, value: string) => {
+    // A cookie header carries every cookie to the end of its value (a=b; session=x): all of it is
+    // hidden. Only a cookie's value counts, pairs or one random-looking value: not a comparison
+    // (cookie == null), a package's version ("cookie": "^0.7.1") or a cookie's name (COOKIE = "app_session").
+    .replace(/\b((?:set-)?cookie)(["'`]?[ \t]*[:=](?![=>])[ \t]*["'`]?)(?!\[redacted\])([^\n"'`}]*)/gi, (all, name: string, gap: string, value: string) => {
       let end = value.length;
       while (end > 0 && " \t\r,;".includes(value[end - 1]!)) end--;
       const kept = value.slice(0, end);
-      return !kept || interpolationOnly(`\`${kept}\``) ? all : `${name}${gap}${hidden}${value.slice(kept.length)}`;
+      if (!kept || interpolationOnly(`\`${kept}\``) || !(cookiePairs(kept) || randomLooking(kept))) return all;
+      return `${name}${gap}${hidden}${value.slice(kept.length)}`;
     })
     // In a template (`Bearer ${token}`) a value put in is code, not the secret: it is left as it is.
     .replace(/\b(authorization|proxy-authorization|(?<![\w-])x-[\w-]*(?:token|key|secret)|api-key)(["'`]?\s*[:=]\s*["'`]?)((?:(?:bearer|basic|token)\s+)?)([^\s"'`,;]+)/gi, (all, name: string, gap: string, scheme: string, value: string) =>
       (gap.endsWith("`") && /^(?:\$\{[^}]*\})+$/.test(value) ? all : `${name}${gap}${hidden}`))
-    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
+    // A token after its scheme on the same line, with a digit in it: "Bearer authentication" in prose
+    // and YAML's "scheme: bearer" before the next line are words.
+    .replace(/\b(bearer[ \t]+)([A-Za-z0-9._~+/=-]{12,})/gi, (all, scheme: string, token: string) => (/\d/.test(token) ? `${scheme}${hidden}` : all))
     // Headers in a "headers" object, under any name that says what they hold: {"X-Custom-Auth": "x"},
     // headers: { "Session-Id": "x" }, and Python's headers = {...} and headers={...}. Only the
     // object's own level is read, so it costs its length.
     .replace(/((?:["']headers["']|\bheaders)\s*[:=]\s*\{)([^{}]{0,20000})\}/gi, (all, open: string, inner: string) =>
       `${open}${inner.replace(HEADER_SECRET, (one, head: string, _quote: string, name: string, value: string) =>
         (!HEADER_SECRET_NAME.test(name) || value.slice(1, -1) === hidden || !value.slice(1, -1) ? one : `${head}${value[0]}${hidden}${value[0]}`))}}`);
-  // A user and password together, as Docker's config.json ("auth": "dXNlcjpwYXNz") and npm's
+  // A user and password together, as Docker's config.json ("auth": "<user:password in base64>") and npm's
   // .npmrc ("_auth": "...", _auth=...) keep them: the name alone, so "author" and "oauth" stay.
   // Looked for only where "auth" is: tried at every place, the pattern costs more than most.
   return /auth/i.test(shown) ? shown.replace(/((?<![\w-])["']?_?auth["']?\s*[:=]\s*)(?!\[redacted\])("[^"\n]{3,}"|'[^'\n]{3,}'|`[^`\n]{3,}`|[^\s"'`,}\n]{3,})/gi, (all, head: string, value: string) => (plainCodeValue(head, value, "") || interpolationOnly(value) ? all : `${head}${hidden}`)) : shown;
@@ -1229,14 +1629,14 @@ function redactPieceAfterNetrc(text: string): string {
   // "x". Read after the rules below, the command itself would be taken for the value of the name
   // before it ($password = ConvertTo-SecureString "x") or of a flag (-Password (ConvertTo-...)).
   const secure = text.replace(/(\bConvertTo-SecureString\b(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'$(\-][^\s)]*)/gi, `$1${hidden}`);
-  const settings = hideSetEnvironment(hideDockerEnv(hideYamlBlocks(secure)))
+  const settings = hideSetEnvironment(hideDockerEnv(hideYamlBlocks(hideTripleQuoted(secure))))
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., PASSWORD := ... (Make),
     // and names whose last parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK, BASIC_AUTH.
     // AUTH and PWD count only as a whole last part (GIT_AUTHOR_NAME and the shell's PWD hold none),
     // and a name that says what the secret is like (PASSWORD_MIN_LENGTH, TOKEN_URL) holds none either.
     // The name is looked over first and then taken whole, so a long name costs no more than its length.
     .replace(/\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)|(?:[A-Z0-9]*_)+?(?:KEY|PASS|PASSPHRASE|SK|PAT|PW|PWD|DSN|AUTH)(?![A-Z0-9]))([A-Z][A-Z0-9_]*)(\s*(?:::=|:=|\?=|\+=|[=:])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g,
-      (all, name: string, separator: string, value: string) => (plainEnvValue(name, value) ? all : `${name}${separator}${hidden}`));
+      (all: string, name: string, separator: string, value: string, at: number, whole: string) => (plainEnvValue(name, value, whole.charAt(at + all.length)) ? all : `${name}${separator}${hidden}`));
   // And in code, JSON, ini files, connection strings and addresses: token=..., "password": "...",
   // ?api_key=..., aws_secret_access_key = ..., AccountKey=...;, Pwd=... (not the mark «secret:name»).
   // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
@@ -1248,7 +1648,7 @@ function redactPieceAfterNetrc(text: string): string {
   const coded = hideMoreLiterals(atKeywords(atKeywords(settings, TYPED_SECRET, named, true), CODE_SECRET, named));
   // Command-line flags (--token x, --db_password x) and XML settings (<password>x</password>,
   // <add key="DbPassword" value="x" />), each read by a scanner of its own.
-  return hideHeaderPairs(hideSql(hideXml(hideFlags(coded))))
+  return hideCurlCookies(hideCredentialPairs(hideHeaderPairs(hideSql(hideXml(hideFlags(coded))))))
     // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
     .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
@@ -1281,6 +1681,16 @@ function redactPieceAfterNetrc(text: string): string {
     .replace(/(\bmongo(?:sh|dump|restore|export|import|stat|top|files)?\b[^\n|;&]{0,200}?\s-p\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
     // Apache's htpasswd -b takes the password last: htpasswd -b file user <password>.
     .replace(/(\bhtpasswd(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*b[A-Za-z]*\s+(?:-[A-Za-z]+\s+)*(?:"[^"\n]+"|[^\s"']+)\s+(?:"[^"\n]+"|[^\s"']+)\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`);
+}
+
+/** Whether a cookie header's value holds a cookie: a name, "=" and a value (session=x). */
+function cookiePairs(value: string): boolean {
+  return /[\w.-]=[^\s;,=]/.test(value);
+}
+
+/** Whether a value looks made up of random letters and digits: twelve or more, both mixed, no spaces, no name's shape. */
+function randomLooking(value: string): boolean {
+  return value.length >= 12 && /^[\w+/=.~-]+$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value) && !NAME_LIKE.test(value) && !dependencyValue(value);
 }
 
 /**

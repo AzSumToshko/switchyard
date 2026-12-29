@@ -151,6 +151,20 @@ describe("secrets", () => {
 });
 
 describe("what the app can do", () => {
+  windowsTest("its live view hides what looks like a secret, on a terminal's screen and in a process's output", async () => {
+    const print = file("looks.ts", 'console.log("API_TOKEN=Xk9mQ2vL7pRt4Wz8 ready"); setInterval(() => {}, 1000);');
+    const id = idOf(await text("term_open", me, { command: print, shell: "cmd", name: "looks" }));
+    await text("term_wait", me, { id, for: "ready", timeout_seconds: 20 });
+    const proc = idOf(await text("proc_start", me, { command: print, name: "looks-proc", ready_pattern: "ready", timeout_seconds: 20 }));
+    for (const which of [id, proc]) {
+      const shown = (await area("screen", "GET", undefined, `id=${which}`)) as { text: string };
+      expect(shown.text).toContain("API_TOKEN=[redacted]");
+      expect(shown.text).not.toContain("Xk9mQ2vL7pRt4Wz8");
+    }
+    await text("term_close", me, { id, force: true });
+    await text("proc_stop", me, { id: proc });
+  }, 60_000);
+
   windowsTest("opens a terminal for an agent, watches it, types into it, and closes it", async () => {
     const echo = file("echo.ts", 'console.log("say:"); process.stdin.on("data", (d) => console.log("heard " + d.toString().trim()));');
     const { id } = await area("open", "POST", { command: echo, cwd: dir, owner: "task-b2", shell: "cmd" });

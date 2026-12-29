@@ -7,6 +7,15 @@ import { describe, expect, test } from "bun:test";
 import { redact } from "../src/reportkit";
 import { holdsSecret } from "../src/toolbox/git/scan";
 
+// The processor time this test's process spent, in milliseconds, rather than the time on the clock:
+// other programs busy on the machine stretch the one but not the other, and a rule that read its
+// input again from each place still costs seconds of it.
+function cpuTime(work: () => unknown): number {
+  const started = process.cpuUsage();
+  work();
+  return process.cpuUsage(started).user / 1000;
+}
+
 /** A random-looking secret: the value every "caught" case below carries. */
 const S = "Xk9mQ2vL7pRt4Wz8";
 
@@ -215,20 +224,22 @@ describe("no input makes the changed rules slow", () => {
   test("redact(), a megabyte of each", () => {
     for (const unit of units) {
       const text = unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
-      const started = performance.now();
-      redact(text);
-      expect(performance.now() - started, JSON.stringify(unit)).toBeLessThan(1500);
+      const spent = cpuTime(() => redact(text));
+      expect(spent, JSON.stringify(unit)).toBeLessThan(1500);
     }
-  });
+  }, 180_000);
 
-  test("the commit scan, a megabyte of each, as code and as a script", () => {
+  // A quarter of a megabyte each, held to the same 2 s a megabyte: a megabyte of each took 20 to 40 s
+  // in all, against the test's own time limit, while a rule that read its input again from each
+  // place would still take seconds here.
+  test("the commit scan, a quarter of a megabyte of each, as code and as a script", () => {
+    const size = MB / 4;
     for (const unit of units) {
-      const text = unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+      const text = unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
       for (const file of ["a.ts", "deploy.sh"]) {
-        const started = performance.now();
-        holdsSecret(text, file);
-        expect(performance.now() - started, `${JSON.stringify(unit)} ${file}`).toBeLessThan(2000);
+        const spent = cpuTime(() => holdsSecret(text, file));
+        expect(spent, `${JSON.stringify(unit)} ${file}`).toBeLessThan(500);
       }
     }
-  });
+  }, 120_000);
 });

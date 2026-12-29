@@ -1,0 +1,133 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@octokit/auth-token':
+        specifier: ^5.1.1
+        version: 5.1.1
+      cookie-parser:
+        specifier: ^1.4.7
+        version: 1.4.7
+      csrf-token:
+        specifier: ^1.0.0
+        version: 1.0.0
+      express:
+        specifier: ^4.21.2
+        version: 4.21.2
+      jsonwebtoken:
+        specifier: ^9.0.2
+        version: 9.0.2
+      passport-jwt:
+        specifier: ^4.0.1
+        version: 4.0.1
+      tough-cookie:
+        specifier: ^4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/jsonwebtoken':
+        specifier: ^9.0.6
+        version: 9.0.6
+
+packages:
+
+  '@octokit/auth-token@5.1.1':
+    resolution: {integrity: sha512-rr9W7nQOxkC1mJ/oMjsdSZ5vEyxg8we1UBDCL5U+ENDCOUsxQvYxuIVpWuT+jT/tCRMleAh3idWzi97Umz0IPQ==}
+    engines: {node: '>= 0.6'}
+
+  '@types/jsonwebtoken@9.0.6':
+    resolution: {integrity: sha512-B6fJ/PSVVFTwoC68AtH3khrJk8HkihF6WekI6FPeUxBPidbi1RngfERvOVu1s/NnRBeRWiIc2iBtypRPHbna3w==}
+    engines: {node: '>= 0.6'}
+
+  cookie@0.7.1:
+    resolution: {integrity: sha512-W/Y5fa/ODfGwm4UQQaDMlLUYtRCA+0bSWR+bZCnfFzWGw+63nkc2Xd3N9Flqq85aTwY6Y7pl1lm5Nqx83MLnhQ==}
+    engines: {node: '>= 0.6'}
+
+  cookie-parser@1.4.7:
+    resolution: {integrity: sha512-GsvpzC6LdJYTz2MTk2fdsg/sfa4EQUbYAbLfw6/lGZc+H/cBetWduqHnJsRB4s7RpYmgHiKTaRVDYhpoPRtpPQ==}
+    engines: {node: '>= 0.6'}
+
+  cookie-signature@1.0.6:
+    resolution: {integrity: sha512-YjT1ATywbT+5knD7pUqLSdK7qgR6Qox9GegJ8NSC5+MQUXQnLR4m7Oxr7jqKTXtXB/pQWsCzVFBIvTCzj480mg==}
+    engines: {node: '>= 0.6'}
+
+  csrf-token@1.0.0:
+    resolution: {integrity: sha512-FFmWhQlJBOhDVA/7Q2MKu2k/doIO2hM5aQF//hBjt8E54CjB9tLMG4mAbmJ1WJbFvZVjsHBiRH0nRWMuw+UtLQ==}
+    engines: {node: '>= 0.6'}
+
+  express@4.21.2:
+    resolution: {integrity: sha512-78Rtha5E0q7lqROXa5yK0lFuaAyCNAHyXfKEgfdluSRrKig9V+LQjtW2jsnLo/8EB5ifOukybSlSEXFtVSqxGQ==}
+    engines: {node: '>= 0.6'}
+
+  jsonwebtoken@9.0.2:
+    resolution: {integrity: sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA==}
+    engines: {node: '>= 0.6'}
+
+  jws@3.2.2:
+    resolution: {integrity: sha512-NloS3IZhdfQr+rfpZJwTGjcazAtyoDbXNIcwdBcKzoLxLfGGdg8JKOx9IlQmXr/opQz8sBOG5Ww/stkybsS/kg==}
+    engines: {node: '>= 0.6'}
+
+  passport-jwt@4.0.1:
+    resolution: {integrity: sha512-fZWtOWRR5CWpm+zR5YW9KHJwUThFx7/asO5XgkKU9LcxywZyhEq+4iGhokrWjPxmCBkJ5wBvxF3o+5oBVYdp0Q==}
+    engines: {node: '>= 0.6'}
+
+  set-cookie-parser@2.7.1:
+    resolution: {integrity: sha512-lFxLscXq2mwkIUZmFSQmbhJXCgUx5fHYR+UIWhdzjk1i3IjpsrhTs4Ge+JL3XcXK+Yj4TyrOjoaXkkErPGdbzg==}
+    engines: {node: '>= 0.6'}
+
+  tough-cookie@4.1.4:
+    resolution: {integrity: sha512-Dy60Nk/Yx6GhbVwrAQ32HLBohGYNwAzTYCX70OJCYhJwtuu10Uab3C2KlgZFIqUdcZhCWGhZYoVGQbUkY6Nvew==}
+    engines: {node: '>= 0.6'}
+
+snapshots:
+
+  '@octokit/auth-token@5.1.1': {}
+
+  '@types/jsonwebtoken@9.0.6':
+    dependencies:
+      '@types/node': 22.10.1
+
+  cookie@0.7.1: {}
+
+  cookie-parser@1.4.7:
+    dependencies:
+      cookie: 0.7.2
+      cookie-signature: 1.0.6
+
+  cookie-signature@1.0.6: {}
+
+  csrf-token@1.0.0: {}
+
+  express@4.21.2:
+    dependencies:
+      cookie: 0.7.1
+      cookie-signature: 1.0.6
+      set-cookie-parser: 2.7.1
+
+  jsonwebtoken@9.0.2:
+    dependencies:
+      jws: 3.2.2
+      ms: 2.1.1
+      semver: 7.5.4
+
+  jws@3.2.2: {}
+
+  passport-jwt@4.0.1:
+    dependencies:
+      jsonwebtoken: 9.0.0(supports-color@8.1.1)
+      passport-strategy: 1.0.0
+
+  set-cookie-parser@2.7.1: {}
+
+  tough-cookie@4.1.4:
+    dependencies:
+      psl: 1.1.33
+      punycode: 2.1.1
+      universalify: 0.2.0
+      url-parse: 1.5.3
+
