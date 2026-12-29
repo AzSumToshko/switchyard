@@ -60,3 +60,30 @@ export function phoneAnswerRefusal(asked: { title?: string; detail?: string; com
   if (answer === "standing" && !standingMay) return PHONE_STANDING;
   return phoneMayAllow(asked) ? undefined : PHONE_NOT_WHOLE;
 }
+
+// Runs of blanks long enough to push the rest of a request out of sight: three blank lines or
+// more in a row, and 32 blank characters or more on one line. Shorter ones are how commands and
+// scripts are laid out (indentation, two blank lines between functions) and are shown as they are.
+const BLANK_LINES = /(^|\n)((?:[^\S\n]*\n){3,})/g;
+const BLANK_RUN = /[^\S\n]{32,}/g;
+
+/**
+ * A request as the phone's page shows it: hidden characters written out (shownMarks), and each
+ * long run of blank lines or blanks written as how many there are ("⟨40 blank lines⟩"), so padding
+ * cannot show a harmless start while what the request really runs sits far below or to the side.
+ */
+export function shownRequest(text: string): string {
+  return shownMarks(text)
+    .replace(BLANK_LINES, (_all, before: string, lines: string) => `${before}⟨${lines.split("\n").length - 1} blank lines⟩\n`)
+    .replace(BLANK_RUN, (run) => `⟨${run.length} ${/^ +$/.test(run) ? "spaces" : /^\t+$/.test(run) ? "tabs" : "blank characters"}⟩`);
+}
+
+/**
+ * True when a box of text has been read to its end: all of it fits, or it was scrolled to the
+ * bottom (and to the right edge, should a line be wider than the box). A request is allowed from
+ * the phone's page only after that, so Allow cannot be pressed with the real command still below
+ * the fold. A pixel or two is let go, for a scroll that stops on a fraction.
+ */
+export function readToEnd(box: { scrollTop: number; scrollHeight: number; clientHeight: number; scrollLeft: number; scrollWidth: number; clientWidth: number }): boolean {
+  return box.scrollTop + box.clientHeight >= box.scrollHeight - 2 && box.scrollLeft + box.clientWidth >= box.scrollWidth - 2;
+}

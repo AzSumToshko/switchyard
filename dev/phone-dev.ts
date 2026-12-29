@@ -417,7 +417,7 @@ Bun.serve({
       return json({
         ...task, prompt: task.prompt ?? task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: task.log ?? [], turns: task.status === "scheduled" ? 0 : 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
         model: "gpt-5-codex", effort: "medium", permissions: task.permissions ?? "allow", images: [], children: [], compare: [],
-        pendingPermission: task.ask ? { id: task.askId, title: task.ask, detail: task.askDetail, options: task.askOptions } : undefined,
+        pendingPermission: task.ask ? { id: task.askId, title: task.ask, detail: task.askDetail, options: task.askOptions, complete: true } : undefined,
         canPause: !finished && task.status !== "paused", canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
         report: !finished ? null : task.id === "t6" ? {
           state: "ready", work: "feature", headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place", agent: "Claude",
