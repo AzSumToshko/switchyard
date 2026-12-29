@@ -13,7 +13,7 @@ import { z } from "zod";
 import type { Caller } from "../outputs";
 import type { CallFacts, ToolArea, ToolDef } from "../tooldef";
 import { gitBranchCreate, gitCommit, gitStage, gitStashPop, gitStashPush, gitSwitch, gitUnstage } from "./change";
-import { ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prFacts } from "./github";
+import { commentFacts, ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prFacts } from "./github";
 import { gitBlame, gitBranches, gitDiff, gitLog, gitShow, gitStatus } from "./read";
 import { gitPull, gitPush, pushFacts } from "./remote";
 import { cutLine, repoOf, slugOf } from "./run";
@@ -22,15 +22,6 @@ const folder = z.string().optional().describe("The repository's folder, in your 
 const repo = z.string().optional().describe('"owner/name" on GitHub (default the repository of the folder\'s remote).');
 const maxChars = z.number().int().optional().describe("Budget for the answer in characters (default 12000, at most 60000).");
 const paths = z.array(z.string()).optional().describe("Files or folders, relative to the folder.");
-
-/** A line for the user's question: what an outward call will do, worked out before they are asked. */
-const about = (work: (caller: Caller, args: any) => Promise<string>) => async (_box: unknown, caller: Caller, args: Record<string, unknown>) => {
-  try {
-    return { about: cutLine(await work(caller, args), 300) };
-  } catch {
-    return undefined;
-  }
-};
 
 /**
  * The GitHub repository of the project a caller works on: its root folder's remote (not a folder
@@ -206,7 +197,7 @@ const TOOLS: ToolDef[] = [
     name: "gh_issue_comment", risk: "outward", reachesOut: true, group: "git", title: "Comment on GitHub",
     description: "Post a comment on an issue (or a pull request, with pr: true) as the signed-in user. Refused when the text looks like it holds a secret.",
     schema: { folder, repo, number: z.union([z.string(), z.number()]), body: z.string(), pr: z.boolean().optional() },
-    facts: about(async (_caller, args) => `Comment on ${args.pr ? "pull request" : "issue"} #${args.number}${args.repo ? ` in ${args.repo}` : ""}: "${cutLine(String(args.body ?? ""), 160)}"`),
+    facts: (_box, caller, args) => commentFacts(caller, args),
     run: (_box, caller, args) => ghIssueComment(caller, args),
   },
   {

@@ -599,8 +599,10 @@ export class TerminalService {
 
   // ---- for the app ----
 
-  private lastLine(entry: Term | Proc): string {
-    const line = "screen" in entry ? entry.screen.screen().findLast((row) => row.trim()) : entry.out.lines.at(-1);
+  /** The last row with text. `hide` is run before it is cut, over the whole line, so a secret the cut or the screen's edge breaks is hidden whole. */
+  private lastLine(entry: Term | Proc, hide?: (text: string) => string): string {
+    const last = "screen" in entry ? undefined : (entry.out.lines.at(-1) ?? "");
+    const line = "screen" in entry ? entry.screen.screen(hide).findLast((row) => row.trim()) : hide ? hide(last!) : last;
     return (line ?? "").trim().slice(0, 200);
   }
 
@@ -611,7 +613,7 @@ export class TerminalService {
     const hide = (owner: string, text: string) => redact(this.clean(owner, text));
     const row = (kind: "terminal" | "process", entry: Term | Proc) => ({
       id: entry.id, kind, name: hide(entry.owner, entry.name), owner: entry.owner, ownerLabel: entry.ownerLabel, taskId: entry.taskId, command: hide(entry.owner, entry.command), cwd: entry.cwd,
-      state: entry.state, exitCode: entry.exitCode, startedAt: entry.startedAt, endedAt: entry.endedAt, lastLine: hide(entry.owner, this.lastLine(entry)), byUser: entry.byUser ?? false,
+      state: entry.state, exitCode: entry.exitCode, startedAt: entry.startedAt, endedAt: entry.endedAt, lastLine: this.lastLine(entry, (text) => hide(entry.owner, text)), byUser: entry.byUser ?? false,
       ...("screen" in entry ? { cols: entry.screen.cols, rows: entry.screen.rows, title: hide(entry.owner, entry.screen.title) } : {}),
     });
     return [...[...this.terms.values()].map((term) => row("terminal", term)), ...[...this.procs.values()].map((proc) => row("process", proc))];
@@ -632,7 +634,7 @@ export class TerminalService {
     if (!("screen" in entry)) return { id, state: entry.state, exitCode: entry.exitCode, text: hide(entry.out.lines.slice(-200).join("\n")) };
     if (entry.state === "running") entry.pty.tick();
     await entry.screen.settled();
-    return { id, state: entry.state, exitCode: entry.exitCode, text: hide(entry.screen.screen().join("\n")), cursor: entry.screen.cursor(), cols: entry.screen.cols, rows: entry.screen.rows, title: hide(entry.screen.title), fullScreen: entry.screen.fullScreen };
+    return { id, state: entry.state, exitCode: entry.exitCode, text: hide(entry.screen.screen(hide).join("\n")), cursor: entry.screen.cursor(), cols: entry.screen.cols, rows: entry.screen.rows, title: hide(entry.screen.title), fullScreen: entry.screen.fullScreen };
   }
 
   /** The user types into an agent's terminal. The agent is told so when it next looks. */

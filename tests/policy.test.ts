@@ -752,6 +752,22 @@ describe("standing answers and what a question shows", () => {
     toolbox.shutdown();
   });
 
+  test("posting on GitHub: an answer for more than once holds in one repository, and none is offered for the whole tool", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "github");
+    const shop = { scope: { kind: "repo" as const, value: "acme/shop", label: "in acme/shop" }, placeOnly: true, bind: { repo: "acme/shop" } };
+    const other = { scope: { kind: "repo" as const, value: "evil/elsewhere", label: "in evil/elsewhere" }, placeOnly: true, bind: { repo: "evil/elsewhere" } };
+    expect(await policy.gate("mcp:switchyard-tools:gh_issue_comment", caller, { number: 4, body: "Fixed." }, 10, shop)).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow in acme/shop for this session", "Deny"]);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in acme/shop for this session");
+    expect(await policy.gate("mcp:switchyard-tools:gh_issue_comment", caller, { number: 5, body: "Also fixed." }, 10, shop)).toEqual({ allow: true });
+    expect(await policy.gate("mcp:switchyard-tools:gh_issue_comment", caller, { number: 5, body: "Also fixed." }, 10, other)).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow in evil/elsewhere for this session", "Deny"]);
+    // The answer was for comments; a pull request in the same repository is asked about.
+    expect(await policy.gate("mcp:switchyard-tools:gh_pr_create", caller, { title: "Z" }, 10, shop)).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
   test("keys typed into a console follow the agent's command tool", async () => {
     const { policy, toolbox } = service();
     await set(policy, "builtin:claude:Bash", "off");

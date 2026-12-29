@@ -11,6 +11,7 @@ import { SCROLLBACK, Screen } from "../src/toolbox/terminal/screen";
 import { cutStart, nameFrom } from "../src/toolbox/terminal/service";
 import { commandLineFor, hostName, withWslEnv } from "../src/toolbox/terminal/shells";
 import { useHomelab } from "../src/toolbox/system/homelab";
+import { redact } from "../src/reportkit";
 // The homelab as the settings would give it.
 useHomelab(() => ({ host: "home", wifi: "HomeNet_5GHz" }));
 
@@ -132,6 +133,34 @@ describe("the screen", () => {
     await put(screen, "\r\n\r\n\r\n");
     expect(screen.screen().join("|")).not.toContain("orrect");
     expect(screen.scrollback(100).lines.join("|")).not.toMatch(/hunter2|orrect-horse/);
+  });
+
+  test("the live view hides what looks like a secret also where the edge of the screen wraps it", async () => {
+    // Made-up values in the shapes the app's live view must not show.
+    const token = "Xk9mQ2vL7pRt4Wz8Yb3nXk9mQ2vL7pRt4Wz8Yb3nQ7r2T9w4Z0";
+    const wide = make(60, 6);
+    await put(wide, `curl -H "Authorization: Bearer ${token}" https://api.x/v1\r\n$ `);
+    const shownWide = wide.screen(redact);
+    expect(shownWide.join("\n")).not.toMatch(/Xk9m|b3nQ7r2|T9w4Z0/);
+    expect(shownWide.join("")).toContain("https://api.x/v1");
+    expect(shownWide.every((row) => row.length <= 60)).toBe(true);
+    // Each row alone shows the end of the token: that was the fault.
+    expect(redact(wide.screen().join("\n"))).toMatch(/T9w4Z0/);
+
+    const key = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefGHIJ";
+    const narrow = make(50, 6);
+    await put(narrow, `PS C:\\> $env:OPENAI_API_KEY = '${key}'\r\nPS C:\\> `);
+    const shownNarrow = narrow.screen(redact).join("\n");
+    expect(shownNarrow).not.toMatch(/AbCdEf|Yz0123|GHIJ/);
+    expect(shownNarrow).toContain("OPENAI_API_KEY");
+    // Its start scrolled off the top: the rest on the screen is still hidden.
+    await put(narrow, "\r\n".repeat(5));
+    const afterScroll = narrow.screen(redact);
+    expect(afterScroll.join("\n")).not.toMatch(/Yz0123|GHIJ/);
+    // Text without a secret is left as it was, row for row.
+    const plain = make(20, 4);
+    await put(plain, "a plain line that is longer than the screen");
+    expect(plain.screen(redact)).toEqual(plain.screen());
   });
 
   test("many lines of a key are each hidden; very short values are left", () => {

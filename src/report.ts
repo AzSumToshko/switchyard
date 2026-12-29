@@ -29,7 +29,8 @@ const SETTLE_DELAY_MS = 1500;
 const REPORT_TIMEOUT_MS = 5 * 60_000;
 const SUMMARY_TIMEOUT_MS = 100_000;
 const GIT_TIMEOUT_MS = 30_000;
-const MAX_DIFF_CHARS = 2_000_000;
+/** Below what redact() reads at once (2 MB), so the few kilobytes past the cut are read too (redactCut). */
+const MAX_DIFF_CHARS = 1_990_000;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGES_BYTES = 40 * 1024 * 1024;
 const MAX_JOURNAL_BYTES = 20 * 1024 * 1024;
@@ -348,6 +349,20 @@ export function unifiedDiff(path: string, oldText: string | null, newText: strin
     newLine += newCount;
   }
   return { text: out.length ? `${[...head, ...out].join("\n")}\n` : "", added, removed };
+}
+
+/**
+ * A diff as a report keeps it: redacted, and cut at MAX_DIFF_CHARS (`cut` says so). Its files and
+ * their lines are counted from the diff as it came, their names redacted: redact() reads only so
+ * much of a text, so counted from what it gives back, the files past that would be missed.
+ */
+export function keptDiff(diff: string): { text: string; files: ReportFile[]; cut: boolean } {
+  const files = filesInDiff(diff).map((file) => ({ ...file, path: redact(file.path) }));
+  // Redacted with a little past the cut read, so a secret the cut splits is still known for one.
+  const text = diff.length > MAX_DIFF_CHARS ? redactCut(diff, MAX_DIFF_CHARS, cut) : redact(diff);
+  if (diff.length > MAX_DIFF_CHARS) return { text, files, cut: true };
+  // Hiding can make a text a little longer.
+  return text.length > MAX_DIFF_CHARS ? { text: cut(text, MAX_DIFF_CHARS), files, cut: true } : { text, files, cut: false };
 }
 
 /** The files in a unified diff, with how many lines each gained and lost. */
@@ -1341,14 +1356,12 @@ export class Reports {
         }
       }
       if (task.committed && !report.commits.some((c) => task.committed!.sha.startsWith(c.sha) || c.sha.startsWith(task.committed!.sha))) report.commits.push({ sha: task.committed.sha, subject: `Committed from Switchyard on ${task.committed.branch}` });
-      diff = redact(diff);
-      report.files = filesInDiff(diff);
+      const kept = keptDiff(diff);
+      diff = kept.text;
+      report.files = kept.files;
       if (!report.files.length && copy?.files?.length) report.files = copy.files.map((path) => ({ path, added: 0, removed: 0, change: "modified" as const }));
       report.totals = { files: report.files.length, added: report.files.reduce((n, f) => n + f.added, 0), removed: report.files.reduce((n, f) => n + f.removed, 0) };
-      if (diff.length > MAX_DIFF_CHARS) {
-        diff = cut(diff, MAX_DIFF_CHARS);
-        part.note = "The diff was cut short; it is very large.";
-      }
+      if (kept.cut) part.note = "The diff was cut short; it is very large.";
       if (diff) this.write(report, part, "changes.diff", diff);
       else if (!part.note) {
         part.state = "skipped";

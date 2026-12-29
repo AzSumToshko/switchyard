@@ -6,7 +6,7 @@
 // says it is data, and what goes out is refused when it looks like it holds a secret.
 import { redact } from "../../reportkit";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
-import { judged, type CallFacts } from "../tooldef";
+import { judged, type CallFacts, type Scope } from "../tooldef";
 import { answer, charsOf, clean, currentBranch, cutLine, gh, ghFailure, ghJson, git, GITHUB_DATA, repoOf, slugOf, upstreamOf, type Repo } from "./run";
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
@@ -246,8 +246,28 @@ function outgoing(text: unknown, what: string, max: number): string {
   return value;
 }
 
+/**
+ * Where a standing answer about posting on GitHub holds: one repository. gh posts as the user, so an
+ * answer for every repository would let an agent steered by what it read post anywhere in their name.
+ */
+const repoScope = (slug: string): Scope => ({ kind: "repo", value: slug.toLowerCase(), label: `in ${slug}` });
+
+/** What the user is asked about a comment: the repository, bound so the comment goes exactly there. */
+export async function commentFacts(caller: Caller, args: { folder?: string; repo?: string; number?: unknown; body?: unknown; pr?: boolean }): Promise<CallFacts> {
+  try {
+    const { slug } = await target(caller, args);
+    const about = `Comment on ${args.pr ? "pull request" : "issue"} #${cutLine(String(args.number ?? ""), 20)} in ${slug}: "${cutLine(String(args.body ?? ""), 160)}"`;
+    return { about: cutLine(about, 300), scope: repoScope(slug), placeOnly: true, target: slug.toLowerCase(), bind: { repo: slug } };
+  } catch (err) {
+    return { always: true, target: "unknown", about: `A comment whose repository could not be read (${cutLine(clean((err as Error).message), 200)}).`, bind: { repo: "unknown" } };
+  }
+}
+
 export async function ghIssueComment(caller: Caller, args: { folder?: string; repo?: string; number: string | number; body: string; pr?: boolean }): Promise<ToolResult> {
   const { repo, slug } = await target(caller, args);
+  const asked = judged(args)?.repo;
+  if (asked === "unknown") throw new ToolError("Refused: the repository of this comment could not be read when the user was asked. Nothing was sent; try again.");
+  if (asked && asked.toLowerCase() !== slug.toLowerCase()) throw new ToolError(`Refused: the comment now goes to ${slug}, not to ${asked}, which the user was asked about. Nothing was sent; try again to be asked about it as it is now.`);
   const number = numberOf(args.number, "number");
   const body = outgoing(args.body, "comment", 60_000);
   if (!body) throw new ToolError("Give the comment's body.");
@@ -287,7 +307,7 @@ export async function prFacts(caller: Caller, args: { folder?: string; repo?: st
   try {
     const plan = await prPlan(caller, args);
     const pr = { slug: plan.slug, head: plan.head, base: plan.base };
-    return { about: cutLine(`Open a pull request in ${plan.slug} from ${plan.head} into ${plan.base}: "${cutLine(String(args.title ?? ""), 120)}"`, 300), target: JSON.stringify(pr), bind: { pr } };
+    return { about: cutLine(`Open a pull request in ${plan.slug} from ${plan.head} into ${plan.base}: "${cutLine(String(args.title ?? ""), 120)}"`, 300), scope: repoScope(plan.slug), placeOnly: true, target: JSON.stringify(pr), bind: { pr } };
   } catch (err) {
     return { always: true, target: "unknown", about: `A pull request whose repository or branches could not be read (${cutLine(clean((err as Error).message), 200)}).`, bind: { pr: "unknown" } };
   }

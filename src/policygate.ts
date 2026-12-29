@@ -533,7 +533,7 @@ export class PolicyService {
     // too long to count as whole anyway is answered for this one call only (Ask.complete).
     const question = `Use "${this.title(capability)}"? (${caller.label})`;
     const standing = questionWhole(question);
-    const whole = facts?.always || !standing ? undefined : this.forCaller(caller);
+    const whole = facts?.always || (facts?.placeOnly && facts.scope) || !standing ? undefined : this.forCaller(caller);
     const scoped = facts?.scope && !facts.always && standing ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
     try {
       this.asking = true;

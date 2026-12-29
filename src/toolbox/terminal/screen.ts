@@ -93,15 +93,20 @@ export class Screen {
     return { row: buffer.cursorY + 1, col: Math.min(buffer.cursorX + 1, this.cols) };
   }
 
-  /** Rows `from` up to (not including) `to`, with secrets taken out, also where the width of the screen broke one in two. */
-  private read(buffer: IBuffer, from: number, to: number): Row[] {
+  /**
+   * Rows `from` up to (not including) `to`, with secrets taken out, also where the width of the screen
+   * broke one in two. `hide` is run as well, over whole lines put together again, so a secret it
+   * looks for by its shape is found even when the edge of the screen cut it.
+   */
+  private read(buffer: IBuffer, from: number, to: number, hide?: (text: string) => string): Row[] {
     const one = (y: number): Row => {
       const line = buffer.getLine(y);
       return { text: line?.translateToString(false) ?? "", wrapped: line?.isWrapped ?? false };
     };
     const rows: Row[] = [];
     for (let y = from; y < to; y++) rows.push(one(y));
-    if (this.redactor.active && rows.length) {
+    const clean = hide ? (text: string) => hide(this.redactor.clean(text)) : this.redactor.active ? (text: string) => this.redactor.clean(text) : undefined;
+    if (clean && rows.length) {
       // A row that is full to its last column may go on in the next, whether or not the terminal says so.
       const joined = (above: Row, below: Row) => below.wrapped || /\S$/.test(above.text);
       let first = from;
@@ -115,12 +120,13 @@ export class Screen {
         let end = start + 1;
         while (end < rows.length && joined(rows[end - 1]!, rows[end]!)) end++;
         const whole = rows.slice(start, end).map((row) => row.text).join("");
-        const clean = this.redactor.clean(whole);
-        if (clean !== whole) {
+        const kept = clean(whole);
+        if (kept !== whole) {
+          // Cut again at the width of the screen; only a line that grew keeps the rest on its last row.
           for (let index = start; index < end; index++) {
             const at = (index - start) * this.cols;
             rows[index]!.hidden = true;
-            rows[index]!.text = index === end - 1 ? clean.slice(at) : clean.slice(at, at + this.cols);
+            rows[index]!.text = index === end - 1 ? kept.slice(at) : kept.slice(at, at + this.cols);
           }
         }
         start = end;
@@ -132,10 +138,13 @@ export class Screen {
     return rows.map((row, index) => ({ ...row, text: index === cursor && !row.hidden ? row.text.slice(0, buffer.cursorX) + row.text.slice(buffer.cursorX).trimEnd() : rows[index + 1]?.wrapped && !row.hidden ? row.text : row.text.trimEnd() }));
   }
 
-  /** The visible rows, as they stand. */
-  screen(): string[] {
+  /**
+   * The visible rows, as they stand. With `hide`, it is run over each whole line before the line is
+   * cut into rows: run over the rows one by one, it would miss a secret the edge of the screen broke.
+   */
+  screen(hide?: (text: string) => string): string[] {
     const buffer = this.term.buffer.active;
-    return bare(this.read(buffer, buffer.baseY, buffer.baseY + this.rows).map((row) => row.text));
+    return bare(this.read(buffer, buffer.baseY, buffer.baseY + this.rows, hide).map((row) => row.text));
   }
 
   /** Whole lines from a row to the end of what was printed, those broken by the width of the screen put together again. */

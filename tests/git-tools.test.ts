@@ -877,6 +877,16 @@ describe("GitHub through gh", () => {
     expect(calls()[0]).toEqual({ args: ["issue", "comment", "-R", "acme/shop", "--body-file", "-", "--", "4"], stdin: "Fixed in #9." });
     expect(await r.fail("gh_issue_comment", { number: 4, body: `the key is ${FAKE_TOKEN}` })).toContain("Nothing was sent");
     expect(calls()).toHaveLength(1);
+    // The user is asked about this repository: an answer for more than once holds there alone, and
+    // the comment goes nowhere else.
+    const facts = await tool("gh_issue_comment").facts!(box, r.caller, { number: 4, body: "Fixed in #9." });
+    expect(facts).toMatchObject({ scope: { kind: "repo", value: "acme/shop", label: "in acme/shop" }, placeOnly: true, bind: { repo: "acme/shop" } });
+    expect(facts?.about).toBe('Comment on issue #4 in acme/shop: "Fixed in #9."');
+    const elsewhere = await Promise.resolve().then(() => tool("gh_issue_comment").run(box, r.caller, { number: 4, body: "Fixed in #9.", [JUDGED]: { repo: "other/project" } })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(elsewhere.text).toContain("not to other/project, which the user was asked about");
+    const unknown = await Promise.resolve().then(() => tool("gh_issue_comment").run(box, r.caller, { number: 4, body: "Fixed in #9.", [JUDGED]: { repo: "unknown" } })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(unknown.text).toContain("could not be read when the user was asked");
+    expect(calls()).toHaveLength(1);
   });
 
   test("a pull request from the pushed branch into dev", async () => {
@@ -895,6 +905,7 @@ describe("GitHub through gh", () => {
     const facts = await tool("gh_pr_create").facts!(box, r.caller, { title: "Add z" });
     expect(facts?.about).toBe('Open a pull request in acme/shop from feature/z into dev: "Add z"');
     expect(facts?.bind).toEqual({ pr: { slug: "acme/shop", head: "feature/z", base: "dev" } });
+    expect(facts).toMatchObject({ scope: { kind: "repo", value: "acme/shop", label: "in acme/shop" }, placeOnly: true });
     // Asked about one base, run against another: refused, and gh is not called.
     const before = calls().length;
     const other = await Promise.resolve().then(() => tool("gh_pr_create").run(box, r.caller, { title: "Add z", base: "uat", [JUDGED]: facts!.bind })).catch((err: Error) => ({ text: err.message, isError: true }));

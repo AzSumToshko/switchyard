@@ -39,7 +39,7 @@ async function revoke(caller: string, id?: string): Promise<void> {
 }
 
 const RISKS: Record<string, string> = { observe: "looking", act: "acting", system: "changing the computer", outward: "reaching outside" };
-const KINDS: Record<string, string> = { site: "Site", app: "Program on the screen", folder: "Folder", program: "Program" };
+const KINDS: Record<string, string> = { site: "Site", app: "Program on the screen", folder: "Folder", program: "Program", repo: "GitHub repository" };
 /** A tool by its short name: Switchyard's own alone, others with whose they are. */
 const toolName = (tool: string) => tool.replace(/^mcp:switchyard(?:-tools)?:/, "").replace(/^builtin:([\w-]+):(.+)$/, "$2 ($1)").replace(/^mcp:([^:]+):(.+)$/, "$2 ($1)");
 
