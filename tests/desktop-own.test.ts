@@ -4,14 +4,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import "./home";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, readDesktop, saveConfig } from "../src/config";
 import { lineReader } from "../src/toolbox/desktop/helper";
 import { desktopService } from "../src/toolbox/desktop/index";
-import { copyTree } from "../src/toolbox/desktop/own/files";
+import { copyTree, stillInside } from "../src/toolbox/desktop/own/files";
 import { ENABLE, FEATURE, checkHealth, type OwnHealth, type Probe } from "../src/toolbox/desktop/own/health";
 import { dial, isPrivate, proof } from "../src/toolbox/desktop/own/link";
 import { configXml, sandboxIds, type SandboxHost } from "../src/toolbox/desktop/own/sandbox";
@@ -434,6 +434,84 @@ describe("files in and out", () => {
     writeFileSync(join(project, "trap", "key.txt"), "mine");
     expect(() => copyTree(join(project, "trap"), join(files, "trap"), files)).toThrow("links are not followed");
     expect(readFileSync(join(secret, "key.txt"), "utf8")).toBe("the user's");
+  });
+});
+
+// Round 13: the sandbox can swap a folder of the shared folder for a junction between the first
+// look and the write. Each write and each read looks again, at where the place really leads.
+describe("a junction laid while a copy runs", () => {
+  const places = () => {
+    const top = mkdtempSync(join(tmpdir(), "own-race-"));
+    const [guest, project, secret] = [join(top, "files"), join(top, "project"), join(top, "secret")];
+    for (const dir of [join(guest, "deep"), project, secret]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(secret, "key.txt"), "the user's");
+    return { top, guest, project, secret };
+  };
+  /** Makes `folder` a junction to `to`, as a program in the sandbox would, keeping what was there aside. */
+  const swap = (folder: string, to: string) => {
+    renameSync(folder, `${folder}-was`);
+    symlinkSync(to, folder, "junction");
+  };
+
+  test("a file copied in is not written through it", () => {
+    const { top, guest, project, secret } = places();
+    writeFileSync(join(project, "a.txt"), "project file");
+    let swapped = false;
+    const between = (path: string) => {
+      if (!swapped && path.endsWith("a.txt")) (swapped = true), swap(join(guest, "deep"), secret);
+    };
+    expect(() => copyTree(join(project, "a.txt"), join(guest, "deep", "a.txt"), guest, between)).toThrow("leads out of the folder shared with the sandbox");
+    expect(swapped).toBe(true);
+    expect(existsSync(join(secret, "a.txt"))).toBe(false);
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  test("a folder copied in stops at the first file that would go through it", () => {
+    const { top, guest, project, secret } = places();
+    mkdirSync(join(project, "src", "inner"), { recursive: true });
+    writeFileSync(join(project, "src", "inner", "b.txt"), "project file");
+    let swapped = false;
+    const between = (path: string) => {
+      if (!swapped && path.endsWith("b.txt")) (swapped = true), swap(join(guest, "src", "inner"), secret);
+    };
+    expect(() => copyTree(join(project, "src"), join(guest, "src"), guest, between)).toThrow("leads out of the folder shared with the sandbox");
+    expect(existsSync(join(secret, "b.txt"))).toBe(false);
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  test("a folder copied out does not bring the user's files into the project", () => {
+    const { top, guest, project, secret } = places();
+    mkdirSync(join(guest, "out", "inner"), { recursive: true });
+    writeFileSync(join(guest, "out", "inner", "c.txt"), "made in the sandbox");
+    const between = (path: string) => {
+      if (path.endsWith("inner")) swap(join(guest, "out", "inner"), secret);
+    };
+    expect(() => copyTree(join(guest, "out"), join(project, "out"), guest, between)).toThrow("leads out of the folder shared with the sandbox");
+    expect(existsSync(join(project, "out", "inner", "key.txt"))).toBe(false);
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  test("the look itself: places inside pass, also ones not made yet; a junction anywhere on the way is refused", () => {
+    const { top, guest, secret } = places();
+    expect(() => stillInside(guest, join(guest, "deep", "x.txt"))).not.toThrow();
+    expect(() => stillInside(guest, join(guest, "new", "folder", "x.txt"))).not.toThrow();
+    // A folder whose name starts with two dots is still inside.
+    mkdirSync(join(guest, "..hidden"));
+    expect(() => stillInside(guest, join(guest, "..hidden", "x.txt"))).not.toThrow();
+    symlinkSync(secret, join(guest, "trap"), "junction");
+    expect(() => stillInside(guest, join(guest, "trap", "x.txt"))).toThrow("leads out");
+    expect(() => stillInside(guest, join(guest, "trap", "not", "made", "x.txt"))).toThrow("leads out");
+    expect(() => stillInside(guest, join(guest, "trap"))).toThrow("leads out");
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  test("a file there already is replaced, not written through", () => {
+    const { top, guest, project } = places();
+    writeFileSync(join(project, "a.txt"), "new");
+    writeFileSync(join(guest, "deep", "a.txt"), "old");
+    expect(copyTree(join(project, "a.txt"), join(guest, "deep", "a.txt"), guest).files).toBe(1);
+    expect(readFileSync(join(guest, "deep", "a.txt"), "utf8")).toBe("new");
+    rmSync(top, { recursive: true, force: true });
   });
 });
 
