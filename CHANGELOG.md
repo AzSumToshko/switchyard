@@ -18,9 +18,13 @@ A sixteenth review's fixes for computer control and for agents' search patterns.
 ### Steadier
 - More search patterns that could run for minutes are refused, including ones that use `(?s:…)`
   or `(?i:…)` or characters outside ASCII.
-- When searches run too long, the service ends only a few helper threads for them and then makes
-  others wait or try again, so its memory and processor use stay bounded.
-- A program's name longer than any file name is refused before it is looked up.
+- Which characters two parts of a search pattern can both match is now worked out exactly, also
+  for letters that match without regard to case, instead of being tried on a sample. Checking a
+  pattern takes a few milliseconds, even when it nests groups deeply.
+- Searches run in two small helper programs. One that runs too long is stopped at once, which frees
+  its processor and memory, and other agents' waits go on working meanwhile.
+- A program's name longer than any file name is refused before it is looked up, and so is a
+  program path that is too long together with the folder it starts in.
 
 ## 0.24.0
 
