@@ -40,6 +40,7 @@ the Android app goes to 0.22.5.
   warning while matching some kinds of text.
 - A very long file or folder name, in a request, a tool's call or a container's labels, no longer
   stops the service. It is answered as a name that is not there.
+- Docker: compose files and folders named by a container are looked for only on this computer.
 
 ### Memory use
 - The service no longer grows by tens of megabytes each time it looks for tool updates, or each time

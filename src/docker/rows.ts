@@ -1,5 +1,6 @@
 // Docker's own answers turned into the rows of types.ts. Nothing here asks the engine anything,
 // so all of it is tested on written-down answers.
+import { localPath } from "../ide/netlink";
 import { redact } from "../reportkit";
 import type { ContainerRow, ContainerState, EnvRow, Health, ImageRow, MountRow, NetworkRow, PortRow, ServiceRow, StackRow, Stat, VolumeRow } from "./types";
 
@@ -166,6 +167,24 @@ export function dependencies(text: string | undefined): ServiceRow["dependsOn"] 
 
 const once = <T>(list: T[]): T[] => [...new Set(list)];
 
+/** Longer than any compose file's or folder's path a person keeps. */
+const LONGEST_LABEL_PATH = 1024;
+
+/**
+ * Whether a compose file or folder that a container's labels name may be looked at. Labels come
+ * with the image as much as from compose, so they are anyone's text: only a plain path on this
+ * computer's own drives is taken (localPath). Another computer's share would make Windows sign in
+ * to it, and a very long name ends Bun itself; neither is handed to the file system or to compose.
+ */
+export const composePath = (path: unknown): path is string => typeof path === "string" && localPath(path, LONGEST_LABEL_PATH);
+
+/** A stack with only the paths that may be looked at (composePath); the others are as good as gone. A stack saved before this rule loads through it too. */
+export function localStack(stack: KnownStack): KnownStack {
+  const files = Array.isArray(stack.files) ? stack.files.filter((file) => composePath(file)) : [];
+  const envFiles = Array.isArray(stack.envFiles) ? stack.envFiles.filter((file) => composePath(file)) : undefined;
+  return { ...stack, files, folder: composePath(stack.folder) ? stack.folder : "", ...(envFiles ? { envFiles } : {}) };
+}
+
 /** A stack from the labels compose puts on its containers. */
 export function knownFrom(raws: any[]): KnownStack[] {
   const found = new Map<string, KnownStack>();
@@ -173,7 +192,8 @@ export function knownFrom(raws: any[]): KnownStack[] {
     const labels = (raw.Labels ?? {}) as Record<string, string>;
     const name = labels[LABEL.project];
     if (!name || found.has(name)) continue;
-    found.set(name, { name, files: (labels[LABEL.files] ?? "").split(",").filter(Boolean), folder: labels[LABEL.folder] ?? "", envFiles: (labels[LABEL.envFile] ?? "").split(",").filter(Boolean), seenAt: Date.now() });
+    const list = (text: unknown) => (typeof text === "string" ? text.split(",").filter(Boolean) : []);
+    found.set(name, localStack({ name, files: list(labels[LABEL.files]), folder: labels[LABEL.folder] ?? "", envFiles: list(labels[LABEL.envFile]), seenAt: Date.now() }));
   }
   return [...found.values()];
 }
@@ -201,7 +221,7 @@ export function stackRows(raws: any[], containers: ContainerRow[], known: KnownS
     const waiting = own.filter((row) => row.state !== "running" && !(row.state === "exited" && row.exitCode === 0)).length;
     return {
       name: stack.name, state: !own.length ? "down" : !running ? "stopped" : waiting ? "partial" : "running",
-      files: stack.files, folder: stack.folder, fileMissing: !stack.files.length || !stack.files.every(exists),
+      files: stack.files, folder: stack.folder, fileMissing: !stack.files.length || !stack.files.every((file) => composePath(file) && exists(file)),
       services: [...services.values()].sort((a, b) => a.name.localeCompare(b.name)), running, total: own.length, problems: own.filter((row) => row.problem).length,
       networks: once(own.flatMap((row) => row.networks)).sort(), volumes: once(own.flatMap((row) => row.mounts.filter((mount) => mount.type === "volume").map((mount) => mount.name))).sort(),
       job: jobOf(stack.name),

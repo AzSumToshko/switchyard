@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBody, splitTag } from "../src/docker/containers";
 import { parseEndpoint, ref } from "../src/docker/engine";
-import { containerRow, dependencies, envRows, hideSecrets, hostPath, portRows, stackRows, statOf } from "../src/docker/rows";
-import { engineStateOf } from "../src/docker/service";
+import { composePath, containerRow, dependencies, envRows, hideSecrets, hostPath, knownFrom, localStack, portRows, stackRows, statOf } from "../src/docker/rows";
+import { DockerService, engineStateOf } from "../src/docker/service";
 import { startApart } from "../src/docker/desktop";
 import { ownerOnly } from "../src/peer";
 import { container, failure, fakeDocker } from "./docker-fake";
@@ -212,5 +212,42 @@ describe("following the engine", () => {
   });
   test("everything about Docker is the app's alone", () => {
     for (const path of ["/docker/state", "/docker/containers/inspect", "/docker/containers/run", "/docker/exec/open"]) { expect(ownerOnly("GET", path)).toBe(true); expect(ownerOnly("POST", path)).toBe(true); }
+  });
+});
+
+// A container's labels come with its image as much as from compose: anyone's text. A path in them
+// that names another computer would make Windows sign in there, and one of tens of thousands of
+// characters ends Bun. Neither may reach the file system. The host's name ends in .invalid, which
+// never resolves, and the file system is a counting function, so nothing is contacted to find out.
+describe("paths that a container's labels name", () => {
+  const SHARE = "\\\\nohost.invalid\\share";
+  const LONG = `C:\\shop\\${"x".repeat(60_000)}\\compose.yml`;
+  const refused = [`${SHARE}\\compose.yml`, "//nohost.invalid/share/compose.yml", "\\\\?\\UNC\\nohost.invalid\\share\\compose.yml", "\\\\.\\pipe\\compose.yml", "\\??\\UNC\\nohost.invalid\\share\\compose.yml", "\\\\?\\C:\\shop\\compose.yml", "\\shop\\compose.yml", "compose.yml", `C:\\shop\\${"x".repeat(1100)}.yml`, LONG];
+  const labels = { "com.docker.compose.project": "shop", "com.docker.compose.service": "web", "com.docker.compose.project.config_files": [...refused, "C:\\shop\\compose.yml"].join(","), "com.docker.compose.project.working_dir": SHARE, "com.docker.compose.project.environment_file": `${SHARE}\\.env,${LONG}` };
+
+  test("only a plain path on this computer's drives is taken", () => {
+    for (const path of refused) expect(composePath(path)).toBe(false);
+    expect(composePath("C:\\shop\\compose.yml")).toBe(true);
+    const [stack] = knownFrom([container("a1", "shop-web-1", { Labels: labels })]);
+    expect(stack).toMatchObject({ name: "shop", files: ["C:\\shop\\compose.yml"], folder: "", envFiles: [] });
+  });
+  test("a saved stack that names one is listed without the file system being asked about it", () => {
+    const asked: string[] = [];
+    const exists = (path: string) => { asked.push(path); return true; };
+    const rows = stackRows([], [], [{ name: "far", files: [`${SHARE}\\compose.yml`], folder: SHARE, seenAt: 0 }, { name: "long", files: [LONG], folder: "", seenAt: 0 }, { name: "both", files: ["C:\\shop\\compose.yml", `${SHARE}\\b.yml`], folder: "C:\\shop", seenAt: 0 }], exists);
+    expect(rows.map((row) => [row.name, row.fileMissing])).toEqual([["both", true], ["far", true], ["long", true]]);
+    expect(asked).toEqual(["C:\\shop\\compose.yml"]);
+    expect(localStack({ name: "far", files: [`${SHARE}\\compose.yml`, LONG], folder: SHARE, envFiles: [`${SHARE}\\.env`], seenAt: 0 })).toEqual({ name: "far", files: [], folder: "", envFiles: [], seenAt: 0 });
+  });
+  test("the service keeps none of them, and drops those an earlier version saved", async () => {
+    const { ask, docker } = fake({ "GET /containers/json": () => [container("a1", "shop-web-1", { Labels: { ...labels, "com.docker.compose.project.config_files": `${SHARE}\\compose.yml,${LONG}` } })] });
+    await ask("GET", "/state");
+    expect(docker.stacks().find((row) => row.name === "shop")).toMatchObject({ files: [], folder: "", fileMissing: true });
+    expect(JSON.stringify(docker.settings.stacks)).not.toContain("nohost");
+    const path = join(mkdtempSync(join(tmpdir(), "docker-saved-")), "docker.json");
+    writeFileSync(path, JSON.stringify({ stacks: [{ name: "old", files: [`${SHARE}\\compose.yml`, LONG, "C:\\shop\\compose.yml"], folder: SHARE, envFiles: [LONG], seenAt: 1 }] }));
+    const again = new DockerService({ path, engine: fake().engine });
+    expect(again.knownStack("old")).toEqual({ name: "old", files: ["C:\\shop\\compose.yml"], folder: "", envFiles: [], seenAt: 1 });
+    again.stop();
   });
 });
