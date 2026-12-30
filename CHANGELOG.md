@@ -129,6 +129,8 @@ the Android app goes to 0.22.5.
   loudly, naming any file that is extra or missing.
 - Building the service locally (tools/build-daemon.ts, and so the install script) stops when Bun is
   not the version releases are built with, unless SWITCHYARD_ANY_BUN=1 is set.
+- The packed service reads no settings or variables from the folder it is started in, and each
+  build checks that it does not.
 
 ## 0.23.5
 

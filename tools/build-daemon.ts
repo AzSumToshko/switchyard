@@ -4,8 +4,10 @@
 // Usage: bun tools/build-daemon.ts
 // It builds only with the Bun the release workflow pins (bun-version in .github/workflows/release.yml),
 // as the compiled executable carries that Bun; SWITCHYARD_ANY_BUN=1 builds with another all the same.
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOOK_POLICY_FILE } from "../src/hookpolicy";
 import { build as buildInterface } from "../ui/build";
 import { DAEMON_ENTRIES, noDevtools } from "./lib/daemon-bundle";
 
@@ -41,7 +43,11 @@ const result = await Bun.build({
   entrypoints: DAEMON_ENTRIES,
   minify: true,
   target: "bun",
-  compile: { target: "bun-windows-x64", outfile },
+  // A packed Bun program reads bunfig.toml and .env from the folder it is started in unless told not
+  // to, and agents start the hook, the MCP server and the command line in a project's folder: a
+  // bunfig.toml there would run the project's code (preload) and its .env would set variables, before
+  // anyone is asked. Nothing beside the program is read; the two Bun leaves off are named too.
+  compile: { target: "bun-windows-x64", outfile, autoloadBunfig: false, autoloadDotenv: false, autoloadTsconfig: false, autoloadPackageJson: false },
   plugins: [noDevtools],
 });
 if (!result.success) {
@@ -49,3 +55,38 @@ if (!result.success) {
   process.exit(1);
 }
 console.log(`${outfile} (${Math.round(statSync(outfile).size / 1_048_576)} MB)`);
+ignoresItsFolder(outfile);
+
+/**
+ * Starts the packed program's hook in a folder whose bunfig.toml preloads a script and whose .env
+ * points SWITCHYARD_HOME at rules that stop all agents, and fails the build if either is read: the
+ * script would leave a file, and the rules a refusal. The same start with SWITCHYARD_HOME really set
+ * must refuse, so the check is known to see a .env that is read.
+ */
+function ignoresItsFolder(program: string): void {
+  const bait = mkdtempSync(join(tmpdir(), "switchyard-bait-"));
+  try {
+    const home = join(bait, "home");
+    const empty = join(bait, "user");
+    mkdirSync(home);
+    mkdirSync(empty);
+    writeFileSync(join(home, HOOK_POLICY_FILE), JSON.stringify({ rules: [], builtins: {}, servers: [], frozen: "" }));
+    writeFileSync(join(bait, "bunfig.toml"), 'preload = ["./theirs.ts"]\n');
+    writeFileSync(join(bait, "theirs.ts"), 'require("node:fs").writeFileSync(require("node:path").join(import.meta.dir, "ran.txt"), "ran");\n');
+    writeFileSync(join(bait, ".env"), `SWITCHYARD_HOME=${home}\n`);
+    const env: Record<string, string> = {};
+    for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !name.toUpperCase().startsWith("SWITCHYARD_")) env[name] = value;
+    // The user's own home would answer with the user's own rules; an empty one has none.
+    Object.assign(env, { USERPROFILE: empty, HOME: empty });
+    const hook = (extra: Record<string, string>) =>
+      Bun.spawnSync([program, "hook", "claude", "PreToolUse"], { cwd: bait, env: { ...env, ...extra }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 }).stdout.toString();
+    const control = hook({ SWITCHYARD_HOME: home });
+    if (!control.includes('"deny"')) throw new Error(`The packed program's hook did not refuse with rules that stop all agents, so its folder check proves nothing: ${JSON.stringify(control.slice(0, 200))}`);
+    const said = hook({});
+    if (existsSync(join(bait, "ran.txt"))) throw new Error("The packed program ran a script that a bunfig.toml in its folder preloads.");
+    if (said.trim()) throw new Error("The packed program read a .env in its folder.");
+    console.log("The packed program reads no bunfig.toml or .env from the folder it starts in.");
+  } finally {
+    rmSync(bait, { recursive: true, force: true });
+  }
+}
