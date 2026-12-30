@@ -56,7 +56,7 @@ jsonwebtoken@^9.0.2, jsonwebtoken@9.0.2:
     semver "^7.5.4"
 
 jws@^3.2.3, jws@3.2.3:
-  version "3.2.2"
+  version "3.2.3"
   resolved "https://registry.yarnpkg.com/jws/-/jws-3.2.3.tgz#5ac0690b460900a27265de24520526853c0b8ca1"
   integrity sha512-byiJ0FLRdLdSVSReO/U4E7RoEyOCKnEnEPMjq3HxWtvzLsV08/i5RQKsFVNkCldrCaPr2vDNAOMsfs8T/Hze7g==
 
