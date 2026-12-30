@@ -4,14 +4,19 @@
 // come from requests, agents and files of every kind, so the daemon uses these instead. Past
 // LONGEST_PATH they answer as for a name too long for Windows: existsSync false, which null, and
 // the others throw ENAMETOOLONG. Other fs functions only throw on such a name and are used as they are.
+// child_process's spawn and spawnSync are here too: a long program name, or a bare one looked up in
+// a PATH with a folder that long, ends Bun as well. readdir with both recursive and withFileTypes
+// ends Bun once an entry is more than 4,096 characters below where it started; nothing of
+// src/ may call it so (tests/files.test.ts).
 //
 // A network path (\\server\share) is not refused here: a user's folder may be on one. Where a
 // path comes from untrusted text, the caller refuses those first (localPath in src/ide/netlink.ts).
 //
 // Imports nothing of Switchyard's own, so that anything may import it.
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { delimiter, isAbsolute } from "node:path";
 
 /**
  * The longest path that is handed to the file system. Windows names no file past 32,767
@@ -72,6 +77,8 @@ export function copyFileSync(from: fs.PathLike, to: fs.PathLike, mode?: number):
 /** Bun.which; null for a program's name (or a folder to look in) longer than any file can have. */
 export function which(command: string, options?: { PATH?: string; cwd?: string }): string | null {
   if (typeof command !== "string" || command.length > LONGEST_PATH || (options?.cwd?.length ?? 0) > LONGEST_PATH) return null;
+  // Without a PATH given, Bun.which reads the process's own.
+  if (!searchPathFits(options?.PATH ?? process.env.PATH)) return null;
   return options ? Bun.which(command, options) : Bun.which(command);
 }
 
@@ -79,6 +86,45 @@ export function which(command: string, options?: { PATH?: string; cwd?: string }
 export function programName(command: unknown): command is string {
   return typeof command === "string" && command.length > 0 && command.length <= LONGEST_PATH;
 }
+
+/**
+ * Whether a PATH may be searched for a program's bare name. Bun 1.3.14 ends the process when one of
+ * its folders, with the name added, passes 32,767 characters: in Bun.which, and when Bun.spawn or
+ * child_process starts a bare name with such a PATH in the child's environment. How long the
+ * whole PATH is does not matter.
+ */
+export function searchPathFits(PATH: string | undefined): boolean {
+  return !PATH || PATH.split(delimiter).every((folder) => folder.length <= LONGEST_PATH);
+}
+
+/** Every PATH of an environment: Windows does not tell Path from PATH, so there may be more than one. */
+function pathsOf(env: NodeJS.ProcessEnv | Record<string, string | undefined>): (string | undefined)[] {
+  return Object.keys(env).filter((key) => key.toUpperCase() === "PATH").map((key) => env[key]);
+}
+
+/**
+ * Throws ENAMETOOLONG for a start child_process would end Bun in: a program's name longer than
+ * any file can have, or a bare name looked up in a PATH that does not fit. Through a shell, the
+ * program is the shell, which Bun finds without the PATH, and the command line is an argument.
+ */
+function refuseStart(command: unknown, rest: unknown[]): void {
+  const options = rest.find((one) => one !== null && typeof one === "object" && !Array.isArray(one)) as childProcess.SpawnOptions | undefined;
+  if (options?.shell) return;
+  if (typeof command === "string" && tooLong(command)) throw nameTooLong("spawn");
+  if (typeof command === "string" && !/[\\/]/.test(command) && !pathsOf(options?.env ?? process.env).every(searchPathFits)) throw nameTooLong("spawn");
+}
+
+/** child_process.spawn; throws ENAMETOOLONG for a program's name, or a folder of the PATH it is looked up in, longer than any file can have. */
+export const spawn = ((command: string, ...rest: unknown[]) => {
+  refuseStart(command, rest);
+  return (childProcess.spawn as (...args: unknown[]) => childProcess.ChildProcess)(command, ...rest);
+}) as typeof childProcess.spawn;
+
+/** child_process.spawnSync; throws ENAMETOOLONG as spawn does. */
+export const spawnSync = ((command: string, ...rest: unknown[]) => {
+  refuseStart(command, rest);
+  return (childProcess.spawnSync as (...args: unknown[]) => childProcess.SpawnSyncReturns<string | Buffer>)(command, ...rest);
+}) as typeof childProcess.spawnSync;
 
 /**
  * fs.watch on a folder, with its end taken care of. On Windows, Bun's watcher of a folder that is

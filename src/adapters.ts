@@ -7,11 +7,10 @@
 // versions. Workers therefore take the newest copy that can run here, wherever it came from.
 //
 // This file depends on nothing else in src/ because config.ts (resolveLaunch) imports it.
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { existsSync, which } from "./files";
+import { existsSync, spawnSync, which } from "./files";
 
 // ---------------- versions ----------------
 
