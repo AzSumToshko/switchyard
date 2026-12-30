@@ -14,7 +14,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync } from "./files";
-import { localPath } from "./ide/netlink";
+import { awayGitDir, awaySaid, localPath } from "./ide/netlink";
 
 /**
  * Commands that never pass a file of the working tree through its filters: they read commits and
@@ -221,13 +221,24 @@ export async function filterGuardKept(cwd: string, env: Record<string, string | 
   return entriesFor(listed, env);
 }
 
+/**
+ * Every git run that takes its settings from here is refused first when the folder's .git file
+ * sends git to another computer (awayGitDir): git would follow it as it starts.
+ */
+function refuseAway(cwd: string): void {
+  const away = awayGitDir(cwd);
+  if (away) throw new GitGuardError(awaySaid(away));
+}
+
 /** `env` for running git with `args` in `cwd`: with the repository's filter drivers emptied when the command may use them. `keep`: filterGuardKept. */
 export async function guardedEnv(cwd: string, args: string[], env: Record<string, string | undefined> = process.env, keep = false): Promise<Record<string, string | undefined>> {
+  refuseAway(cwd);
   if (!touchesFiles(args)) return env;
   return { ...env, ...(await (keep ? filterGuardKept(cwd, env) : filterGuard(cwd, env))) };
 }
 
 /** guardedEnv, blocking. */
 export function guardedEnvSync(cwd: string, args: string[], env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  refuseAway(cwd);
   return touchesFiles(args) ? { ...env, ...filterGuardSync(cwd, env) } : env;
 }

@@ -111,3 +111,55 @@ export function watchFolder(
   watcher.on("error", (error: Error) => end(error));
   return watcher;
 }
+
+// More of the same, found later on Bun 1.3.14: these end the process on a path past about 32,700
+// characters as well (mkdir only when recursive, and rmdir with the recursive option the types no
+// longer name, but they are guarded whatever the options). Each keeps the type of the function it stands for, overloads included.
+
+/** fs.mkdirSync; throws ENAMETOOLONG for a path longer than any folder can have. */
+export const mkdirSync = ((path: fs.PathLike, options?: fs.MakeDirectoryOptions | fs.Mode | null) => {
+  if (tooLong(path)) throw nameTooLong("mkdir");
+  return fs.mkdirSync(path, options as fs.MakeDirectoryOptions);
+}) as typeof fs.mkdirSync;
+
+/** fs.rmdirSync; throws ENAMETOOLONG for a path longer than any folder can have. */
+export function rmdirSync(path: fs.PathLike): void {
+  if (tooLong(path)) throw nameTooLong("rmdir");
+  fs.rmdirSync(path);
+}
+
+/** fs.cpSync; throws ENAMETOOLONG when either path is longer than any file can have. */
+export function cpSync(from: string | URL, to: string | URL, options?: fs.CopySyncOptions): void {
+  if (tooLong(from) || tooLong(to)) throw nameTooLong("cp");
+  fs.cpSync(from, to, options);
+}
+
+/** fs.promises.mkdir; rejects with ENAMETOOLONG for a path longer than any folder can have. */
+export const mkdir = (async (path: fs.PathLike, options?: fs.MakeDirectoryOptions | fs.Mode | null) => {
+  if (tooLong(path)) throw nameTooLong("mkdir");
+  return fsp.mkdir(path, options as fs.MakeDirectoryOptions);
+}) as typeof fsp.mkdir;
+
+/** fs.promises.rmdir; rejects with ENAMETOOLONG for a path longer than any folder can have. */
+export async function rmdir(path: fs.PathLike): Promise<void> {
+  if (tooLong(path)) throw nameTooLong("rmdir");
+  return fsp.rmdir(path);
+}
+
+/** fs.promises.rm; rejects with ENAMETOOLONG for a path longer than any file can have, even with force. */
+export async function rm(path: fs.PathLike, options?: fs.RmOptions): Promise<void> {
+  if (tooLong(path)) throw nameTooLong("rm");
+  return fsp.rm(path, options);
+}
+
+/** fs.promises.cp; rejects with ENAMETOOLONG when either path is longer than any file can have. */
+export async function cp(from: string | URL, to: string | URL, options?: fs.CopyOptions): Promise<void> {
+  if (tooLong(from) || tooLong(to)) throw nameTooLong("cp");
+  return fsp.cp(from, to, options);
+}
+
+/** fs.promises.copyFile; rejects with ENAMETOOLONG when either path is longer than any file can have. */
+export async function copyFile(from: fs.PathLike, to: fs.PathLike, mode?: number): Promise<void> {
+  if (tooLong(from) || tooLong(to)) throw nameTooLong("copyfile");
+  return fsp.copyFile(from, to, mode);
+}

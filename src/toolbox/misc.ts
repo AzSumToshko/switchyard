@@ -265,6 +265,14 @@ export async function screenCapture(caller: Caller, args: { window?: string; cap
   return { text: lines.join("\n"), images: [{ path, mime: "image/jpeg", data, caption: args.caption }] };
 }
 
+/** The text on the user's clipboard, "" when it holds none (a picture, files, or nothing). */
+export async function clipboardText(): Promise<string> {
+  if (process.platform !== "win32") throw new ToolError("The clipboard is only reachable on Windows.");
+  const result = await powershell("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw", {});
+  if (!result.ok) throw new ToolError(`The clipboard could not be read${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
+  return result.out.replace(/\r?\n$/, "");
+}
+
 export async function clipboard(args: { action: "read" | "write"; text?: string }): Promise<ToolResult> {
   if (process.platform !== "win32") throw new ToolError("The clipboard is only reachable on Windows.");
   if (args.action === "write") {
@@ -274,9 +282,7 @@ export async function clipboard(args: { action: "read" | "write"; text?: string 
     if (!result.ok) throw new ToolError(`The clipboard could not be written${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
     return { text: `Put ${args.text.length} characters on the user's clipboard.` };
   }
-  const result = await powershell("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw", {});
-  if (!result.ok) throw new ToolError(`The clipboard could not be read${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
-  const text = result.out.replace(/\r?\n$/, "");
+  const text = await clipboardText();
   if (!text) return { text: "The clipboard holds no text (it may be empty, or hold a picture or files)." };
   return { text: text.length > 20_000 ? `${text.slice(0, 20_000)}\n… cut at 20000 of ${text.length} characters.` : text };
 }

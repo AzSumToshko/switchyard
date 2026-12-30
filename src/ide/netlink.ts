@@ -6,8 +6,8 @@
 //
 // Imports nothing of Switchyard's own but src/files.ts, which imports nothing: src/gitops.ts uses
 // it, and the editor imports gitops.
-import { lstatSync, readdirSync, readlinkSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { LONGEST_PATH } from "../files";
 
 /** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
@@ -137,6 +137,48 @@ export function localPath(path: string, longest = LONGEST_PATH): boolean {
   if (typeof path !== "string" || path.length > Math.min(longest, LONGEST_PATH)) return false;
   return process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && !path.includes(":", 2) && localDrive(path[0]!) && !reachesNetwork(path) : /^\/(?![\\/])/.test(path);
 }
+
+/**
+ * Where git, started in `cwd`, would be sent off this computer by the repository's own files: the
+ * place (cut short) that a `.git` file (a linked worktree's, a submodule's) names as its git
+ * folder, or that the git folder's `commondir` names, when it is not a path on this computer's
+ * drives (localPath); undefined when git stays here. Git follows those files as it starts, and
+ * Windows then signs in there with the user's account, so such a folder gets no git at all. The
+ * .git found is the nearest above `cwd`, as git finds it. A folder that is itself on a share is
+ * the user's choice, and its own .git file is not judged.
+ */
+export function awayGitDir(cwd: string): string | undefined {
+  const away = (path: string) => (localPath(path) ? undefined : path.slice(0, 120));
+  const common = (dir: string) => {
+    let named = "";
+    try {
+      named = readFileSync(join(dir, "commondir"), "utf8").trim();
+    } catch {
+      // not a linked worktree's git folder
+    }
+    return named ? away(isAbsolute(named) ? named : resolve(dir, named)) : undefined;
+  };
+  for (let at = resolve(cwd); ; at = dirname(at)) {
+    const dot = join(at, ".git");
+    try {
+      const facts = statSync(dot, { throwIfNoEntry: false });
+      if (facts?.isDirectory()) return common(dot);
+      if (facts?.isFile()) {
+        const named = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, "utf8"))?.[1];
+        if (!named || !localPath(at)) return undefined;
+        const dir = isAbsolute(named) ? named : resolve(at, named);
+        return away(dir) ?? common(dir);
+      }
+    } catch {
+      // not readable: git would not get further either
+      return undefined;
+    }
+    if (dirname(at) === at) return undefined;
+  }
+}
+
+/** What git is refused with in a folder whose .git file or commondir names a place on another computer (awayGitDir). */
+export const awaySaid = (place: string) => `Git was not started: this repository's .git file names a git folder that is not on this computer's drives (${place}). Opening it would make Windows sign in to that computer.`;
 
 /**
  * True when the path, or a link or junction on the way to it, leads to another computer: a drive

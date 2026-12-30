@@ -1,7 +1,7 @@
 // The helper process: C# compiled by PowerShell on first use, kept running, spoken to in JSON lines.
 // It is started by the first call that needs it, started again when it dies, and ends with the daemon.
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { guard, release } from "../../procguard";
 import { TOOLS_DIR } from "../outputs";
@@ -14,7 +14,7 @@ import overlay from "./helper/overlay.cs.txt";
 import see from "./helper/see.cs.txt";
 import uia from "./helper/uia.cs.txt";
 import windows from "./helper/windows.cs.txt";
-import { copyFileSync, existsSync, rmSync } from "../../files";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "../../files";
 
 const SOURCES: Record<string, string> = { core, door, input, overlay, see, uia, windows };
 

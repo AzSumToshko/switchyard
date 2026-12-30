@@ -3,13 +3,13 @@
 //
 // Pages are captured with the Edge or Chrome already on the machine, headless. The screen is
 // captured through PowerShell and .NET, which every Windows has.
-import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HOME } from "./config";
 import { canonical, remotePath } from "./gitops";
 import { guard, release } from "./procguard";
-import { copyFileSync, existsSync, rmSync, which as findProgram } from "./files";
+import { copyFileSync, existsSync, mkdirSync, rmSync, which as findProgram } from "./files";
 import { APART_FLAGS, offFeatures } from "./toolbox/browser-flags";
 
 export const SHOTS_DIR = join(HOME, "shots");

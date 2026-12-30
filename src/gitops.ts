@@ -1,15 +1,15 @@
 // Committing a task's work, and optionally pushing it and opening a pull request.
 // Only the files the task changed are committed; anything else in the working tree is left alone.
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { commandOf, guardedEnv } from "./gitguard";
-import { reachesNetwork } from "./ide/netlink";
+import { awayGitDir, awaySaid, reachesNetwork } from "./ide/netlink";
 import { secretLookingFile } from "./toolbox/git/secretnames";
 import type { Scan } from "./toolbox/git/scan";
 import { deleteCopy } from "./worktree";
-import { copyFileSync, existsSync, rmSync, which } from "./files";
+import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync, which } from "./files";
 
 // The secret scan runs git through the tools' runner, which reaches the editor's modules; the editor
 // imports this file, so the scan is loaded when it is first needed, not when this file is.
@@ -66,7 +66,12 @@ async function run(cwd: string, argv: string[], env?: Record<string, string | un
     // What is only read or tidied up here runs none of the repository's own filter programs
     // (src/gitguard.ts). The user's commit itself keeps them, as it keeps the hooks: staging a file
     // without its clean filter would commit what the filter keeps out (an encrypted file in plain text).
-    if (argv[0] === "git" && !USERS_OWN.has(commandOf(argv.slice(1)) ?? "")) env = await guardedEnv(cwd, argv.slice(1), env ?? process.env);
+    if (argv[0] === "git") {
+      // Refused for the user's own commands too: git follows a .git file to another computer as it starts.
+      const away = awayGitDir(cwd);
+      if (away) return { ok: false, out: "", err: awaySaid(away), raw: "" };
+      if (!USERS_OWN.has(commandOf(argv.slice(1)) ?? "")) env = await guardedEnv(cwd, argv.slice(1), env ?? process.env);
+    }
     const child = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: timeoutMs });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { ok: code === 0, out: raw.trim(), err: err.trim(), raw };
@@ -599,6 +604,24 @@ async function commitBeside(info: RepoInfo, name: string, message: string): Prom
     // A plain git commit: the repository's hooks and signing apply, never skipped.
     const done = await run(place, ["git", ...withHooks, "commit", "--quiet", "-m", message], hookEnv(info.root), COMMIT_MS);
     if (!done.ok) throw new GitError(`The commit on ${name} was refused: ${done.err || done.out || "git commit failed"}`);
+    // A hook may have staged more than was looked through above (a formatter, lint-staged with git
+    // add), so the commit itself is looked through too, as checkMade does at the computer. With a
+    // secret in it, or when it cannot be looked through, the branch is put back where it was made
+    // and then taken away below, as one that did not get its commit.
+    let added: string | undefined;
+    try {
+      added = await secretsFound(await (await scanner()).scanCommits(place, ["-1", "HEAD"]), true);
+    } catch (error) {
+      added = `could not be looked through for secrets (${String((error as Error)?.message ?? error)}).`;
+    }
+    if (added) {
+      const made = (await run(place, ["git", "rev-parse", "--verify", "--quiet", "HEAD"])).out;
+      const undone = Boolean(made && head) && (await run(info.root, ["git", "update-ref", `refs/heads/${name}`, head, made])).ok;
+      if (!undone) committed = true; // the branch keeps its commit: it is not taken away unseen
+      throw new GitError(undone
+        ? `Nothing was committed: as they were committed, the changes ${added} A hook added to them after they were looked through; the branch ${name} was taken away again.`
+        : `The commit on ${name} was made, but as it was made the changes ${added} Taking it back failed: delete the branch ${name} before it is pushed.`);
+    }
     const sha = await must(place, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit");
     committed = true;
     return { sha, branch: name, pushed: false, stayedOn: info.branch };

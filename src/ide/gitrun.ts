@@ -23,7 +23,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { commandOf, guardedEnv } from "../gitguard";
-import { localPath } from "./netlink";
+import { awayGitDir, awaySaid, localPath } from "./netlink";
 import { commandLines, deleteUnlessOpen, descendants, killTree, listProcesses, processCwd, processStartTime } from "../procs";
 import { NotTrustedError, type Trust } from "./trust";
 import { IdeError, within, type Workspace } from "./workspace";
@@ -321,6 +321,9 @@ export class GitRunner {
   private async start(root: string, cwd: string, args: string[], options: RunOptions, stderr: "pipe" | "ignore") {
     this.require(root);
     if (!within(root, cwd) && !within(cwd, root)) throw new IdeError("That path is not inside an open folder.", 403);
+    // Git follows a .git file to another computer as it starts, so it is not started there at all.
+    const away = awayGitDir(cwd);
+    if (away) throw new IdeError(awaySaid(away), 403);
     // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
     // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
     // report as a change in git and the interface would answer by reading the status again.

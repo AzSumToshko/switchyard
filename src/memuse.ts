@@ -52,6 +52,8 @@ export class WorkerStopped extends Error {
   constructor(
     readonly why: "timeout" | "failed",
     message: string,
+    /** For a job that ran out of time and was left to finish: settles when the Worker is free again (its late answer came, or it was ended). */
+    readonly settled?: Promise<void>,
   ) {
     super(message);
   }
@@ -108,8 +110,15 @@ export class KeptWorker {
     });
   }
 
-  /** Sends one job and waits up to `ms` for its answer, counted from when the Worker is ready. */
-  async send<T>(message: Record<string, unknown>, ms: number): Promise<T> {
+  /**
+   * Sends one job and waits up to `ms` for its answer, counted from when the Worker is ready. When
+   * it runs out of time the Worker is ended, unless `lateMs` is given: then the job fails at once,
+   * the Worker is left to finish it and ended only if it is still at it `lateMs` later.
+   * Ending a Worker does not stop a regular expression that runs in it (Bun 1.3.14: its core stays
+   * busy until the search ends by itself, and its memory is never given back), so for work that
+   * ends by itself, waiting for it costs less than ending it.
+   */
+  async send<T>(message: Record<string, unknown>, ms: number, lateMs?: number): Promise<T> {
     let worker: Worker;
     try {
       worker = await (this.ready ??= this.start());
@@ -120,7 +129,16 @@ export class KeptWorker {
     const id = ++this.seq;
     return new Promise<T>((done, fail) => {
       const timer = setTimeout(() => {
-        if (this.worker === worker) this.end(new WorkerStopped("timeout", "it took too long"));
+        if (this.worker !== worker) return;
+        if (lateMs === undefined) return this.end(new WorkerStopped("timeout", "it took too long"));
+        // The job stays in the list until its answer comes, so the Worker counts as busy.
+        let settle!: () => void;
+        const settled = new Promise<void>((resolve) => (settle = resolve));
+        const last = setTimeout(() => {
+          if (this.worker === worker) this.end();
+        }, lateMs);
+        this.waiting.set(id, { done: settle, fail: settle, timer: last });
+        fail(new WorkerStopped("timeout", "it took too long", settled));
       }, ms);
       this.waiting.set(id, { done: done as (answer: unknown) => void, fail, timer });
       try {

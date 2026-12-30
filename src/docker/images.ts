@@ -1,7 +1,7 @@
 // Images: looking into one, fetching and sending, naming, removing, as a file and back, and what
 // Docker Hub and Docker Scout know about them.
 import { createReadStream, statSync } from "node:fs";
-import { open, readFile, rename, rm } from "node:fs/promises";
+import { open, readFile, rename } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { redact } from "../reportkit";
@@ -12,7 +12,7 @@ import type { JobHandle } from "./jobs";
 import { envRows, hideSecrets, time } from "./rows";
 import { each, pause, type DockerService, type Routes } from "./service";
 import type { ActionResult, HubRow, HubTag, ImageDetail, ImageRow, ImageScan, JobRow } from "./types";
-import { existsSync } from "../files";
+import { existsSync, rm } from "../files";
 
 /** The app gives up on a call after 30 seconds; what takes longer goes on and the state tells of it. */
 const ANSWER_WITHIN_MS = 20_000;

@@ -4,7 +4,7 @@
 // Windows keeps each thing in <drive>\$Recycle.Bin\<user>\ as two files: $Rxxxxxx, the thing itself,
 // and $Ixxxxxx, a note with its old path, its size and when it went. Listing reads the notes;
 // restoring moves the thing back and removes its note, which is what Explorer does.
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
@@ -16,7 +16,7 @@ import { folderScope, placed } from "../scopes";
 import { judged, type Bind, type CallFacts } from "../tooldef";
 import { ago, bytes, clamp, count, limited, table } from "./format";
 import { list, type Shell } from "./ps";
-import { existsSync, rmSync } from "../../files";
+import { existsSync, mkdirSync, rmSync } from "../../files";
 
 export interface Trashed {
   /** What trash_restore takes: the note's own name, unique in its bin. */

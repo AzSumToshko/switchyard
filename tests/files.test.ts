@@ -9,9 +9,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { access, accessSync, copyFileSync, exists, existsSync, LONGEST_PATH, programName, rmSync, watchFolder, which } from "../src/files";
+import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, watchFolder, which } from "../src/files";
 import { Watcher } from "../src/ide/watch";
-import { localPath } from "../src/ide/netlink";
+import { PathError, projectPath, saveCopy } from "../src/toolbox/outputs";
+import { commit } from "../src/gitops";
+import { guardedEnv, guardedEnvSync } from "../src/gitguard";
+import { GitRunner } from "../src/ide/gitrun";
+import { awayGitDir, localPath } from "../src/ide/netlink";
+import { git } from "../src/toolbox/git/run";
 import { localFolder, projectRoot } from "../src/roots";
 import { folderFor } from "../src/toolbox/serve";
 import { fileSearch } from "../src/toolbox/system/files";
@@ -33,6 +38,13 @@ describe("the guarded file functions", () => {
       expect(call).toThrow(expect.objectContaining({ code: "ENAMETOOLONG" }));
     }
     expect(access(LONG)).rejects.toMatchObject({ code: "ENAMETOOLONG" });
+    const short = join(TEST_HOME, "a");
+    for (const call of [() => guardedMkdirSync(LONG, { recursive: true }), () => guardedMkdirSync(LONG), () => rmdirSync(LONG), () => cpSync(short, LONG, { recursive: true }), () => cpSync(LONG, short)]) {
+      expect(call).toThrow(expect.objectContaining({ code: "ENAMETOOLONG" }));
+    }
+    for (const work of [mkdir(LONG, { recursive: true }), rmdir(LONG), rm(LONG, { recursive: true, force: true }), cp(short, LONG, { recursive: true }), cp(LONG, short), copyFile(short, LONG), copyFile(LONG, short)]) {
+      await expect(work).rejects.toMatchObject({ code: "ENAMETOOLONG" });
+    }
   });
   test("an ordinary path works as before", async () => {
     const dir = mkdtempSync(join(tmpdir(), "files-"));
@@ -47,6 +59,17 @@ describe("the guarded file functions", () => {
     expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("hello");
     rmSync(join(dir, "b.txt"));
     expect(existsSync(join(dir, "b.txt"))).toBe(false);
+    expect(guardedMkdirSync(join(dir, "x", "y"), { recursive: true })).toEndWith(join(dir, "x").slice(-12));
+    cpSync(join(dir, "x"), join(dir, "x2"), { recursive: true });
+    expect(existsSync(join(dir, "x2", "y"))).toBe(true);
+    rmdirSync(join(dir, "x2", "y"));
+    await mkdir(join(dir, "p", "q"), { recursive: true });
+    await copyFile(file, join(dir, "p", "q", "c.txt"));
+    await cp(join(dir, "p"), join(dir, "p2"), { recursive: true });
+    expect(readFileSync(join(dir, "p2", "q", "c.txt"), "utf8")).toBe("hello");
+    await rm(join(dir, "p2"), { recursive: true });
+    await rmdir(join(dir, "x", "y"));
+    expect(existsSync(join(dir, "p2")) || existsSync(join(dir, "x", "y"))).toBe(false);
     expect(() => accessSync(join(dir, "none"))).toThrow(expect.objectContaining({ code: "ENOENT" }));
     expect(which(process.platform === "win32" ? "cmd" : "sh")).toBeTruthy();
     expect(programName("git")).toBe(true);
@@ -70,6 +93,14 @@ describe("the guarded file functions", () => {
       await tried("rmSync", () => f.rmSync(long, { force: true }));
       await tried("copyFileSync", () => f.copyFileSync(long, long + "c"));
       await tried("which", () => f.which(long));
+      await tried("mkdirSync", () => f.mkdirSync(long, { recursive: true }));
+      await tried("rmdirSync", () => f.rmdirSync(long));
+      await tried("cpSync", () => f.cpSync(long, long + "c", { recursive: true }));
+      await tried("mkdir", () => f.mkdir(long, { recursive: true }));
+      await tried("rmdir", () => f.rmdir(long));
+      await tried("rm", () => f.rm(long, { recursive: true, force: true }));
+      await tried("cp", () => f.cp(long, long + "c", { recursive: true }));
+      await tried("copyFile", () => f.copyFile(long, long + "c"));
       const labels = { "com.docker.compose.project": "shop", "com.docker.compose.project.config_files": long, "com.docker.compose.project.working_dir": long };
       await tried("stackRows", () => rows.stackRows([], [], [...rows.knownFrom([{ Id: "a", Labels: labels }]), { name: "saved", files: [long], folder: long, seenAt: 0 }], f.existsSync).map((row) => row.fileMissing));
       await tried("localFolder", () => roots.localFolder(long));
@@ -80,11 +111,26 @@ describe("the guarded file functions", () => {
     const said = child.stdout.toString();
     expect(said).toContain("survived");
     expect(child.exitCode).toBe(0);
-    expect(said).toContain("existsSync=false accessSync!ENAMETOOLONG access!ENAMETOOLONG exists=false rmSync!ENAMETOOLONG copyFileSync!ENAMETOOLONG which=null stackRows=[true,true] localFolder=false");
+    expect(said).toContain("existsSync=false accessSync!ENAMETOOLONG access!ENAMETOOLONG exists=false rmSync!ENAMETOOLONG copyFileSync!ENAMETOOLONG which=null mkdirSync!ENAMETOOLONG rmdirSync!ENAMETOOLONG cpSync!ENAMETOOLONG mkdir!ENAMETOOLONG rmdir!ENAMETOOLONG rm!ENAMETOOLONG cp!ENAMETOOLONG copyFile!ENAMETOOLONG stackRows=[true,true] localFolder=false");
   });
 });
 
 describe("paths from untrusted text", () => {
+  // A copy an agent asks for (browser_screenshot save_to, http_request, docker, blender) goes
+  // through projectPath: a path of 34,000 characters used to reach a recursive mkdir that ended Bun.
+  test("a copy saved to a path too long for Windows is refused before the file system is asked", () => {
+    const dir = mkdtempSync(join(tmpdir(), "files-"));
+    const file = join(dir, "shot.png");
+    writeFileSync(file, "png");
+    const long = `${"a/".repeat(17_000)}b.png`;
+    expect(() => saveCopy(caller(dir), file, long)).toThrow(PathError);
+    expect(() => saveCopy(caller(dir), file, long)).toThrow("too long");
+    expect(() => projectPath(caller(dir), join(dir, "x".repeat(LONGEST_PATH)))).toThrow(PathError);
+    // Short enough by itself, too long with the folder in front.
+    expect(() => projectPath(caller(dir), "x".repeat(LONGEST_PATH - 2))).toThrow("with its folder");
+    expect(saveCopy(caller(dir), file, "copies/shot.png")).toBe(join(dir, "copies", "shot.png"));
+    expect(readFileSync(join(dir, "copies", "shot.png"), "utf8")).toBe("png");
+  });
   test("only a plain path on this computer's drives, and not too long, is taken", () => {
     for (const path of [`${SHARE}\\a`, "//nohost.invalid/share/a", "\\/nohost.invalid/share/a", "\\\\?\\UNC\\nohost.invalid\\share\\a", "\\\\.\\pipe\\a", "\\??\\UNC\\nohost.invalid\\a", "\\\\?\\C:\\a", "\\a", "a", LONG]) {
       expect(localPath(path)).toBe(false);
@@ -110,6 +156,42 @@ describe("paths from untrusted text", () => {
     writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
     // The temporary folder can be named short (RUNNER~1) where projectRoot gives the long name.
     expect(projectRoot(copy).toLowerCase()).toBe(realpathSync.native(copy).toLowerCase());
+  });
+  // Git itself follows a .git file (and a git folder's commondir) as it starts, so no git is
+  // started in such a folder: by the editor, the git tools, the commit dialog, or anything that
+  // takes its settings from src/gitguard.ts (14th review).
+  test.skipIf(process.platform !== "win32")("git is not started where a .git file or commondir names a place on another computer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "files-"));
+    const copy = join(dir, "copy");
+    mkdirSync(join(copy, "src"), { recursive: true });
+    writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
+    expect(awayGitDir(copy)).toBe(`${SHARE}\\shop\\.git\\worktrees\\copy`);
+    expect(awayGitDir(join(copy, "src"))).toBeString();
+    // A linked worktree's own git folder here, whose commondir names a share.
+    const linked = join(dir, "linked");
+    const gitdir = join(dir, "main.git", "worktrees", "linked");
+    mkdirSync(gitdir, { recursive: true });
+    mkdirSync(linked);
+    writeFileSync(join(linked, ".git"), `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), `${SHARE}\\main.git\n`);
+    expect(awayGitDir(linked)).toBe(`${SHARE}\\main.git`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    expect(awayGitDir(linked)).toBeUndefined();
+    // Device forms count as another computer too.
+    writeFileSync(join(copy, ".git"), "gitdir: \\\\?\\UNC\\nohost.invalid\\share\\x\n");
+    expect(awayGitDir(copy)).toBeString();
+    // A .git folder, or no .git at all, starts git as before.
+    expect(awayGitDir(dir)).toBeUndefined();
+    const plain = join(dir, "plain");
+    mkdirSync(join(plain, ".git"), { recursive: true });
+    expect(awayGitDir(plain)).toBeUndefined();
+    writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\n`);
+    expect(() => guardedEnvSync(copy, ["status"])).toThrow(/not on this computer's drives/);
+    await expect(guardedEnv(copy, ["log"])).rejects.toThrow(/not on this computer's drives/);
+    await expect(git(copy, ["status"])).rejects.toThrow(/not on this computer's drives/);
+    await expect(commit(copy, ["a.txt"], { message: "x" })).rejects.toThrow();
+    const runner = new GitRunner({ paths: () => [copy] } as never, { of: () => ({ trusted: true }) } as never, async () => false);
+    expect(await runner.run(copy, copy, ["status"]).then((ran) => ran.err, (err: Error) => err.message)).toMatch(/not on this computer's drives/);
   });
 });
 
@@ -174,7 +256,9 @@ describe("watching a folder that is deleted", () => {
 // would bring the crash back, so it fails here. fs.watch is taken as watchFolder, which closes the
 // watcher of a deleted folder that would otherwise keep a core busy.
 test("no file of src/ uses the unguarded functions", () => {
-  const GUARDED = new Set(["existsSync", "accessSync", "rmSync", "copyFileSync", "exists", "access", "watch"]);
+  // The callback forms of the promise ones (fs.rm, fs.cp...) end Bun too, so the names are refused
+  // from either module. fs.promises is the whole of fs/promises under another name.
+  const GUARDED = new Set(["existsSync", "accessSync", "rmSync", "copyFileSync", "exists", "access", "mkdirSync", "rmdirSync", "cpSync", "mkdir", "rmdir", "rm", "cp", "copyFile", "promises", "watch"]);
   const wrong: string[] = [];
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []));
   const files = walk(SRC);
@@ -190,6 +274,9 @@ test("no file of src/ uses the unguarded functions", () => {
     }
     if (/import\s+(?:\*\s+as\s+)?\w+\s+from\s*["'](?:node:)?fs(?:\/promises)?["']|require\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)/.test(text)) wrong.push(`${name}: the whole of fs`);
     if (/\bBun\.which\b/.test(text)) wrong.push(`${name}: Bun.which`);
+    // At run time too: await import("node:fs") gives the same functions (require is refused above).
+    // A type named through import("node:fs").Dirent is not.
+    if (/\bimport\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)(?!\s*\.\s*[A-Z])/.test(text)) wrong.push(`${name}: import("fs") at run time`);
   }
   expect(wrong).toEqual([]);
 });

@@ -79,6 +79,25 @@ describe("committing from the dialog", () => {
     expect(git(dir, "diff", "--cached", "--name-only")).toBe("");
   });
 
+  // From the phone a new branch is committed in a temporary checkout beside the computer's, with the
+  // repository's hooks: what a hook stages there is looked through too (14th review).
+  test("from the phone, a commit on a new branch that a hook added a secret to is taken away, branch and all", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\nprintf 'const token = "%s";\\n' "${TOKEN}" > added.txt\ngit add added.txt\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    const before = git(dir, "rev-parse", "HEAD");
+    await expect(commit(dir, ["a.txt"], { message: "Beside", newBranch: "feature/hooked", fromPhone: true })).rejects.toThrow(/Nothing was committed.*added\.txt \(line 1\).*taken away again/);
+    expect(git(dir, "branch", "--list", "feature/hooked")).toBe("");
+    // The computer's branch and files are as they were.
+    expect(git(dir, "rev-parse", "HEAD")).toBe(before);
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(git(dir, "status", "--porcelain")).toBe("M a.txt");
+    expect(git(dir, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
+    // Without the hook the same commit is made.
+    rmSync(join(dir, ".git", "hooks", "pre-commit"));
+    expect(await commit(dir, ["a.txt"], { message: "Beside", newBranch: "feature/hooked", fromPhone: true })).toMatchObject({ branch: "feature/hooked", stayedOn: "main" });
+  });
+
   test("a clean commit is kept", async () => {
     const dir = repo();
     writeFileSync(join(dir, "a.txt"), "two\n");

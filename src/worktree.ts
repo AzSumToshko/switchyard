@@ -5,13 +5,13 @@
 // Git is run without blocking: checking out or diffing a large repository can take seconds,
 // and the daemon has other tasks and the app to answer meanwhile. The two exceptions are
 // noted where they occur.
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { chmod, lstat, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
+import { lstatSync, realpathSync } from "node:fs";
+import { chmod, lstat, readdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { HOME } from "./config";
 import { guardedEnv, guardedEnvSync } from "./gitguard";
 import { secretFile } from "./reportkit";
-import { existsSync, rmSync } from "./files";
+import { existsSync, mkdirSync, rmdir, rmSync } from "./files";
 
 export const WORKTREE_DIR = join(HOME, "worktrees");
 

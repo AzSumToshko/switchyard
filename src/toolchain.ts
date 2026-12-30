@@ -8,7 +8,7 @@
 // way each one updates itself, and only when nothing is running from them: Windows does not let a
 // running program's files be replaced, and a half-replaced CLI is worse than an old one.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, currentAdapter, forgetAdapterChoice, managedRoot, newestFirst, packageIn, parseVersion, readAdapterPrefs, switchyardHome, zedRegistry, type AdapterPrefs, type AdapterSpec } from "./adapters";
@@ -16,7 +16,7 @@ import { newestSubdir, viaShell, type Launch, type UpdatesConfig } from "./confi
 import { catalog as defaultCatalog, probeModels, type ModelCatalog } from "./models";
 import { KeptWorker, WorkerStopped } from "./memuse";
 import { writeJson } from "./store";
-import { existsSync, rmSync, which } from "./files";
+import { existsSync, mkdirSync, rmSync, which } from "./files";
 
 // ---------------- the tools ----------------
 

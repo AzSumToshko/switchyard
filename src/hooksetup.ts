@@ -6,12 +6,12 @@
 // touched, everything else is written back as it was (key order, indentation, final newline), a
 // timestamped copy of the old file is kept beside it, and a file that does not parse is left alone.
 // Installing twice changes nothing; removing leaves no trace of Switchyard.
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { selfCommand } from "./self";
 import { writeText } from "./store";
-import { copyFileSync, existsSync, rmSync } from "./files";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "./files";
 
 export type HookTool = "claude" | "codex" | "cursor";
 export const HOOK_TOOLS: HookTool[] = ["claude", "codex", "cursor"];

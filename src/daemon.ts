@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, NOTIFY_TOKEN_STORED, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
@@ -74,7 +74,7 @@ import { memoryLine } from "./memuse";
 import { memoryRoutes } from "./memoryroutes";
 import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
 import { useHomelab } from "./toolbox/system/homelab";
-import { copyFileSync, existsSync, rmSync, which as findProgram } from "./files";
+import { copyFileSync, existsSync, mkdirSync, rmSync, which as findProgram } from "./files";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;

@@ -1,11 +1,11 @@
 // What an agent's private browser downloads: where it goes, how far it is, and a copy into the
 // project when asked. The browser writes each download under an id into the caller's folder, and
 // it gets its name when it is complete, so a file with its real name is always a whole one.
-import { mkdirSync, renameSync, statSync } from "node:fs";
+import { renameSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { ToolError, saveCopy, type Caller, type ToolResult } from "./outputs";
 import { kb, short, type BrowserService, type Proc, type Session } from "./browser";
-import { copyFileSync, existsSync, rmSync } from "../files";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "../files";
 
 export interface Download {
   id: string;

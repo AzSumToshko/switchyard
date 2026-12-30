@@ -8,7 +8,7 @@
 //
 // The service lives in the daemon. The MCP process an agent talks to is only a messenger, so a
 // caller's pages stay open between its calls however that process comes and goes.
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import AXE from "axe-core/axe.min.js" with { type: "text" };
@@ -30,7 +30,7 @@ import { ToolError, callerDir, outputPath, saveCopy, safeKey, slug, type Caller,
 import { agentPattern, type AgentPattern } from "./saferegex";
 import { remotePath, sensitiveFolder } from "./scopes";
 import { diffPages, findItems, formatSnapshot, isInteractive, line, parseTarget, resolveTarget, type Item, type PageData, type Target } from "./snapshot";
-import { existsSync, rmSync } from "../files";
+import { existsSync, mkdirSync, rmSync } from "../files";
 
 export const BROWSER_DIR = join(HOME, "browser");
 /** A caller that has not used its browser for this long has it closed. */

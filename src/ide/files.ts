@@ -1,12 +1,12 @@
 // Reading, writing and arranging the files of the open folders.
 import { randomBytes } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { GitRunner } from "./gitrun";
 import type { Recycle } from "./recycle";
 import { reachesNetwork } from "./netlink";
 import { IdeError, within, type Workspace } from "./workspace";
-import { copyFileSync, existsSync, rmSync } from "../files";
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmdirSync, rmSync } from "../files";
 
 /** Larger text files are not opened for editing: the editor holds a file whole, and so does every save. */
 export const MAX_TEXT_BYTES = 4 * 1024 * 1024;

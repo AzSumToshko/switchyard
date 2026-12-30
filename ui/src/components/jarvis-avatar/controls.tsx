@@ -8,12 +8,35 @@ import { useName, voice } from "../../lib/voice";
 import { Icon } from "../icons";
 import { answersOf, secondsLeft } from "./words";
 
-/** The two answers to an open question (`pending.action` says what it is about). Full-height buttons: they decide something. */
-export function AnswerButtons({ action, onAnswer }: { action: string | null | undefined; onAnswer: (yes: boolean) => void }) {
-  const answers = answersOf(action);
+/** How long the yes waits after a question appears, or is asked again. */
+export const SETTLE_MS = 1000;
+
+/** What tells one asking of a question from another: a new question, a new time limit, or a spoken answer refused. */
+interface Asked {
+  question: string;
+  action?: string | null;
+  expiresAt?: number | null;
+  refused?: string | null;
+}
+
+/**
+ * The two answers to an open question (`pending.action` says what it is about). Full-height
+ * buttons: they decide something. The yes can be pressed only a moment (SETTLE_MS) after the
+ * question appears: the display window comes up on top, unasked, where the user may be about to
+ * click something else, and that question can be an agent's request to act. The phone waits the same.
+ */
+export function AnswerButtons({ pending, onAnswer }: { pending: Asked; onAnswer: (yes: boolean) => void }) {
+  const answers = answersOf(pending.action);
+  const asked = `${pending.question}\0${pending.expiresAt ?? ""}\0${pending.refused ?? ""}`;
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    setSettled(null);
+    const timer = setTimeout(() => setSettled(asked), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [asked]);
   return (
     <div className="jarvis-answers">
-      <button className="primary" onClick={() => onAnswer(true)}>{answers.yes}</button>
+      <button className="primary" disabled={settled !== asked} onClick={() => settled === asked && onAnswer(true)}>{answers.yes}</button>
       <button onClick={() => onAnswer(false)}>{answers.no}</button>
     </div>
   );

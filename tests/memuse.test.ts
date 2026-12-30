@@ -56,6 +56,37 @@ describe("a kept worker", () => {
     kept.end();
   });
 
+  test("a job given time to finish late fails at once, keeps its worker busy until it is done, and does not end it", async () => {
+    const kept = new KeptWorker(() => codeUrl(SLEEPER));
+    await kept.send({ ms: 0, value: 0 }, 5000);
+    const before = workerCounts();
+    const started = Date.now();
+    const error = (await kept.send({ ms: 600, value: 1 }, 100, 10_000).then(() => undefined, (failed: unknown) => failed)) as WorkerStopped;
+    expect(error).toBeInstanceOf(WorkerStopped);
+    expect(error.why).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(kept.load).toBe(1);
+    await error.settled;
+    expect(Date.now() - started).toBeGreaterThanOrEqual(550);
+    expect(kept.load).toBe(0);
+    expect(workerCounts().ended).toBe(before.ended);
+    expect(await kept.send<{ value: number }>({ ms: 0, value: 2 }, 5000)).toMatchObject({ value: 2 });
+    expect(workerCounts().made).toBe(before.made);
+    kept.end();
+  });
+
+  test("a job that is still running when its late time is over ends the worker", async () => {
+    const kept = new KeptWorker(() => codeUrl(SLEEPER));
+    await kept.send({ ms: 0, value: 0 }, 5000);
+    const before = workerCounts();
+    const error = (await kept.send({ ms: 60_000, value: 1 }, 100, 300).then(() => undefined, (failed: unknown) => failed)) as WorkerStopped;
+    expect(error.why).toBe("timeout");
+    await error.settled;
+    expect(workerCounts().ended - before.ended).toBe(1);
+    expect(await kept.send<{ value: number }>({ ms: 0, value: 2 }, 5000)).toMatchObject({ value: 2 });
+    kept.end();
+  });
+
   test("a worker whose code fails says so, and is tried again on the next job", async () => {
     const kept = new KeptWorker(() => codeUrl("throw new Error('broken on purpose');"));
     expect(await failure(kept.send({}, 2000))).toMatch(/broken on purpose|failed/);
@@ -74,10 +105,13 @@ describe("agents' patterns", () => {
     expect(workerCounts().ended).toBe(before.ended);
   });
 
-  test("a search that runs too long replaces one worker, not one per search", async () => {
+  // Ending a Worker does not stop a regular expression running in it, and costs its memory for good:
+  // a search that runs too long is answered at once and left to finish, and its worker is kept.
+  test("a search that runs too long is left to finish, and no worker is ended", async () => {
     const before = workerCounts();
-    expect(await failure(agentPattern(".*.*.*z", "", { lane: "session-slow-one" }).test("a".repeat(MAX_LINE)))).toMatch(/took too long/);
-    expect(workerCounts().ended - before.ended).toBe(1);
+    const lines = Array.from({ length: 16 }, () => "a".repeat(MAX_LINE));
+    expect(await failure(agentPattern(".*z", "", { lane: "session-slow-one", ms: 5 }).find(lines))).toMatch(/took too long/);
+    expect(workerCounts().ended).toBe(before.ended);
     for (let n = 0; n < 10; n++) expect(await agentPattern("ok", "i", { lane: `session-after-${n}` }).test("OK")).toBe(true);
     expect(workerCounts().made - before.made).toBeLessThanOrEqual(2);
   });

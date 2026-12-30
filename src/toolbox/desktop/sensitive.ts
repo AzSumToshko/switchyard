@@ -78,8 +78,22 @@ export const OPEN_ENDED = new Set([
  */
 const CODE_CLASSES = new Set(["wndclass_desked_gsk"]);
 
-/** Office's programs, which hold a macro editor and a list of macros to run. */
-const OFFICE = new Set(["excel", "winword", "powerpnt", "outlook", "msaccess", "mspub", "visio", "winproj"]);
+/**
+ * Office's programs, which hold a macro editor and a list of macros to run: Microsoft's, and the
+ * LibreOffice and WPS Office programs, whose Basic and VBA editors run what is typed into them in
+ * the same process (LibreOffice runs all its windows in soffice.bin).
+ */
+const OFFICE = new Set([
+  "excel", "winword", "powerpnt", "outlook", "msaccess", "mspub", "visio", "winproj",
+  "soffice", "soffice.bin", "scalc", "swriter", "simpress", "sdraw", "sbase", "smath",
+  "et", "wps", "wpp", "wpspdf", "ksolaunch",
+]);
+
+/**
+ * LibreOffice's (and OpenOffice's) Basic editor, its macro selector and its macro organizers, by
+ * their titles: every LibreOffice window has the same class.
+ */
+const LIBRE_CODE_TITLE = /\b(?:LibreOffice|OpenOffice) Basic\b|\bBasic IDE\b|\bMacro Selector\b|\b(?:Basic|BeanShell|JavaScript|Python) Macros?\b|\bMacro Organi[sz]er\b/i;
 
 /** Office's list of macros (alt+f8), whose Run and Edit buttons run a macro or open the editor. */
 const MACRO_DIALOG = /^(?:Macros?|Makros?|Macro's)$/i;
@@ -91,11 +105,11 @@ export const isOffice = (window: Pick<WindowInfo, "process">): boolean => OFFICE
  * Words of a menu entry or button in Office that reach its macros: Developer > Visual Basic, View
  * Code on a sheet's tab, Macros, Record Macro, Assign Macro. A click on one is a command there.
  */
-export const OFFICE_CODE_WORDS = /\b(?:visual basic|vba|macros?|makros?|view code|code anzeigen)\b/i;
+export const OFFICE_CODE_WORDS = /\b(?:visual basic|vba|macros?|makros?|view code|code anzeigen|libreoffice basic|basic ide|beanshell)\b/i;
 
 /** A window where what is typed or clicked runs code, whatever else it is: a program of OPEN_ENDED, a macro editor, Office's list of macros. */
 function runsCode(program: string, window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
-  return OPEN_ENDED.has(program) || CODE_CLASSES.has(window.cls.toLowerCase()) || (OFFICE.has(program) && MACRO_DIALOG.test(window.title.trim()));
+  return OPEN_ENDED.has(program) || CODE_CLASSES.has(window.cls.toLowerCase()) || (OFFICE.has(program) && (MACRO_DIALOG.test(window.title.trim()) || LIBRE_CODE_TITLE.test(window.title)));
 }
 
 /**

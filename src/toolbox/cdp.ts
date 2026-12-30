@@ -3,10 +3,10 @@
 // The browser is the Edge or Chrome already on this computer, run without a window. Nothing is
 // downloaded and no library sits in between: the protocol is JSON over one WebSocket, which Bun
 // speaks by itself, so this ships inside the one executable like everything else.
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { guard, release } from "../procguard";
-import { existsSync, rmSync, which } from "../files";
+import { existsSync, mkdirSync, rmSync, which } from "../files";
 import { APART_FLAGS, offFeatures } from "./browser-flags";
 
 export type CdpHandler = (method: string, params: any, sessionId?: string) => void;

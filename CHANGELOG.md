@@ -44,9 +44,13 @@ the Android app goes to 0.22.5.
   warning while matching some kinds of text.
 - A very long file or folder name, in a request, a tool's call or a container's labels, no longer
   stops the service. It is answered as a name that is not there.
+- A copy a tool is asked to save under a path too long for Windows (a screenshot, a download,
+  Docker, Blender, Switchyard's own desktop) is refused with a short reason. Folders are made,
+  copied and removed with the same care.
 - Docker: compose files and folders named by a container are looked for only on this computer.
-- Places on another computer named in a working copy's .git file, a tool's result, a memory note or
-  a folder a tool is asked to run or search in are not looked at.
+- A working copy whose .git file names a git folder on another computer gets no git at all: git
+  would follow the file there as it starts. Places on another computer named in a tool's result, a
+  memory note or a folder a tool is asked to run or search in are not looked at.
 - Deleting or renaming a folder open in the editor, watched by a schedule or holding the memory
   notes no longer keeps a processor core busy; the editor shows the folder as gone.
 
@@ -54,6 +58,10 @@ the Android app goes to 0.22.5.
 - The service no longer grows by tens of megabytes each time it looks for tool updates, or each time
   an agent waits for a pattern in a program's output: the helper threads for these are kept and
   shared.
+- A pattern an agent waits for or searches with that could take minutes on a long line (repeats
+  such as .*.* that can match the same text) is refused with the reason. A search that still runs
+  long is answered as too slow and left to finish, instead of leaving a busy thread and its memory
+  behind. Output is searched line by line, and a server's log newest first, all of it.
 - Short pieces kept from long outputs, prompts and log lines no longer keep the whole text in memory.
 - The agent's browser keeps only the type and size of pictures given inline, not the pictures.
 - A phone that stops reading its live connection (an app Android has frozen) is let go after about
@@ -65,7 +73,8 @@ the Android app goes to 0.22.5.
 
 ### Reports and the terminal
 - A secret that wraps onto the next row of a terminal is hidden as a whole.
-- More kinds of keys and addresses are hidden: database addresses without a scheme, npm tokens,
+- More kinds of keys and addresses are hidden: database addresses without a scheme (the whole
+  password, also when it holds @, / or a bracket), npm tokens,
   Telegram bot addresses, signed cloud storage links, and Linear, Slack app, Vault and GitLab
   runner tokens.
 - A report of a very large change says that it was cut short, and its list of files is whole.
@@ -75,17 +84,22 @@ the Android app goes to 0.22.5.
 - Ordinary lines such as `self.api_key = api_key`, and placeholders in READMEs and example files,
   are no longer taken for secrets. Real keys still are.
 - A commit made from the app without pushing is checked again once it is made, and undone if a
-  secret came in meanwhile.
+  secret came in meanwhile. So is one made from the phone on a new branch, after its hooks ran.
 - Comments and pull requests on GitHub are allowed per repository, not for every repository at once.
 
 ### Computer control
 - Opening Office's macro editor or macro list, or typing a formula that reaches the internet into a
   spreadsheet, counts as running a command: "Allow in Excel" no longer covers it.
 - More programs that run whatever they are given count as command windows (IDLE, gvim, Emacs,
-  Sublime Text, RStudio, Spyder, Thonny).
+  Sublime Text, RStudio, Spyder, Thonny), and so do LibreOffice's and WPS Office's macro editors
+  and their shortcuts.
+- A paste into a spreadsheet (ctrl+v, shift+insert, a Paste button or menu) is judged by what is on
+  the clipboard, as typing it would be.
 - Copying files to and from Switchyard's own desktop checks each place again right before writing.
 
 ### Asking before acting
+- Catalina's Yes, on her display and in her window, can be pressed a second after a question
+  appears, as on the phone: a click meant for the window under it no longer answers.
 - A tool you turned off, or any tool while all agents are stopped, stays refused when a busy
   computer hands Switchyard's check the tool's details late.
 
@@ -102,7 +116,10 @@ the Android app goes to 0.22.5.
 
 ### Releases
 - A release is made only from a version tag, and only from a draft its own run made, holding
-  exactly the release's files.
+  exactly the release's files. Once published, its files are listed again, and the run fails
+  loudly, naming any file that is extra or missing.
+- Building the service locally (tools/build-daemon.ts, and so the install script) stops when Bun is
+  not the version releases are built with, unless SWITCHYARD_ANY_BUN=1 is set.
 
 ## 0.23.5
 

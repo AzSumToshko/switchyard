@@ -63,7 +63,7 @@ function Question({ status }: { status: VoiceStatus }) {
     <section className="display-question" aria-label="Her question">
       <p>{pending.question}</p>
       {why ? <p className="display-why">{why}{pending.refused === "unlearned" ? <> <button className="link" onClick={() => void bridge.invoke("open_main", { view: "settings:voice:hearing" })}>Learn my voice</button></> : null}</p> : null}
-      <div className="row"><AnswerButtons action={pending.action} onAnswer={(yes) => send("/voice/confirm", { yes })} />{pending.expiresAt ? <Waits until={pending.expiresAt} /> : null}</div>
+      <div className="row"><AnswerButtons pending={pending} onAnswer={(yes) => send("/voice/confirm", { yes })} />{pending.expiresAt ? <Waits until={pending.expiresAt} /> : null}</div>
     </section>
   );
 }

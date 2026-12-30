@@ -97,12 +97,30 @@ const CHARACTERS: Record<number, [string, string]> = {
 };
 
 /**
+ * The keys that paste: ctrl+v (with shift or alt too, as paste special and paste as text have
+ * it) and shift+insert. In a spreadsheet a paste is typing the clipboard's text.
+ */
+export function pastes(codes: number[]): boolean {
+  if (codes.includes(0x11)) return codes.includes(0x56);
+  return codes.includes(0x10) && codes.includes(0x2d) && codes.length === 2;
+}
+
+/**
+ * The keys that open a menu or the ribbon's key tips (alt alone or with a key, f10, shift+f10, the
+ * menu key), after which a letter can choose Paste: in a spreadsheet such a list may paste too.
+ */
+export function opensMenu(codes: number[]): boolean {
+  return codes.includes(0x12) || codes.includes(0x79) || codes.includes(0x5d);
+}
+
+/**
  * What a list of keys types, as text: letters, digits and signs as a US keyboard has them, with
  * shift; every other key (enter, tab, arrows, a shortcut with ctrl or alt) ends a line. So what is
- * typed key by key is judged as typed text is.
+ * typed key by key is judged as typed text is. With `pasted`, a paste types that text.
  */
-export function typedText(list: number[][]): string {
+export function typedText(list: number[][], pasted?: string): string {
   return list.map((codes) => {
+    if (pasted !== undefined && pastes(codes)) return pasted;
     const shift = codes.includes(0x10);
     const rest = codes.filter((key) => key !== 0x10);
     if (rest.length !== 1) return "\n";

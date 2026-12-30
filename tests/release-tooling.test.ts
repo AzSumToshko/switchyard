@@ -249,6 +249,8 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(make.indexOf("gh release upload \"$GITHUB_REF_NAME\" release/SHA256SUMS")).toBeGreaterThan(make.indexOf("gh release create"));
   expect(make.indexOf('diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/uploaded.txt"')).toBeGreaterThan(make.indexOf("release/SHA256SUMS"));
   expect(make.indexOf("--method PATCH")).toBeGreaterThan(make.indexOf('diff "$RUNNER_TEMP/local.txt"'));
+  // And once more after it, for a file that came in as it was published (14th review).
+  expect(make.indexOf('diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/published.txt"')).toBeGreaterThan(make.indexOf("--method PATCH"));
   expect(make).toContain('-f "name=Switchyard $GITHUB_REF_NAME" -F draft=false');
   // The updater takes an update only when its signature names the version latest.json offers.
   expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
@@ -563,7 +565,7 @@ case "$1 $2" in
     [ -z "$FAKE_SECOND" ] || echo "1002 true" >> "$state/releases.txt" ;;
   "release upload") for arg in "$@"; do case "$arg" in release/*) echo "$(basename "$arg") $(stat -c %s -- "$arg") uploaded" >> "$state/assets.txt" ;; esac; done ;;
   "api repos/owner/repo/releases/1001") cat "$state/assets.txt" ;;
-  "api --method") echo "$*" >> "$state/published.txt" ;;
+  "api --method") echo "$*" >> "$state/published.txt"; [ -z "$FAKE_LATE" ] || echo "$FAKE_LATE" >> "$state/assets.txt" ;;
   *) echo "unexpected: gh $*" >&2; exit 2 ;;
 esac
 `;
@@ -585,7 +587,7 @@ const releaseFolder = (extra: Record<string, string> = {}, leave: string[] = [])
 };
 
 /** Runs the publish job's steps `names` in `dir`, as for a push of v1.2.3, with the fake gh. */
-const publishSteps = (dir: string, names: string[], fake: { releases?: string[]; extra?: string; drop?: string; second?: boolean } = {}) => {
+const publishSteps = (dir: string, names: string[], fake: { releases?: string[]; extra?: string; drop?: string; second?: boolean; late?: string } = {}) => {
   const { jobs } = workflow();
   const state = join(dir, "gh-state");
   const temp = join(dir, "runner-temp");
@@ -599,7 +601,7 @@ const publishSteps = (dir: string, names: string[], fake: { releases?: string[];
   const script = `set -eo pipefail\nPATH="$(cygpath -u '${unix(join(dir, "bin"))}' 2>/dev/null || echo '${unix(join(dir, "bin"))}'):$PATH"\nchmod +x "$(command -v gh)" 2>/dev/null || true\n${scripts.map((one) => `(\n${one}\n)`).join("\n")}\n`;
   const run = Bun.spawnSync([bash!, "-c", script], {
     cwd: dir, stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, GITHUB_REPOSITORY: "owner/repo", GITHUB_REF_NAME: "v1.2.3", GITHUB_EVENT_NAME: "push", RUNNER_TEMP: unix(temp), FAKE_STATE: unix(state), FAKE_EXTRA: fake.extra ?? "", FAKE_DROP: fake.drop ?? "", FAKE_SECOND: fake.second ? "1" : "" },
+    env: { ...process.env, GITHUB_REPOSITORY: "owner/repo", GITHUB_REF_NAME: "v1.2.3", GITHUB_EVENT_NAME: "push", RUNNER_TEMP: unix(temp), FAKE_STATE: unix(state), FAKE_EXTRA: fake.extra ?? "", FAKE_DROP: fake.drop ?? "", FAKE_SECOND: fake.second ? "1" : "", FAKE_LATE: fake.late ?? "" },
   });
   const file = (name: string) => (existsSync(join(state, name)) ? readFileSync(join(state, name), "utf8") : "");
   return { code: run.exitCode, out: `${run.stdout}${run.stderr}`, calls: file("calls.txt").trim().split("\n").filter(Boolean), published: file("published.txt"), done: () => rmSync(dir, { recursive: true, force: true }) };
@@ -644,7 +646,21 @@ test.skipIf(!bash)("a release is published from a draft of the run's own, with i
   // Asked about the releases of the tag before anything is made.
   expect(ran.calls.findIndex((call) => call.startsWith("api --paginate"))).toBeLessThan(create);
   expect(ran.published.trim()).toBe("api --method PATCH repos/owner/repo/releases/1001 -f tag_name=v1.2.3 -f name=Switchyard v1.2.3 -F draft=false -f make_latest=true --silent");
-  expect(ran.calls.at(-1)).toStartWith("api --method PATCH");
+  // Its files are looked at once more after it is published.
+  expect(ran.calls.at(-2)).toStartWith("api --method PATCH");
+  expect(ran.calls.at(-1)).toStartWith("api repos/owner/repo/releases/1001 --jq");
+  ran.done();
+}, 600_000);
+
+// 14th review: a file uploaded to the draft between the last look and the PATCH is published with
+// it, and immutability keeps it. The run fails loudly after publishing, naming the file.
+test.skipIf(!bash)("a file that reached the release as it was published fails the run, by name", () => {
+  const ran = publishSteps(releaseFolder(), [CHECK, MAKE], { late: "Switchyard_1.2.3_x64-setup-fixed.exe 9 uploaded" });
+  expect(ran.code).toBe(1);
+  expect(ran.published).toContain("--method PATCH");
+  expect(ran.out).toContain("> Switchyard_1.2.3_x64-setup-fixed.exe 9 uploaded");
+  expect(ran.out).toContain("v1.2.3 was published, but its files are not exactly the release's");
+  expect(ran.out).toContain("withdraw this version");
   ran.done();
 }, 600_000);
 
@@ -677,3 +693,30 @@ test.skipIf(!bash)("a release of the tag made before the run, or a draft that ho
   expect(second.published).toBe("");
   second.done();
 }, 600_000);
+
+// 14th review: only CI checked the Bun version, and a local install built with an older Bun brought
+// back a crash. The build script reads the pin from the release workflow and refuses another Bun
+// unless asked. Run on a copy with the workflow pinning a version no Bun has, and stand-ins for
+// what it builds, so nothing is built.
+test("the daemon is built only with the Bun the release workflow pins, unless asked otherwise", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-bun-pin-"));
+  for (const folder of ["tools/lib", "ui", ".github/workflows"]) mkdirSync(join(dir, folder), { recursive: true });
+  writeFileSync(join(dir, "tools", "build-daemon.ts"), read("tools/build-daemon.ts"));
+  writeFileSync(join(dir, "tools", "lib", "daemon-bundle.ts"), "export const DAEMON_ENTRIES: string[] = [];\nexport const noDevtools = {};\n");
+  writeFileSync(join(dir, "ui", "build.ts"), 'export async function build() { throw new Error("the interface would be built now"); }\n');
+  writeFileSync(join(dir, ".github", "workflows", "release.yml"), "      - uses: oven-sh/setup-bun@x\n        with:\n          bun-version: 0.0.1\n");
+  const run = (env: Record<string, string>) => {
+    const ran = Bun.spawnSync([process.execPath, join(dir, "tools", "build-daemon.ts")], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, SWITCHYARD_ANY_BUN: "", ...env } });
+    return { code: ran.exitCode, said: `${ran.stdout}${ran.stderr}` };
+  };
+  const refused = run({});
+  expect(refused.code).toBe(1);
+  expect(refused.said).toContain(`This is Bun ${Bun.version}, but releases are built with Bun 0.0.1`);
+  expect(refused.said).not.toContain("the interface would be built now");
+  const allowed = run({ SWITCHYARD_ANY_BUN: "1" });
+  expect(allowed.said).toContain("Warning: This is Bun");
+  expect(allowed.said).toContain("the interface would be built now");
+  // The real workflow pins the Bun every job uses, and this test runs with it in CI.
+  expect(read(".github/workflows/release.yml")).toMatch(/bun-version:\s*\d+\.\d+\.\d+/);
+  rmSync(dir, { recursive: true, force: true });
+}, 60_000);
