@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.24.1
+
+A sixteenth review's fixes for computer control and for agents' search patterns.
+
+### Computer control
+- In a spreadsheet, keys that move the caret inside a cell (f2, home, end, the arrows while
+  editing, backspace, delete) can no longer be mixed with typing letters or a formula sign in the
+  same cell. Typing values and moving between cells work as before.
+- In a spreadsheet, every key, click and menu entry is judged by what is on the clipboard, so a
+  paste option such as "Keep Text Only" or a letter in a right-click menu is judged too.
+- The clipboard tool takes ordinary code again, such as CSS `translate(`, Python `exec(` or SQL
+  `EXEC(`. It refuses only text that would be a formula reaching the internet once pasted.
+- Words such as "Macronutrients" or "Macroeconomics" in a cell no longer count as Office's macro
+  commands.
+
+### Steadier
+- More search patterns that could run for minutes are refused, including ones that use `(?s:…)`
+  or `(?i:…)` or characters outside ASCII.
+- When searches run too long, the service ends only a few helper threads for them and then makes
+  others wait or try again, so its memory and processor use stay bounded.
+- A program's name longer than any file name is refused before it is looked up.
+
 ## 0.24.0
 
 Bulgarian voices for Catalina, a display of her own, and a thirteenth review's fixes. Phones do not need to pair again;
