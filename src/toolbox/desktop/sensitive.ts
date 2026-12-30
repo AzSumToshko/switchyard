@@ -95,17 +95,19 @@ const OFFICE = new Set([
  */
 const LIBRE_CODE_TITLE = /\b(?:LibreOffice|OpenOffice) Basic\b|\bBasic IDE\b|\bMacro Selector\b|\b(?:Basic|BeanShell|JavaScript|Python) Macros?\b|\bMacro Organi[sz]er\b/i;
 
-/** Office's list of macros (alt+f8), whose Run and Edit buttons run a macro or open the editor. */
-const MACRO_DIALOG = /^(?:Macros?|Makros?|Macro's)$/i;
+/** Office's list of macros (alt+f8), whose Run and Edit buttons run a macro or open the editor, by its title in Office's languages. */
+const MACRO_DIALOG = /^(?:Macros?|Makros?|Macro's|Makra|Makrolar|Makrók|Makrot|Makron|Μακροεντολές|Макросы|Макроси|マクロ|宏|매크로)$/iu;
 
 /** Whether a window is one of Office's programs. */
 export const isOffice = (window: Pick<WindowInfo, "process">): boolean => OFFICE.has(window.process.toLowerCase().replace(/\.exe$/, ""));
 
 /**
  * Words of a menu entry or button in Office that reach its macros: Developer > Visual Basic, View
- * Code on a sheet's tab, Macros, Record Macro, Assign Macro. A click on one is a command there.
+ * Code on a sheet's tab, Macros, Record Macro, Assign Macro, in Office's languages. A click on one
+ * is a command there. Whole words, told by letters of any script (\b knows only ASCII letters);
+ * Chinese, Japanese and Korean are matched anywhere, as their words are not set apart by spaces.
  */
-export const OFFICE_CODE_WORDS = /\b(?:visual basic|vba|macros?|makros?|view code|code anzeigen|libreoffice basic|basic ide|beanshell)\b/i;
+export const OFFICE_CODE_WORDS = /(?<![\p{L}\p{N}_])(?:visual basic|vba|ma[ck]r[oóa]\p{L}*|view code|code anzeigen|ver código|exibir código|visualiser le code|visualizza codice|libreoffice basic|basic ide|beanshell|макро\p{L}*|μακροεντολ\p{L}*)(?![\p{L}\p{N}_])|マクロ|宏|매크로/iu;
 
 /** A window where what is typed or clicked runs code, whatever else it is: a program of OPEN_ENDED, a macro editor, Office's list of macros. */
 function runsCode(program: string, window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {

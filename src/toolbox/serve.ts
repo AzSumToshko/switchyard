@@ -1,7 +1,6 @@
 // Dev servers and other long-running commands an agent starts: each on a port that is free, waited
 // for until it answers, with its output kept to read back, and stopped when asked or when the
 // task that started it ends. Agents used to pick ports by hand and collide on them.
-import { spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
@@ -12,7 +11,7 @@ import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outp
 import { MAX_LINE, MAX_SUBJECT, agentPattern, type AgentPattern } from "./saferegex";
 import { programLine } from "./scopes";
 import { judged } from "./tooldef";
-import { existsSync } from "../files";
+import { existsSync, searchPathFits, spawn } from "../files";
 import { localPath } from "../ide/netlink";
 
 const MAX_LINES = 2000;
@@ -119,6 +118,9 @@ export function childEnv(extra: Record<string, string> = {}): Record<string, str
     if (process.platform === "win32") for (const same of Object.keys(env)) if (same !== key && same.toUpperCase() === key.toUpperCase()) delete env[same];
     env[key] = String(value);
   }
+  // Bun ends the daemon when it looks a program up in a PATH with a folder longer than any can be
+  // (src/files.ts). Such a PATH finds nothing anyway, so it is refused, without its text.
+  for (const [key, value] of Object.entries(env)) if (key.toUpperCase() === "PATH" && !searchPathFits(value)) throw new ToolError(`${key} holds a folder longer than any folder can have. Nothing was started.`);
   return env;
 }
 

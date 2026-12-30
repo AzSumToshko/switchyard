@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, watchFolder, which } from "../src/files";
+import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which } from "../src/files";
 import { Watcher } from "../src/ide/watch";
 import { PathError, projectPath, saveCopy } from "../src/toolbox/outputs";
 import { commit } from "../src/gitops";
@@ -18,7 +18,7 @@ import { GitRunner } from "../src/ide/gitrun";
 import { awayGitDir, localPath } from "../src/ide/netlink";
 import { git } from "../src/toolbox/git/run";
 import { localFolder, projectRoot } from "../src/roots";
-import { folderFor } from "../src/toolbox/serve";
+import { childEnv, folderFor } from "../src/toolbox/serve";
 import { fileSearch } from "../src/toolbox/system/files";
 
 const SRC = resolve(import.meta.dir, "..", "src");
@@ -112,6 +112,68 @@ describe("the guarded file functions", () => {
     expect(said).toContain("survived");
     expect(child.exitCode).toBe(0);
     expect(said).toContain("existsSync=false accessSync!ENAMETOOLONG access!ENAMETOOLONG exists=false rmSync!ENAMETOOLONG copyFileSync!ENAMETOOLONG which=null mkdirSync!ENAMETOOLONG rmdirSync!ENAMETOOLONG cpSync!ENAMETOOLONG mkdir!ENAMETOOLONG rmdir!ENAMETOOLONG rm!ENAMETOOLONG cp!ENAMETOOLONG copyFile!ENAMETOOLONG stackRows=[true,true] localFolder=false");
+  });
+
+  // Starting a program ends Bun when its name is longer than any file can have, or when a bare name
+  // is looked up in a PATH with a folder that long (in Bun.which too, which reads the process's own
+  // PATH when none is given). The guarded ones refuse; the total length of a PATH does not matter.
+  test("a program's name, or a folder of PATH, too long to start is refused", () => {
+    const folder = `C:\\${"x".repeat(LONGEST_PATH + 1)}`;
+    expect(searchPathFits(`${folder};C:\\Windows`)).toBe(false);
+    expect(searchPathFits(Array.from({ length: 4000 }, (_, n) => `C:\\folder${n}`).join(";"))).toBe(true);
+    expect(searchPathFits(undefined)).toBe(true);
+    expect(which("cmd", { PATH: `${folder};C:\\Windows\\System32` })).toBeNull();
+    for (const call of [() => spawnSync(LONG, []), () => spawn(LONG, []), () => spawnSync("whoami", [], { env: { PATH: folder } }), () => spawn("whoami", [], { env: { Path: folder } })]) {
+      expect(call).toThrow(expect.objectContaining({ code: "ENAMETOOLONG" }));
+    }
+    // What an agent passes as a PATH for proc_start, serve_start or term_open is refused, without its text.
+    expect(() => childEnv({ PATH: folder })).toThrow(/^PATH holds a folder longer than any folder can have/);
+    expect(() => childEnv({ Path: `C:\\a;${folder}` })).not.toThrow(/xxxx/);
+    expect(childEnv({ PATH: "C:\\a;C:\\b" }).PATH).toBe("C:\\a;C:\\b");
+    expect(spawnSync(process.execPath, ["-e", "process.stdout.write('ok')"], { encoding: "utf8" }).stdout).toBe("ok");
+  });
+
+  // The same in a process of its own, where each of these used to end Bun; and a folder more than
+  // 4,096 characters deep, which readdir with both recursive and withFileTypes ends Bun on. The
+  // forms the lint below allows (recursive alone, or one level at a time) go through it.
+  test.skipIf(process.platform !== "win32")("starting programs and reading deep folders no longer end the process", () => {
+    const at = (file: string) => JSON.stringify(join(SRC, file).replaceAll("\\", "/"));
+    const code = `
+      const f = await import(${at("files.ts")});
+      const serve = await import(${at("toolbox/serve.ts")});
+      const fs = await import("node:fs");
+      const { join } = await import("node:path");
+      const folder = "C:\\\\" + "x".repeat(40000);
+      const name = "C:\\\\" + "y".repeat(40000);
+      const out = [];
+      const tried = async (label, work) => { try { out.push(label + "=" + JSON.stringify(await work())); } catch (e) { out.push(label + "!" + (e.code ?? e.message.slice(0, 19))); } };
+      await tried("which", () => f.which("whoami", { PATH: folder + ";C:\\\\Windows\\\\System32" }));
+      const own = process.env.PATH;
+      process.env.PATH = folder;
+      await tried("whichOwn", () => f.which("whoami"));
+      process.env.PATH = own;
+      await tried("spawnSyncName", () => f.spawnSync(name, []).status);
+      await tried("spawnName", () => f.spawn(name, []).pid);
+      await tried("spawnSyncPath", () => f.spawnSync("whoami", [], { env: { ...process.env, PATH: folder } }).status);
+      await tried("spawnPath", () => f.spawn("whoami", [], { env: { Path: folder } }).pid);
+      await tried("childEnv", () => serve.childEnv({ PATH: folder }));
+      const base = fs.mkdtempSync(join(${JSON.stringify(tmpdir())}, "deep-"));
+      let deep = base;
+      while (deep.length - base.length < 4300) deep = join(deep, "d".repeat(200));
+      fs.mkdirSync(deep, { recursive: true });
+      fs.writeFileSync(join(deep, "f.txt"), "x");
+      const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((one) => (one.isDirectory() ? walk(join(dir, one.name)) : [one.name]));
+      await tried("recursive", () => fs.readdirSync(base, { recursive: true }).length);
+      await tried("walk", () => walk(base));
+      fs.rmSync(base, { recursive: true, force: true });
+      console.log(out.join(" "));
+      console.log("survived");
+    `;
+    const child = Bun.spawnSync([process.execPath, "-e", code], { env: process.env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const said = child.stdout.toString();
+    expect(said).toContain("survived");
+    expect(child.exitCode).toBe(0);
+    expect(said).toContain("which=null whichOwn=null spawnSyncName!ENAMETOOLONG spawnName!ENAMETOOLONG spawnSyncPath!ENAMETOOLONG spawnPath!ENAMETOOLONG childEnv!PATH holds a folder recursive=23 walk=[\"f.txt\"]");
   });
 });
 
@@ -277,6 +339,41 @@ test("no file of src/ uses the unguarded functions", () => {
     // At run time too: await import("node:fs") gives the same functions (require is refused above).
     // A type named through import("node:fs").Dirent is not.
     if (/\bimport\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)(?!\s*\.\s*[A-Z])/.test(text)) wrong.push(`${name}: import("fs") at run time`);
+    wrong.push(...startsAndDeepReads(text).map((what) => `${name}: ${what}`));
   }
   expect(wrong).toEqual([]);
+});
+
+/**
+ * What else ends Bun and is refused in src/: child_process's ways to start a program (spawn and
+ * spawnSync are taken from src/files.ts; types may still be named), and a readdir call with both
+ * recursive and withFileTypes. Options in a variable are not seen; they are written in the call
+ * everywhere in src/.
+ */
+function startsAndDeepReads(text: string): string[] {
+  const wrong: string[] = [];
+  const STARTS = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
+  for (const [, names = ""] of text.matchAll(/import\s+\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']/g)) {
+    const taken = names.split(",").map((one) => one.trim()).filter((one) => !one.startsWith("type ")).map((one) => one.split(/\s+as\s+/)[0]!).filter((one) => STARTS.has(one));
+    if (taken.length) wrong.push(`${taken.join(", ")} from child_process`);
+  }
+  if (/import\s+(?:\*\s+as\s+)?\w+\s+from\s*["'](?:node:)?child_process["']|require\(\s*["'](?:node:)?child_process["']\s*\)|\bimport\(\s*["'](?:node:)?child_process["']\s*\)(?!\s*\.\s*[A-Z])/.test(text)) wrong.push("the whole of child_process");
+  for (const call of text.matchAll(/\breaddir(?:Sync)?\s*\(/g)) {
+    let depth = 1;
+    let end = call.index + call[0].length;
+    for (; end < text.length && depth; end++) depth += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
+    const args = text.slice(call.index + call[0].length, end);
+    if (/\brecursive\b/.test(args) && /\bwithFileTypes\b/.test(args)) wrong.push("readdir with both recursive and withFileTypes");
+  }
+  return wrong;
+}
+
+test("the lint sees a program started from child_process, and a deep readdir", () => {
+  expect(startsAndDeepReads(`import { spawn } from "node:child_process";`)).toEqual(["spawn from child_process"]);
+  expect(startsAndDeepReads(`import { execFileSync as run, type ChildProcess } from "child_process";`)).toEqual(["execFileSync from child_process"]);
+  expect(startsAndDeepReads(`import * as cp from "node:child_process";`)).toEqual(["the whole of child_process"]);
+  expect(startsAndDeepReads(`import type { ChildProcess } from "node:child_process";\nimport { type SpawnOptions } from "node:child_process";`)).toEqual([]);
+  expect(startsAndDeepReads(`readdirSync(dir, {\n  withFileTypes: true,\n  recursive: true,\n})`)).toEqual(["readdir with both recursive and withFileTypes"]);
+  expect(startsAndDeepReads(`await readdir(join(a, b), { recursive: true, withFileTypes: true })`)).toHaveLength(1);
+  expect(startsAndDeepReads(`readdirSync(dir, { recursive: true }); readdirSync(join(dir, "x"), { withFileTypes: true })`)).toEqual([]);
 });

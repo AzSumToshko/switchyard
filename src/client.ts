@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +7,7 @@ import type { Config } from "./config";
 import type { LiveView } from "./taskview";
 import type { AgentInfo, CreateTaskRequest, Task, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
-import { existsSync } from "./files";
+import { existsSync, spawn } from "./files";
 
 interface DaemonInfo {
   port: number;

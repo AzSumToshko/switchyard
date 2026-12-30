@@ -13,6 +13,7 @@ import { prettyBody } from "./browser";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "./outputs";
 import { VIEWABLE } from "./scopes";
 import { existsSync, which } from "../files";
+import { typedReaches } from "./extras/office";
 
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
 
@@ -273,10 +274,21 @@ export async function clipboardText(): Promise<string> {
   return result.out.replace(/\r?\n$/, "");
 }
 
+/**
+ * Refuses text that, pasted into a spreadsheet, becomes a formula reaching outside the workbook,
+ * which the excel tool and typing refuse (typedReaches). The paste may come later, by any button or
+ * menu entry, whatever it is named, so the text is refused here, whatever window is in front. It is
+ * never quoted back, as it may be a secret's value.
+ */
+export function refuseOnClipboard(text: string): void {
+  if (typedReaches(text)) throw new ToolError("That text holds a spreadsheet formula that reaches outside the workbook (the web, another program, code or a file), or one that autocomplete would finish as such, so it was not put on the clipboard. Formulas like that are written by the user, not by agents.");
+}
+
 export async function clipboard(args: { action: "read" | "write"; text?: string }): Promise<ToolResult> {
   if (process.platform !== "win32") throw new ToolError("The clipboard is only reachable on Windows.");
   if (args.action === "write") {
     if (args.text === undefined) throw new ToolError("Give the text to put on the clipboard.");
+    refuseOnClipboard(args.text);
     // Through a pipe, so nothing in the text is ever read as a command.
     const result = await powershell("$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t", { }, { stdin: args.text });
     if (!result.ok) throw new ToolError(`The clipboard could not be written${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);

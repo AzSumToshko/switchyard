@@ -1,7 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import type { Launch } from "./config";
+import { spawn } from "./files";
 import { guardTree, type ProcessTree } from "./procguard";
 
 export interface WorkerHandlers {

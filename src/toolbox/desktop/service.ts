@@ -32,8 +32,13 @@ export function refuseReachingFormula(window: Pick<WindowInfo, "process">, text:
 
 const isSpreadsheet = (window: Pick<WindowInfo, "process">) => SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""));
 
-/** Words of a menu entry or button that pastes: Paste, Paste Special, and the same in the languages people here use. */
-export const PASTE_WORDS = /\b(?:paste|einfügen|coller|pegar|incolla|plakken|wklej|vložit|вставить|貼り付け|粘贴)/i;
+/**
+ * Words of a menu entry or button that pastes: Paste, Paste Special, and the same in Office's
+ * languages. Whole words, told by letters of any script (\b knows only ASCII letters, so it never
+ * held before a Cyrillic one); Chinese, Japanese and Korean are matched anywhere, as their words
+ * are not set apart by spaces.
+ */
+export const PASTE_WORDS = /(?<![\p{L}\p{N}_])(?:paste|einfügen|coller|collage|pegar|pegado|colar|incolla|plakken|wklej|vložit|klistra\s+in|sæt\s+ind|lim\s+inn|yap[ıi]şt[ıi]r|beillesztés|liitä|lipire|lipește|prilepiť|prilepi|zalijepi|nalepi|επικόλληση|вставить|вставка|вставити|вставлення|поставяне|постави|налепи|הדבק|لصق|dán|tempel)(?![\p{L}\p{N}_])|貼り付け|貼付け|粘贴|貼上|붙여넣기/iu;
 
 export interface DesktopHooks {
   log(message: string): void;
@@ -497,10 +502,17 @@ export class DesktopService {
     }
   }
 
-  /** Refuses a click, menu entry or button that pastes a formula reaching outside the workbook into a spreadsheet. */
-  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[]): Promise<void> {
-    if (!isSpreadsheet(window) || !words.some((word) => word !== undefined && PASTE_WORDS.test(word))) return;
-    refuseReachingFormula(window, await this.pasted(desktop, window));
+  /**
+   * Refuses a click, menu entry or button that pastes a formula reaching outside the workbook into a
+   * spreadsheet. With `anyEntry`, the call chooses from a menu whose paste entries may be named for
+   * what they do ("Values (V)", "Match Destination Formatting (M)"), so whatever is chosen is judged
+   * as a paste; on the own desktop, where the clipboard cannot be read, only a named paste is refused.
+   */
+  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[], anyEntry = false): Promise<void> {
+    if (!isSpreadsheet(window)) return;
+    const named = words.some((word) => word !== undefined && PASTE_WORDS.test(word));
+    if (!named && !anyEntry) return;
+    refuseReachingFormula(window, await this.pasted(desktop, window, named));
   }
 
   private mayAct(seat: Seat, desktop: DesktopBackend, { window, all, item }: Place & { item?: Item }): void {
@@ -782,7 +794,7 @@ export class DesktopService {
       const item = spot.item && !byPoint ? pressable(spot.items, spot.item) : spot.item;
       if (item && has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
-      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name]);
+      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name], args.choose !== undefined);
       if (item && button === "left" && !args.real) {
         const at = byPoint ? spot.point : centre(item.box);
         await this.userLeaves(seat, desktop, spot.window, wait, { at });

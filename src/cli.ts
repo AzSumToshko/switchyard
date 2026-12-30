@@ -516,7 +516,7 @@ switch (command) {
       // The installed app; it shows its window when it is already running. It is told which task is meant.
       const app = [process.env.SWITCHYARD_APP, process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Switchyard", "Switchyard.exe")].find((path): path is string => Boolean(path && existsSync(path)));
       if (app) {
-        const { spawn } = await import("node:child_process");
+        const { spawn } = await import("./files");
         spawn(app, ["--open", `task:${task.id}`], { detached: true, stdio: "ignore", windowsHide: false }).unref();
       }
       const { statusText } = await import("./taskview");

@@ -51,8 +51,10 @@ the Android app goes to 0.22.5.
 - A working copy whose .git file names a git folder on another computer gets no git at all: git
   would follow the file there as it starts. Places on another computer named in a tool's result, a
   memory note or a folder a tool is asked to run or search in are not looked at.
-- Deleting or renaming a folder open in the editor, watched by a schedule or holding the memory
-  notes no longer keeps a processor core busy; the editor shows the folder as gone.
+- Deleting a folder open in the editor, watched by a schedule or holding the memory notes no longer
+  keeps a processor core busy; the editor shows the folder as gone.
+- A program name, or a folder in PATH, too long for Windows no longer stops the service when a
+  program is started or looked for. An agent's PATH with such a folder is refused.
 
 ### Memory use
 - The service no longer grows by tens of megabytes each time it looks for tool updates, or each time
@@ -62,6 +64,9 @@ the Android app goes to 0.22.5.
   such as .*.* that can match the same text) is refused with the reason. A search that still runs
   long is answered as too slow and left to finish, instead of leaving a busy thread and its memory
   behind. Output is searched line by line, and a server's log newest first, all of it.
+- Patterns with `\u`, `\x`, `\c` or `\p` are read as JavaScript reads them, and a pattern the check
+  cannot read is refused. A search that ran too long no longer holds up other agents' waits for
+  half a minute: they get a fresh helper at once.
 - Short pieces kept from long outputs, prompts and log lines no longer keep the whole text in memory.
 - The agent's browser keeps only the type and size of pictures given inline, not the pictures.
 - A phone that stops reading its live connection (an app Android has frozen) is let go after about
@@ -94,7 +99,11 @@ the Android app goes to 0.22.5.
   Sublime Text, RStudio, Spyder, Thonny), and so do LibreOffice's and WPS Office's macro editors
   and their shortcuts.
 - A paste into a spreadsheet (ctrl+v, shift+insert, a Paste button or menu) is judged by what is on
-  the clipboard, as typing it would be.
+  the clipboard, as typing it would be. So is any entry chosen from a right-click menu there, as
+  Excel names its paste options "Values" or "Match Destination Formatting".
+- The clipboard tool does not take a formula that reaches the internet.
+- Paste and macro buttons are known in more of Office's languages, Russian, Bulgarian, Japanese,
+  Chinese and Korean among them.
 - Copying files to and from Switchyard's own desktop checks each place again right before writing.
 
 ### Asking before acting
