@@ -99,7 +99,7 @@ namespace SwitchyardDesktop {
         if (saved.X >= r.L && saved.X < r.R && saved.Y >= r.T && saved.Y < r.B) throw new Said("busy: the user's pointer is over the window");
         if (Program.Stopped(key, begun)) throw new Said("stopped");
         IntPtr front = Native.GetForegroundWindow(); Stopwatch w = Stopwatch.StartNew();
-        uint held = 0; List<int> keysDown = new List<int>(); string cut = null; List<string> menu = new List<string>(); HashSet<IntPtr> popups = new HashSet<IntPtr>(Win.Popups(window)); bool moved = false; POINT last = saved;
+        uint held = 0; List<int> keysDown = new List<int>(); string cut = null; List<string> menu = new List<string>(); List<object> looks = new List<object>(); HashSet<IntPtr> popups = new HashSet<IntPtr>(Win.Popups(window)); bool moved = false; POINT last = saved;
         try {
           if (Native.IsIconic(window)) Native.ShowWindow(window, 9);
           if (!Win.Raise(window)) throw new Said("Windows did not let the window come to the front");
@@ -139,6 +139,8 @@ namespace SwitchyardDesktop {
             string pick = step.Str("pick");
             if (pick != null) { string wrong = Pick(window, pick, popups, menu, begun, key); if (wrong != null) { cut = wrong; break; } }
             if (step.Has("sleep")) Thread.Sleep(Math.Min(1000, step.Int("sleep", 0)));
+            // What has the keyboard now, while the window is in front and its focus is set.
+            if (step.Has("look")) { Settle(window); looks.Add(Uia.Look(window, step.Str("look"))); }
           }
           // The window takes its input from its queue; leaving before it has would cut a click short.
           Settle(window);
@@ -152,7 +154,7 @@ namespace SwitchyardDesktop {
           if (front != IntPtr.Zero && front != window && Native.IsWindow(front) && !a.Bool("stay", false)) Win.Raise(front);
         }
         POINT end; Native.GetCursorPos(out end);
-        return new Out().Set("ms", w.ElapsedMilliseconds).Set("cut", cut).Set("menu", menu).Set("pointerBack", end.X == saved.X && end.Y == saved.Y).Set("frontBack", Native.GetForegroundWindow() == front);
+        return new Out().Set("ms", w.ElapsedMilliseconds).Set("cut", cut).Set("menu", menu).Set("looks", looks).Set("pointerBack", end.X == saved.X && end.Y == saved.Y).Set("frontBack", Native.GetForegroundWindow() == front);
       }
     }
 

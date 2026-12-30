@@ -7,7 +7,7 @@ import { ToolError, clientAgent, type Caller } from "../outputs";
 import { appFacts } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
-import { clipboardText } from "../misc";
+import { clipboardStamp, clipboardText } from "../misc";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
 import { chord, opensCode } from "./keys";
 import { OFFICE_CODE_WORDS, clicksRun, isOffice, privateWindow, typingRuns } from "./sensitive";
@@ -50,6 +50,7 @@ export function desktopService(box: Toolbox): DesktopService {
         return named || setting?.mode || "shared";
       },
       clipboardText,
+      clipboardStamp,
     });
     const helper = new HelperBackend({
       overlay: on("SWITCHYARD_DESKTOP_CURSORS"),

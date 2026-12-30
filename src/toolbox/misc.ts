@@ -266,24 +266,51 @@ export async function screenCapture(caller: Caller, args: { window?: string; cap
   return { text: lines.join("\n"), images: [{ path, mime: "image/jpeg", data, caption: args.caption }] };
 }
 
-/** The text on the user's clipboard, "" when it holds none (a picture, files, or nothing). */
-export async function clipboardText(): Promise<string> {
+/**
+ * The text on the user's clipboard, "" when it holds none (a picture, files, or nothing). With
+ * `most`, null when it holds more characters than that: such a text is measured by PowerShell and
+ * never sent here, so judging a paste costs the daemon nothing for a copied sheet of many megabytes.
+ */
+export async function clipboardText(): Promise<string>;
+export async function clipboardText(most?: number): Promise<string | null>;
+export async function clipboardText(most?: number): Promise<string | null> {
   if (process.platform !== "win32") throw new ToolError("The clipboard is only reachable on Windows.");
-  const result = await powershell("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw", {});
+  const limit = most === undefined ? "" : `$t = Get-Clipboard -Raw; if ($null -ne $t -and $t.Length -gt ${Math.floor(most)}) { [Console]::Out.Write('SY-OVER') } else { $t }`;
+  const result = await powershell(`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${limit || "Get-Clipboard -Raw"}`, {});
   if (!result.ok) throw new ToolError(`The clipboard could not be read${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
+  if (most !== undefined && result.out.trim() === "SY-OVER") return null;
   return result.out.replace(/\r?\n$/, "");
+}
+
+/** Windows' count of changes to the clipboard, from user32, loaded the first time; 0 where there is none. */
+let sequence: (() => number) | null | undefined;
+export function clipboardStamp(): number {
+  if (sequence === undefined) {
+    sequence = null;
+    if (process.platform === "win32") {
+      try {
+        // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+        const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+        const user32 = dlopen("user32.dll", { GetClipboardSequenceNumber: { args: [], returns: FFIType.u32 } });
+        sequence = () => Number(user32.symbols.GetClipboardSequenceNumber());
+      } catch {
+        sequence = null;
+      }
+    }
+  }
+  return sequence ? sequence() : 0;
 }
 
 /**
  * Refuses text that, pasted into a spreadsheet, is a formula reaching outside the workbook, which
- * the excel tool and typing refuse, or one that autocomplete finishes as such (pastedReaches). The
+ * the excel tool and typing refuse (pastedReaches; a paste does not autocomplete). The
  * paste may come later, by any button or menu entry, whatever it is named, so the text is refused
  * here, whatever window is in front. Code that only calls a function of such a name is taken: it is
  * no formula when pasted, and an "=" typed in front of it later is judged where it is typed. The
  * text is never quoted back, as it may be a secret's value.
  */
 export function refuseOnClipboard(text: string): void {
-  if (pastedReaches(text)) throw new ToolError("A line of that text would be a spreadsheet formula that reaches outside the workbook (the web, another program, code or a file) when pasted, or one that autocomplete would finish as such, so it was not put on the clipboard. Formulas like that are written by the user, not by agents.");
+  if (pastedReaches(text)) throw new ToolError("A line of that text would be a spreadsheet formula that reaches outside the workbook (the web, another program, code or a file) when pasted, so it was not put on the clipboard. Formulas like that are written by the user, not by agents.");
 }
 
 export async function clipboard(args: { action: "read" | "write"; text?: string }): Promise<ToolResult> {
