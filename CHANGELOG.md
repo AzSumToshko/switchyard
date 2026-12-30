@@ -43,6 +43,8 @@ the Android app goes to 0.22.5.
 - Docker: compose files and folders named by a container are looked for only on this computer.
 - Places on another computer named in a working copy's .git file, a tool's result, a memory note or
   a folder a tool is asked to run or search in are not looked at.
+- Deleting or renaming a folder open in the editor, watched by a schedule or holding the memory
+  notes no longer keeps a processor core busy; the editor shows the folder as gone.
 
 ### Memory use
 - The service no longer grows by tens of megabytes each time it looks for tool updates, or each time

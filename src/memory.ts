@@ -8,7 +8,7 @@
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
@@ -16,7 +16,7 @@ import { HOME } from "./config";
 import { detach } from "./memuse";
 import { redact } from "./reportkit";
 import { readJson, writeJson, writeText } from "./store";
-import { existsSync, rmSync } from "./files";
+import { existsSync, rmSync, watchFolder } from "./files";
 import { localPath } from "./ide/netlink";
 
 export const VAULT = join(HOME, "memory");
@@ -480,13 +480,15 @@ export class MemoryStore {
   private listen(): void {
     if (this.watcher || this.watchFailed || this.options.watch === false || !existsSync(this.dir)) return;
     try {
-      this.watcher = watch(this.dir, { recursive: true }, (_event, file) => this.heard(file ? String(file) : ""));
-      this.watcher.on("error", () => {
-        this.watcher?.close();
-        this.watcher = undefined;
-        this.watchFailed = true;
+      const watcher: FSWatcher = watchFolder(this.dir, { recursive: true }, (_event, file) => this.heard(file), (error) => {
+        if (this.watcher === watcher) this.watcher = undefined;
+        // A folder deleted (or moved away) is listened to again when it is back, and all of it is
+        // looked at then, as what changed meanwhile was not heard. One that cannot be heard is looked at instead.
+        this.scannedAt = 0;
+        if (error) this.watchFailed = true;
       });
-      this.watcher.unref?.();
+      this.watcher = watcher;
+      watcher.unref?.();
     } catch {
       this.watchFailed = true;
     }

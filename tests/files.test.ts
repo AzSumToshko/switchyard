@@ -6,10 +6,11 @@
 // resolves, so no computer is contacted even if a check were missing.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { access, accessSync, copyFileSync, exists, existsSync, LONGEST_PATH, programName, rmSync, which } from "../src/files";
+import { access, accessSync, copyFileSync, exists, existsSync, LONGEST_PATH, programName, rmSync, watchFolder, which } from "../src/files";
+import { Watcher } from "../src/ide/watch";
 import { localPath } from "../src/ide/netlink";
 import { localFolder, projectRoot } from "../src/roots";
 import { folderFor } from "../src/toolbox/serve";
@@ -112,10 +113,68 @@ describe("paths from untrusted text", () => {
   });
 });
 
+// On Windows, Bun's watcher of a folder that is then deleted repeats one event without end (about
+// 700 in 1.5 s, a core kept busy) and gives no "error". watchFolder closes it at the first such event.
+describe("watching a folder that is deleted", () => {
+  const until = async (done: () => boolean, ms: number) => {
+    for (const end = Date.now() + ms; !done() && Date.now() < end; ) await Bun.sleep(25);
+  };
+
+  for (const recursive of [true, false]) {
+    test(`the watcher closes and stays quiet${recursive ? ", watching inside folders too" : ""}`, async () => {
+      const base = mkdtempSync(join(tmpdir(), "sy-watch-"));
+      const folder = join(base, "watched");
+      mkdirSync(folder);
+      const files: string[] = [];
+      let ended = 0;
+      const watcher = watchFolder(folder, { recursive }, (_event, file) => files.push(file), () => ended++);
+      try {
+        writeFileSync(join(folder, "a.txt"), "a");
+        await until(() => files.length > 0, 2000);
+        expect(files).toContain("a.txt");
+        removeSync(folder, { recursive: true, force: true });
+        await until(() => ended > 0, 2000);
+        expect(ended).toBe(1);
+        const heard = files.length;
+        expect(heard).toBeLessThan(20);
+        // Nothing more is heard once it has ended.
+        await Bun.sleep(300);
+        expect(files.length).toBe(heard);
+        expect(ended).toBe(1);
+      } finally {
+        watcher.close();
+        removeSync(base, { recursive: true, force: true });
+      }
+    }, 10_000);
+  }
+
+  test("the editor is told to look at a deleted folder again, and stops watching it", async () => {
+    const base = mkdtempSync(join(tmpdir(), "sy-watch-"));
+    const root = join(base, "project");
+    mkdirSync(root);
+    const watcher = new Watcher();
+    try {
+      watcher.sync([root]);
+      const start = (await watcher.since(0, 0)).next;
+      removeSync(root, { recursive: true, force: true });
+      let news = await watcher.since(start, 2000);
+      for (const end = Date.now() + 2000; !news.events.some((event) => event.type === "fs" && !event.paths) && Date.now() < end; ) news = await watcher.since(start, 200);
+      expect(news.events).toContainEqual({ seq: expect.any(Number), type: "fs", root });
+      // One event for the folder, not one per repeat.
+      await Bun.sleep(300);
+      expect((await watcher.since(start, 0)).events.length).toBeLessThan(5);
+    } finally {
+      watcher.stop();
+      removeSync(base, { recursive: true, force: true });
+    }
+  }, 10_000);
+});
+
 // Every file of src/ takes these functions from src/files.ts. A new import straight from node:fs
-// would bring the crash back, so it fails here.
+// would bring the crash back, so it fails here. fs.watch is taken as watchFolder, which closes the
+// watcher of a deleted folder that would otherwise keep a core busy.
 test("no file of src/ uses the unguarded functions", () => {
-  const GUARDED = new Set(["existsSync", "accessSync", "rmSync", "copyFileSync", "exists", "access"]);
+  const GUARDED = new Set(["existsSync", "accessSync", "rmSync", "copyFileSync", "exists", "access", "watch"]);
   const wrong: string[] = [];
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []));
   const files = walk(SRC);

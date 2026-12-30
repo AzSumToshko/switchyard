@@ -1,7 +1,8 @@
 // What changes in the open folders, told to the editor as it happens: an agent writes a file,
 // git moves to another branch, a build makes a folder. The editor asks "what is new since
 // number N" and is answered at once, or as soon as something is.
-import { watch, type FSWatcher } from "node:fs";
+import type { FSWatcher } from "node:fs";
+import { watchFolder } from "../files";
 import { EXCLUDED, SAVE_TEMP } from "./files";
 
 export interface IdeEvent {
@@ -59,11 +60,15 @@ export class Watcher {
     for (const root of roots) {
       if (this.watchers.has(root)) continue;
       try {
-        const watcher = watch(root, { recursive: true }, (_event, file) => this.saw(root, typeof file === "string" ? file : ""));
-        // A folder that is deleted while open ends its watcher; that is not a fault of the daemon's.
-        watcher.on("error", () => {
-          watcher.close();
+        // A folder that is deleted or renamed while open ends its watcher; that is not a fault of
+        // the daemon's. The editor is told to look at the whole folder again, and finds it gone.
+        const watcher = watchFolder(root, { recursive: true }, (_event, file) => this.saw(root, file), () => {
+          if (this.watchers.get(root) !== watcher) return;
           this.watchers.delete(root);
+          clearTimeout(this.pending.get(root)?.timer);
+          this.pending.delete(root);
+          this.push({ type: "fs", root });
+          this.onChange(root);
         });
         this.watchers.set(root, watcher);
       } catch {
