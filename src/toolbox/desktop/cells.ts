@@ -31,7 +31,12 @@ export function excelMain(window: WindowInfo, all: WindowInfo[]): WindowInfo | u
     if (at.cls === EXCEL.main) return at;
     at = at.owner ? all.find((one) => one.hwnd === at!.owner) : undefined;
   }
-  return undefined;
+  // Excel hangs some dialogs (New Name, Name Manager) from a hidden main window of its own, which
+  // is not listed: then the program's main window that the dialog keeps from taking input stands
+  // for it, or else its first one, so that the dialog is judged as Excel's all the same.
+  if (window.owner === undefined) return undefined;
+  const mains = all.filter((one) => one.pid === window.pid && one.cls === EXCEL.main);
+  return mains.find((one) => one.disabled) ?? mains[0];
 }
 
 /**
@@ -121,6 +126,64 @@ export function keepsReady(codes: number[]): boolean {
   if (codes.includes(0x12)) return false;
   const rest = codes.filter((key) => !MODIFIER.has(key));
   return rest.length === 1 && (rest[0] === ENTER || rest[0] === TAB || rest[0] === ESC || MOVING.has(rest[0]!));
+}
+
+// ---- what the cell holds between the keys of one borrow ----
+
+/**
+ * What the daemon expects of Excel's cell editing at a point of a key list, from the keys since the
+ * last look that agreed: no cell being edited, one holding exactly `text` with the caret at its end
+ * (typed straight, or as last read), or not known (f2, a caret key, a shortcut, a click). Expecting
+ * is only planning: before each key that may enter the cell the helper checks it (a look with
+ * `want`), and the daemon judges whatever it reads instead.
+ */
+export type Expected = { kind: "ready" } | { kind: "editing"; text: string } | { kind: "unknown" };
+
+/** A cell's text that Excel takes as a formula, where arrows and tab may point at cells or take autocomplete's choice instead of entering it. */
+const formulaLike = (text: string) => /^\s*[=+\-@]/.test(text);
+
+/** What a look should see where `expected` holds; undefined where nothing is expected. */
+export function wanted(expected: Expected): { cls: string[]; text?: string } | undefined {
+  if (expected.kind === "ready") return { cls: [EXCEL.grid] };
+  if (expected.kind === "editing") return { cls: [...EXCEL.editors], text: expected.text };
+  return undefined;
+}
+
+/** What a look that was judged tells to expect next. */
+export function expectedOf(state: CellState): Expected {
+  return state.kind === "ready" ? state : state.kind === "editing" ? { kind: "editing", text: state.text } : { kind: "unknown" };
+}
+
+const [LEFT, UP, RIGHT, DOWN] = [0x25, 0x26, 0x27, 0x28];
+
+/**
+ * What to expect after text typed, or a key pressed (`codes`, with the character it types on a US
+ * keyboard, `char`), or a click (neither). Only what Excel surely does is expected; anything else
+ * is not known, and the next key that may enter the cell then waits for a look the daemon judges.
+ */
+export function expectAfter(expected: Expected, unit: { text?: string; codes?: number[]; char?: string }): Expected {
+  const typing = unit.text ?? (unit.codes && types(unit.codes) ? unit.char : undefined);
+  if (typing !== undefined) return expected.kind === "ready" ? { kind: "editing", text: typing } : expected.kind === "editing" ? { kind: "editing", text: expected.text + typing } : expected;
+  const codes = unit.codes;
+  if (!codes) return { kind: "unknown" };
+  const rest = codes.filter((key) => !MODIFIER.has(key));
+  const ctrl = codes.includes(0x11), alt = codes.includes(0x12), shift = codes.includes(0x10);
+  const key = rest.length === 1 ? rest[0]! : undefined;
+  if (ctrl || alt || key === undefined) return expected.kind === "ready" && keepsReady(codes) ? expected : { kind: "unknown" };
+  if (expected.kind === "ready") {
+    // Backspace on a cell empties it and opens it; delete empties it and leaves it closed.
+    if (key === BACKSPACE && !shift) return { kind: "editing", text: "" };
+    return keepsReady(codes) || key === DELETE ? expected : { kind: "unknown" };
+  }
+  if (expected.kind === "unknown") return expected;
+  const text = expected.text;
+  if (key === BACKSPACE && !shift) return { kind: "editing", text: [...text].slice(0, -1).join("") };
+  if (key === DELETE && !shift) return expected;
+  // A formula keeps its cell open where autocomplete's list, or pointing at cells, takes the key.
+  if (key === ESC) return formulaLike(text) ? { kind: "unknown" } : { kind: "ready" };
+  if (key === ENTER) return { kind: "ready" };
+  if ((key === TAB || (!shift && [LEFT, UP, RIGHT, DOWN].includes(key))) && !formulaLike(text)) return { kind: "ready" };
+  return { kind: "unknown" };
 }
 
 // ---- features that change cells without editing one ----

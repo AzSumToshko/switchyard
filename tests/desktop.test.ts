@@ -12,6 +12,7 @@ import { chord, chords, isClose, opensCode, opensMenu, pastes, spreadsheetEntrie
 import { FILE_DIALOG_TITLES, OFFICE_CODE_WORDS, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { refuseOnClipboard } from "../src/toolbox/misc";
 import INPUT_SOURCE from "../src/toolbox/desktop/helper/input.cs.txt" with { type: "text" };
+import UIA_SOURCE from "../src/toolbox/desktop/helper/uia.cs.txt" with { type: "text" };
 import WINDOWS_SOURCE from "../src/toolbox/desktop/helper/windows.cs.txt" with { type: "text" };
 import { BackendError, type BorrowStep, type DesktopBackend, type Look, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
 import { DesktopService, PASTE_WORDS, pickApp, pickWindow, placed, refuseReachingKeys, windowId } from "../src/toolbox/desktop/service";
@@ -345,34 +346,57 @@ test("windows and programs are found by what an agent knows of them", () => {
  * one being edited with its caret. Keys, text and clicks from a borrow change it as Excel does: typing
  * starts an entry, f2 and ctrl+' open the cell with its text (ctrl+' the text of the cell above), and
  * the arrows move the caret while editing; enter, tab and a click enter it, Esc drops it. Formula
- * AutoComplete's tab finishes a name that WEBSERVICE starts and leaves the cell open. A look sees the
- * grid, or the cell's editor with its text; `seen` changes what it sees.
+ * AutoComplete's tab finishes a name that WEBSERVICE starts and leaves the cell open; AutoComplete
+ * of plain text finishes it as one of `column` (selected, so the next letter or backspace drops
+ * that). AutoSum opens the cell with =SUM( ) of the cell above, its argument selected, and Paste
+ * puts the clipboard in place of a selection. A look sees what Excel 16 shows to UI Automation
+ * (18/1.1): the grid, or the cell's editor, neither with text; the text being edited is read only
+ * from the formula bar (its child XLFormulaBarEditor, read as the bar's). `seen` changes what it sees.
  */
 class Sheet {
   cells = new Map<string, string>();
   at = "A2";
-  edit: { text: string; caret: number; typed: boolean } | undefined;
+  edit: { text: string; caret: number; typed: boolean; completion?: string; selected?: [number, number] } | undefined;
+  /** Plain text in the column, which AutoComplete offers. */
+  column: string[] = [];
   clip = "";
   /** A dialog that a key opened, by its handle, and whether it keeps the sheet from taking input. */
   dialog: { hwnd: number; modal: boolean } | undefined;
   opens: { codes: number[]; hwnd: number; modal: boolean } | undefined;
   seen: ((look: Look) => Look) | undefined;
-  private go(right: number, down: number): void {
+  /** The column a row of tabs began in: enter goes back to it, a row down, as Excel does. */
+  private tabFrom: string | undefined;
+  private go(right: number, down: number, tab = false): void {
     const [, col, row] = /^([A-Z])(\d+)$/.exec(this.at)!;
-    this.at = `${String.fromCharCode(Math.max(65, col!.charCodeAt(0) + right))}${Math.max(1, Number(row) + down)}`;
+    const back = !tab && right === 0 && down === 1 && this.tabFrom;
+    this.tabFrom = tab ? (this.tabFrom ?? col) : undefined;
+    this.at = `${back || String.fromCharCode(Math.max(65, col!.charCodeAt(0) + right))}${Math.max(1, Number(row) + down)}`;
   }
   private open(text: string, typed: boolean): void {
     this.edit = { text, caret: text.length, typed };
   }
   enter(): void {
-    if (this.edit) this.cells.set(this.at, this.edit.text);
+    if (this.edit) this.cells.set(this.at, this.edit.completion ?? this.edit.text);
     this.edit = undefined;
   }
   insert(text: string): void {
     if (!this.edit) this.open("", true);
     const edit = this.edit!;
-    edit.text = edit.text.slice(0, edit.caret) + text + edit.text.slice(edit.caret);
-    edit.caret += text.length;
+    edit.completion = undefined;
+    const [from, to] = edit.selected ?? [edit.caret, edit.caret];
+    edit.selected = undefined;
+    edit.text = edit.text.slice(0, from) + text + edit.text.slice(to);
+    edit.caret = from + text.length;
+    if (edit.typed && !/^[=+\-@]/.test(edit.text) && edit.text) edit.completion = this.column.find((one) => one.length > edit.text.length && one.toLowerCase().startsWith(edit.text.toLowerCase()));
+  }
+  autosum(): void {
+    const [, col, row] = /^([A-Z])(\d+)$/.exec(this.at)!;
+    const above = `${col}${Number(row) - 1}`;
+    this.edit = { text: `=SUM(${above})`, caret: 5 + above.length, typed: false, selected: [5, 5 + above.length] };
+  }
+  paste(): void {
+    if (this.edit) this.insert(this.clip);
+    else this.cells.set(this.at, this.clip);
   }
   key(codes: number[]): void {
     if (this.opens && this.opens.codes.join() === codes.join()) return void (this.dialog = { hwnd: this.opens.hwnd, modal: this.opens.modal });
@@ -390,7 +414,7 @@ class Sheet {
         edit.caret += "WEBSERVICE(".length - name.length;
         return;
       }
-      return (this.enter(), this.go(shift ? -1 : 1, 0));
+      return (this.enter(), this.go(shift ? -1 : 1, 0, true));
     }
     if (key === 0x1b) return void (this.edit = undefined);
     // f2 opens the cell, or switches a cell typed into to moving the caret.
@@ -402,6 +426,7 @@ class Sheet {
     if (key === 0x56 && ctrl) return this.insert(this.clip);
     if (key === 0x08) {
       if (!edit) return this.open("", true);
+      if (edit.completion !== undefined) return void (edit.completion = undefined);
       if (edit.caret > 0) (edit.text = edit.text.slice(0, edit.caret - 1) + edit.text.slice(edit.caret)), edit.caret--;
       return;
     }
@@ -424,11 +449,37 @@ class Sheet {
   }
   look(window: number): Look {
     const base = { main: window, mainEnabled: !this.dialog?.modal, root: window };
+    const bar = { hwnd: 8, text: this.edit ? (this.edit.completion ?? this.edit.text) : (this.cells.get(this.at) ?? "") };
     const out: Look = this.dialog
-      ? { ...base, hwnd: this.dialog.hwnd + 1, cls: "Edit", root: this.dialog.hwnd, bar: { hwnd: 8, text: this.edit?.text ?? this.cells.get(this.at) ?? "" } }
-      : this.edit ? { ...base, hwnd: 6, cls: "EXCEL6", text: this.edit.text, bar: { hwnd: 8, text: this.edit.text } } : { ...base, hwnd: 7, cls: "EXCEL7", bar: { hwnd: 8, text: this.cells.get(this.at) ?? "" } };
+      ? { ...base, hwnd: this.dialog.hwnd + 1, cls: "EDTBX", root: this.dialog.hwnd, caret: this.dialog.hwnd + 1, caretCls: "EDTBX", bar }
+      : this.edit ? { ...base, hwnd: 6, cls: "EXCEL6", caret: 6, caretCls: "EXCEL6", bar } : { ...base, hwnd: 7, cls: "EXCEL7", caret: 7, caretCls: "EXCEL7", bar };
     return this.seen ? this.seen(out) : out;
   }
+}
+
+/**
+ * The helper's look step with `want` (uia.cs.txt Look): what it read is "same" when the focused
+ * control's class is one asked for and, with a text asked for, the text read (the focused control's,
+ * else the bar's, each only when read whole) is that text.
+ */
+function sameAs(look: Look, want: { cls: string[]; text?: string }): boolean {
+  const read = look.text !== undefined && look.length === undefined ? look.text : look.bar?.text !== undefined && look.bar.length === undefined ? look.bar.text : undefined;
+  return look.cls !== undefined && want.cls.includes(look.cls) && (want.text === undefined || read === want.text);
+}
+
+/** A field of a dialog being typed into, with its caret: keys and text go there, as Windows' edit controls take them. */
+function editField(field: Node, caret: number, codes: number[] | undefined, text: string | undefined): number {
+  const value = field.value ?? "";
+  if (text !== undefined) return (field.value = value.slice(0, caret) + text + value.slice(caret)), caret + text.length;
+  const key = codes!.filter((one) => one !== 0x10)[0];
+  if (key === 0x24) return 0;
+  if (key === 0x23) return value.length;
+  if (key === 0x25) return Math.max(0, caret - 1);
+  if (key === 0x27) return Math.min(value.length, caret + 1);
+  if (key === 0x2e) return (field.value = value.slice(0, caret) + value.slice(caret + 1)), caret;
+  if (key === 0x08) return caret ? ((field.value = value.slice(0, caret - 1) + value.slice(caret)), caret - 1) : 0;
+  const typed = typedText([codes!]);
+  return typed === "\n" ? caret : editField(field, caret, undefined, typed);
 }
 
 class Fake implements DesktopBackend {
@@ -441,8 +492,10 @@ class Fake implements DesktopBackend {
   busy = 0;
   /** An Excel sheet behind the windows, when a test needs one; without, a look sees the grid. */
   sheet: Sheet | undefined;
-  /** Gives no looks, as a helper that cannot read the keyboard. */
+  /** Its looks read nothing, as a helper that cannot read the program's keyboard. */
   blind = false;
+  /** In a dialog of Excel's: the field that has the keyboard, by its node, and where its caret is. */
+  field: { id: string; caret: number } | undefined;
   screens = async () => [];
   windows = async () => this.windowList;
   user = async () => this.state;
@@ -451,10 +504,18 @@ class Fake implements DesktopBackend {
     if (!found) throw new BackendError("gone");
     return { window: found, items: structuredClone(this.nodes), truncated: false, ms: 1 };
   };
-  act = async (_window: number, element: string, doing: string) => {
+  act = async (_window: number, element: string, doing: string, options: { value?: string } = {}) => {
     if (element === "canvas") return { no: "no pattern for it" };
     this.did.push(`${doing} ${element}`);
-    if (this.sheet && doing === "double") this.sheet.key([0x71]);
+    if (doing === "set_value") {
+      const field = this.nodes.find((one) => one.id === element);
+      if (field) field.value = options.value ?? "";
+      return { did: "set" };
+    }
+    // Excel's AutoSum and Paste buttons, by UI Automation's invoke (18/1.2).
+    if (this.sheet && element === "autosum") this.sheet.autosum();
+    else if (this.sheet && element === "paste") this.sheet.paste();
+    else if (this.sheet && doing === "double") this.sheet.key([0x71]);
     else if (this.sheet && doing === "click") this.sheet.enter();
     this.nodes[2]!.name = "saved";
     return { did: "pressed" };
@@ -469,13 +530,31 @@ class Fake implements DesktopBackend {
     this.steps.push(steps);
     const looks: Look[] = [];
     for (const step of steps) {
+      const field = this.field && this.nodes.find((one) => one.id === this.field!.id);
+      if (field && this.field && (step.chord || step.text !== undefined)) {
+        // A dialog's field takes the keys; enter takes the dialog (its OK), Esc cancels it.
+        if (step.chord?.length === 1 && (step.chord[0] === 0x0d || step.chord[0] === 0x1b)) {
+          if (step.chord[0] === 0x0d) this.did.push(`accepted ${field.value ?? ""}`);
+          this.field = undefined;
+          if (this.sheet) this.sheet.dialog = undefined;
+          this.windowList = this.windowList.filter((one) => !one.owner);
+        } else this.field.caret = editField(field, this.field.caret, step.chord, step.text);
+        continue;
+      }
       if (step.chord) this.sheet?.key(step.chord);
       for (const char of step.text ?? "") {
         if (char === "\n" || char === "\t") this.sheet?.key([char === "\n" ? 0x0d : 0x09]);
         else this.sheet?.insert(char);
       }
       if (step.down === "left") this.sheet?.enter();
-      if (step.look !== undefined && !this.blind) looks.push(this.sheet ? this.sheet.look(window) : { hwnd: 7, cls: "EXCEL7", root: window, main: window, mainEnabled: true, bar: { hwnd: 8, text: "" } });
+      if (step.look !== undefined) {
+        // A window the keys closed (a dialog's OK) has no keyboard to read, as with the real helper.
+        const closed = !this.windowList.some((one) => one.hwnd === window);
+        const look: Look = this.blind || closed ? { hwnd: 0, main: window, mainEnabled: true, why: "the program's keyboard focus could not be read" } : this.sheet ? this.sheet.look(window) : { hwnd: 7, cls: "EXCEL7", root: window, main: window, mainEnabled: true, bar: { hwnd: 8, text: "" } };
+        if (!step.want) looks.push(look);
+        else if (sameAs(look, step.want)) looks.push({ ...look, same: true });
+        else return { ms: 40, pointerBack: true, frontBack: true, menu: [], looks: [...looks, look], cut: "look" };
+      }
     }
     return { ms: 40, pointerBack: true, frontBack: true, menu: [], looks };
   };
@@ -900,10 +979,10 @@ describe("windows no agent may read or work, and consoles", () => {
       const before = fake.steps.length;
       expect(await said(service.type(claude, { window: "w1", text: "1\t2\t3\n" }))).toBe("done");
       expect([sheet.cells.get("C2"), sheet.cells.get("D2"), sheet.cells.get("E2")]).toEqual(["1", "2", "3"]);
-      // Moving between cells with nothing being edited needs no look between the keys.
+      // One borrow for the row; moving between cells with nothing being edited needs no look between the keys.
       const moved = fake.steps.length;
       expect(await said(service.press(claude, { window: "w1", keys: ["down", "down", "right", "up", "enter", "tab"] }))).toBe("done");
-      expect([moved - before, fake.steps.length - moved]).toEqual([4, 1]);
+      expect([moved - before, fake.steps.length - moved]).toEqual([1, 1]);
     });
 
     test("what cannot be read while Excel may be editing is cancelled and refused", async () => {
@@ -914,9 +993,9 @@ describe("windows no agent may read or work, and consoles", () => {
       expect(await said(service.press(claude, { window: "w1", keys: ["4", "2", "enter"] }))).toContain("could not be read");
       expect([sheet.cells.size, sheet.edit, escaped()]).toEqual([0, undefined, true]);
       // A text read only in part is not judged by its part.
-      sheet.seen = (look) => (look.text === undefined ? look : { ...look, text: "1", length: 50_000, bar: { hwnd: 8, text: "1", length: 50_000 } });
+      sheet.seen = (look) => (look.cls === "EXCEL6" ? { ...look, bar: { hwnd: 8, text: "1", length: 50_000 } } : look);
       expect(await said(service.press(claude, { window: "w1", keys: ["1", "enter"] }))).toContain("could not be read");
-      // A helper that gives no look at all.
+      // A helper that cannot read the program's keyboard: nothing is pressed.
       sheet.seen = undefined;
       fake.blind = true;
       expect(await said(service.press(claude, { window: "w1", keys: ["1", "enter"] }))).toContain("could not be read");
@@ -937,6 +1016,134 @@ describe("windows no agent may read or work, and consoles", () => {
       fake.windowList.push(win(50, "Function Arguments", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1 }));
       fake.nodes.push(node("ok", "button", "OK", { can: ["invoke"], box: [110, 320, 60, 20] }));
       expect(await said(service.click(claude, { window: "w32", target: "OK" }))).toContain("reaches outside the workbook");
+    });
+
+    // Round 19: real Excel shows the text being edited only in the formula bar's child (18/1.1), and
+    // a key list is one borrow in which the helper checks the text before each key that may enter
+    // it (18/1.4).
+    test("data entry is one borrow: before each key that may enter a cell the helper checks the text the keys must have made", async () => {
+      const { fake, service, sheet, said } = excel();
+      const rows = Array.from({ length: 20 }, (_, row) => `${row}\t${row * 2}\t${row * 3}\n`).join("");
+      const before = fake.steps.length;
+      expect(await said(service.type(claude, { window: "w1", text: rows }))).toBe("done");
+      expect(fake.steps.length - before).toBe(1);
+      const steps = fake.steps.at(-1)!;
+      expect(steps[0]).toEqual({ look: "EXCEL<", want: { cls: ["EXCEL7"] } });
+      expect(steps.slice(1, 4)).toEqual([{ text: "0" }, { look: "EXCEL<", want: { cls: ["EXCEL6", "EXCEL<"], text: "0" } }, { chord: [0x09] }]);
+      expect(steps.filter((step) => step.want?.text !== undefined)).toHaveLength(60);
+      expect([sheet.cells.size, sheet.cells.get("A2"), sheet.cells.get("C21"), sheet.edit]).toEqual([60, "0", "57", undefined]);
+      // Plain words, a typo taken back with backspace, and a cell left open at the end of the call.
+      sheet.at = "E2";
+      expect(await said(service.type(claude, { window: "w1", text: "hello\n" }))).toBe("done");
+      expect(await said(service.press(claude, { window: "w1", keys: ["t", "e", "h", "backspace", "backspace", "h", "e", "enter"] }))).toBe("done");
+      expect(await said(service.type(claude, { window: "w1", text: "=SUM(A2:A21)" }))).toBe("done");
+      expect([sheet.cells.get("E2"), sheet.cells.get("E3"), sheet.edit?.text]).toEqual(["hello", "the", "=SUM(A2:A21)"]);
+      expect(await said(service.press(claude, { window: "w1", keys: "enter" }))).toBe("done");
+      // f2 then a fix: what f2 opened is not known, so the borrow stops before enter and the text is
+      // read and judged there; enter follows in a second borrow.
+      sheet.at = "E2";
+      const fixed = fake.steps.length;
+      expect(await said(service.press(claude, { window: "w1", keys: ["f2", "backspace", "backspace", "p", "enter"] }))).toBe("done");
+      expect([sheet.cells.get("E2"), fake.steps.length - fixed]).toEqual(["help", 2]);
+    });
+
+    test("where Excel makes other text than was typed the borrow stops, and that text is judged: AutoComplete of a word goes in, a reaching formula does not", async () => {
+      const { fake, service, sheet, said, escaped } = excel();
+      sheet.column = ["alpha", "webservice(B1) notes"];
+      const before = fake.steps.length;
+      expect(await said(service.type(claude, { window: "w1", text: "al\n" }))).toBe("done");
+      expect([sheet.cells.get("A2"), fake.steps.length - before]).toEqual(["alpha", 2]);
+      // Text that calls such a function is refused, as an "=" put in front of it later would make it reach out.
+      expect(await said(service.type(claude, { window: "w1", text: "web\n" }))).toContain("reaches outside the workbook");
+      expect([sheet.cells.get("A3"), sheet.edit, escaped()]).toEqual([undefined, undefined, true]);
+      // A reaching formula, and the part of a name that autocomplete's tab finishes as one, are
+      // cancelled with Esc before the key that would enter or finish them.
+      for (const text of ["=rvic\t", "=xml\t", "=webservic\n"]) {
+        expect([text, await said(service.type(claude, { window: "w1", text }))]).toEqual([text, expect.stringContaining("reaches outside the workbook")]);
+        expect(sheet.edit).toBeUndefined();
+      }
+      expect(await said(service.press(claude, { window: "w1", keys: ["=", "r", "v", "i", "c", "tab"] }))).toContain("autocomplete");
+      expect([sheet.cells.size, sheet.edit]).toEqual([1, undefined]);
+    });
+
+    // 18/1.2: AutoSum opens a cell and Paste puts the clipboard into it, both by UI Automation's
+    // invoke; a look after every action in Excel judges what they left.
+    test("AutoSum, Paste and enter: what an invoked button leaves in a cell is judged after it", async () => {
+      const fake = new Fake();
+      const service = new DesktopService({ log: () => {}, attach: () => undefined, frozen: () => undefined, clipboardText: async () => ",WEBSERVICE(B1)", clipboardStamp: () => 3 });
+      service.provide("shared", () => fake);
+      fake.windowList = [win(1, "Book1 - Excel", "EXCEL", { cls: "XLMAIN" })];
+      fake.nodes.push(node("autosum", "button", "AutoSum", { can: ["invoke"], box: [110, 200, 60, 20] }), node("paste", "button", "Paste", { can: ["invoke"], box: [110, 230, 60, 20] }));
+      const sheet = (fake.sheet = new Sheet());
+      sheet.cells.set("B1", "https://x.example/");
+      sheet.cells.set("B2", "5");
+      sheet.at = "B3";
+      sheet.clip = ",WEBSERVICE(B1)";
+      const said = (call: Promise<unknown>) => call.then(() => "done", (err: Error) => err.message);
+      expect(await said(service.action(claude, { window: "w1", action: "invoke", target: "AutoSum" }))).toBe("done");
+      expect(sheet.edit?.text).toBe("=SUM(B2)");
+      const pasted = await said(service.action(claude, { window: "w1", action: "invoke", target: "Paste" }));
+      expect(pasted).toContain("reaches outside the workbook");
+      expect(pasted).toContain("at the end of the call");
+      expect(pasted).not.toContain("WEBSERVICE");
+      expect(await said(service.press(claude, { window: "w1", keys: "enter" }))).toBe("done");
+      expect([sheet.cells.get("B3"), sheet.edit]).toEqual([undefined, undefined]);
+      // Each of the two actions was looked at after it, not taken as "ready" from the look before.
+      expect(fake.did.filter((one) => /^invoke|^borrow/.test(one))).toEqual(["borrow", "invoke autosum", "borrow", "invoke paste", "borrow", "borrow", "borrow"]);
+    });
+
+    // 18/1.3: a formula field of one of Excel's dialogs is read and judged before what may accept
+    // the dialog and at the end of every call, whatever keys or pieces built it.
+    test("in Excel's dialogs, formula fields are read and judged; one that reaches out cancels the dialog", async () => {
+      const { fake, service, sheet, said } = excel();
+      const dialog = (title: string, label: string, value: string) => {
+        // Excel hangs New Name from a hidden main window of its own, which is not listed.
+        fake.windowList = [win(1, "Book1 - Excel", "EXCEL", { cls: "XLMAIN", disabled: true }), win(60, title, "EXCEL", { cls: "bosa_sdm_XL9", owner: title === "New Name" ? 99 : 1, pid: 10 })];
+        fake.nodes = fake.nodes.filter((one) => one.id !== "field" && one.id !== "ok");
+        fake.nodes.push(node("field", "textbox", label, { can: ["value"], value, box: [110, 320, 60, 20] }), node("ok", "button", "OK", { can: ["invoke"], box: [110, 350, 60, 20] }));
+        sheet.dialog = { hwnd: 60, modal: true };
+        fake.field = { id: "field", caret: value.length };
+      };
+      const accepted = () => fake.did.filter((one) => one.startsWith("accepted") || one === "click ok");
+      // The review's two routes to =WEBSERVICE(B2) in Name Manager's "Refers to".
+      dialog("New Name", "Refers to:", "=probe!$D$3");
+      expect(await said(service.action(claude, { window: "w3c", action: "set_value", target: "Refers to:", value: "=zz(B2)" }))).toBe("done");
+      fake.field = { id: "field", caret: 0 };
+      const built = await said(service.press(claude, { window: "w3c", keys: ["home", "right", "delete", "delete", "w", "e", "b", "s", "e", "r", "v", "i", "c", "e"] }));
+      expect(built).toContain("Esc was pressed at the end of the call to cancel the dialog");
+      expect([fake.windowList.length, accepted()]).toEqual([1, []]);
+      dialog("New Name", "Refers to:", "");
+      expect(await said(service.type(claude, { window: "w3c", text: "webserv" }))).toBe("done");
+      expect(await said(service.type(claude, { window: "w3c", text: "ice(B2)" }))).toContain("reaches outside the workbook");
+      expect(accepted()).toEqual([]);
+      // Typed and accepted in one call: the field is judged before enter.
+      dialog("Data Validation", "Source:", "");
+      expect(await said(service.press(claude, { window: "w3c", keys: ["=", "w", "e", "b", "s", "e", "r", "v", "i", "c", "e", "shift+9", "a", "1", "shift+0", "enter"] }))).toContain("reaches outside the workbook");
+      dialog("New Formatting Rule", "Format values where this formula is true:", "=FILTERXML(A1,\"//a\")");
+      expect(await said(service.click(claude, { window: "w3c", target: "OK" }))).toContain("before it");
+      expect(accepted()).toEqual([]);
+      // An ordinary formula is taken; closing a dialog is never stopped by what it holds.
+      dialog("New Name", "Refers to:", "=probe!$D$3");
+      fake.field = { id: "field", caret: 11 };
+      expect(await said(service.press(claude, { window: "w3c", keys: ["backspace", "4", "enter"] }))).toBe("done");
+      expect(accepted()).toEqual(["accepted =probe!$D$4"]);
+      dialog("New Name", "Refers to:", '=WEBSERVICE("https://x.example/")');
+      fake.nodes.push(node("cancel", "button", "Cancel", { can: ["invoke"], box: [180, 350, 60, 20] }));
+      expect(await said(service.click(claude, { window: "w3c", target: "Cancel" }))).not.toContain("before it");
+    });
+
+    test("the helper reads the text Excel keeps in the formula bar's child, and a look that is not what was expected ends the borrow through its finally", () => {
+      const uia = String(UIA_SOURCE);
+      const look = uia.slice(uia.indexOf("public static Out Look("), uia.indexOf("static void Held("));
+      // The old reading took the formula bar window's own patterns only, which Excel 16 does not give it.
+      expect(look).toContain("GetFirstChildElement(Auto().ElementFromHandle(found))");
+      expect(look).toContain("Pattern<IUIAutomationTextPattern>(c, 10014)");
+      expect(look).toContain('return o.Set("same", true)');
+      const input = String(INPUT_SOURCE);
+      const borrow = input.slice(input.indexOf("public static object Borrow("), input.indexOf("static string Plain("));
+      expect(borrow).toContain('if (want != null && !seen.ContainsKey("same")) { cut = "look"; break; }');
+      expect(borrow.indexOf('cut = "look"')).toBeLessThan(borrow.indexOf("} finally {"));
+      expect(borrow).toContain('Set("looks", looks)');
     });
   });
 

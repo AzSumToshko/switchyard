@@ -139,8 +139,9 @@ namespace SwitchyardDesktop {
             string pick = step.Str("pick");
             if (pick != null) { string wrong = Pick(window, pick, popups, menu, begun, key); if (wrong != null) { cut = wrong; break; } }
             if (step.Has("sleep")) Thread.Sleep(Math.Min(1000, step.Int("sleep", 0)));
-            // What has the keyboard now, while the window is in front and its focus is set.
-            if (step.Has("look")) { Settle(window); looks.Add(Uia.Look(window, step.Str("look"))); }
+            // What has the keyboard now, while the window is in front and its focus is set. A look that
+            // is not what the daemon expected ("want") ends the borrow there, for the daemon to judge.
+            if (step.Has("look")) { IDictionary<string, object> want = step.Raw("want") as IDictionary<string, object>; if (want == null) Settle(window); Out seen = Uia.Look(window, step.Str("look"), want == null ? null : new Args(want)); looks.Add(seen); if (want != null && !seen.ContainsKey("same")) { cut = "look"; break; } }
           }
           // The window takes its input from its queue; leaving before it has would cut a click short.
           Settle(window);

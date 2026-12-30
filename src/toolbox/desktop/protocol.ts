@@ -119,6 +119,13 @@ export interface BorrowStep {
    * too (Excel's formula bar), "" none.
    */
   look?: string;
+  /**
+   * With `look`: what the daemon expects to see there, the focused control's class (one of `cls`)
+   * and, with `text`, the text read (the focused control's, else the bar's). The helper reads again
+   * for a moment until it is so; when it is not, the borrow ends there (Borrowed.cut "look") and
+   * the daemon judges what was read. Nothing else is decided in the helper.
+   */
+  want?: { cls: string[]; text?: string };
 }
 
 /**
@@ -141,11 +148,13 @@ export interface Look {
   bar?: { hwnd: number; text?: string; length?: number };
   /** Why nothing could be read. */
   why?: string;
+  /** It was what the step's `want` asked for. */
+  same?: boolean;
 }
 
 export interface Borrowed {
   ms: number;
-  /** Why it ended before its last step: the user took the mouse, or the agent was stopped. */
+  /** Why it ended before its last step: the user took the mouse, the agent was stopped, or "look": a look was not what its `want` asked for. */
   cut?: string | null;
   /** The entries of the menu, when `pick` read them. */
   menu?: string[];

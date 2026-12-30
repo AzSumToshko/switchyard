@@ -8,9 +8,9 @@ import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from ".
 import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
-import { editedReaches, pastedReaches, typedReaches } from "../extras/office";
-import { AUTOCORRECT_WORDS, CLOSE_WORDS, COLUMNS_WORDS, EXCEL, REPLACE_WORDS, cellReaches, cellState, completes, excelMain, keepsReady, mayEnter, opensReplace, type CellState } from "./cells";
-import { chords as readChords, isClose, opensMenu, pastes, spreadsheetEntries } from "./keys";
+import { editReaches, editedReaches, pastedReaches, typedReaches } from "../extras/office";
+import { AUTOCORRECT_WORDS, CLOSE_WORDS, COLUMNS_WORDS, EXCEL, REPLACE_WORDS, cellReaches, cellState, completes, excelMain, expectAfter, expectedOf, mayEnter, opensReplace, wanted, type CellState, type Expected } from "./cells";
+import { chords as readChords, isClose, opensMenu, pastes, spreadsheetEntries, typedText } from "./keys";
 import { isOffice, isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Look, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
@@ -68,15 +68,25 @@ export const CLIPBOARD_MOST = 1_000_000;
 const CELLISH = new Set(["row", "grid", "table", "columnheader", "header", "text", "document", "pane", "textbox", "group", "window", "status", "scrollbar"]);
 const commandLike = (item: Item | undefined) => Boolean(item && !CELLISH.has(item.role));
 
-/** Roles where a click may start editing text: the formula bar, the name box, a document. */
-const TEXTY = new Set(["textbox", "document", "combobox", "custom"]);
+/** A button that closes or cancels a dialog (Close, Cancel), which takes none of its fields. */
+const closes = (item: Item | undefined) => Boolean(item && item.role === "button" && CLOSE_WORDS.test(item.name.replace(/&/g, "").trim()));
 
-/** One piece of what goes into Excel by the keyboard: a key (`codes`) or text, and how to name it. */
+/**
+ * One piece of what goes into Excel by the keyboard: a key (`codes`, with the character it types on
+ * a US keyboard), text, or the click into a target (neither), with its steps and how to name it.
+ */
 interface ExcelUnit {
-  step: BorrowStep;
+  steps: BorrowStep[];
   codes?: number[];
+  text?: string;
   name: string;
 }
+
+/** Whether a piece may enter the cell being edited: a key that is not only typing, or a click. */
+const entersCell = (unit: ExcelUnit) => (unit.codes ? mayEnter(unit.codes) : unit.text === undefined);
+
+/** Roles of a dialog's controls whose text is read and judged: its fields. */
+const FIELDS = new Set(["textbox", "combobox", "document", "custom"]);
 
 /** A popup menu or list open in a window, whose entries a key may choose. */
 const menuOpen = (items: Item[]) => items.some((item) => item.popup && ["menu", "menuitem", "listitem", "list"].includes(item.role) && !has(item, "offscreen"));
@@ -640,7 +650,7 @@ export class DesktopService {
 
   // ---- the cell being edited, in Excel (cells.ts) ----
 
-  /** How long a look that saw no cell being edited stands for the next call, without looking again. */
+  /** How long a look stands for the next call, without looking again (cellNow). */
   private static READY_MS = 15_000;
 
   /** Notes what a look saw of an Excel window's cell editing. */
@@ -650,8 +660,9 @@ export class DesktopService {
   }
 
   /**
-   * What the cell editing in Excel is now: as the last look saw it, when that saw no cell being edited
-   * a moment ago and nothing since may have opened one (no action of an agent's that could, and no
+   * What the cell editing in Excel is now: as the last look saw it, when that was a moment ago, saw
+   * the sheet ready or a cell's text, and nothing has happened since (each action of an agent's in
+   * Excel drops what was seen before it, and only its own look after it says what it left; and no
    * input from the user); otherwise looked at, with the window in front for a moment (a borrow with
    * only a look), as a program's keyboard is set only then.
    */
@@ -659,7 +670,7 @@ export class DesktopService {
     const known = this.cells.get(main.hwnd);
     const age = known ? Date.now() - known.at : Infinity;
     // Only while nobody has touched the keyboard or mouse since: the user may have opened a cell.
-    if (!fresh && known?.state.kind === "ready" && age < DesktopService.READY_MS && ((await desktop.user().catch(() => undefined))?.idleMs ?? 0) >= age) return known.state;
+    if (!fresh && (known?.state.kind === "ready" || known?.state.kind === "editing") && age < DesktopService.READY_MS && ((await desktop.user().catch(() => undefined))?.idleMs ?? 0) >= age) return known.state;
     let looks: Look[] = [];
     try {
       looks = (await this.borrow(seat, desktop, window, [{ look: EXCEL.bar }], wait)).looks;
@@ -680,7 +691,8 @@ export class DesktopService {
     if (!cellReaches(state, completing)) return;
     let after: CellState | undefined;
     try {
-      after = this.noted(main, cellState((await this.borrow(seat, desktop, window, [{ chord: [0x1b] }, { look: EXCEL.bar }], wait)).looks.at(-1)));
+      // With Formula AutoComplete's list open, the first Esc only closes the list.
+      for (let tries = 0; tries < 3 && (!after || after.kind === "editing" || after.kind === "unknown"); tries++) after = this.noted(main, cellState((await this.borrow(seat, desktop, window, [{ chord: [0x1b] }, { look: EXCEL.bar }], wait)).looks.at(-1)));
     } catch {
       after = undefined;
     }
@@ -693,28 +705,70 @@ export class DesktopService {
    * In Excel, before a click, a menu entry or another action: a click elsewhere enters the cell
    * being edited, so it is judged first. Undefined outside Excel.
    */
-  private async beforeAct(seat: Seat, desktop: DesktopBackend, place: Place, wait: { until: number; ms: number }): Promise<{ main: WindowInfo; state: CellState } | undefined> {
+  private async beforeAct(seat: Seat, desktop: DesktopBackend, place: Place, wait: { until: number; ms: number }, options: { closing?: boolean } = {}): Promise<{ main: WindowInfo; state: CellState } | undefined> {
     const main = excelMain(place.window, place.all);
     if (!main) return undefined;
     const state = await this.cellNow(seat, desktop, place.window, main, wait);
+    // What was seen stands no longer once this call acts: only a look after the action says what it
+    // left (a button such as AutoSum opens a cell, and Paste puts the clipboard into it, 18/1.2).
+    this.cells.delete(main.hwnd);
     await this.judgeCell(seat, desktop, place.window, main, state, false, "before it", wait);
+    if (!options.closing) await this.judgeFields(seat, desktop, place.window, main, "before it", wait);
     return { main, state };
   }
 
   /**
    * In Excel, at the end of a call: the cell being edited is judged as the user would find it, with
-   * what autocomplete could finish. `looked` is what a look at the end of the call's last borrow
-   * saw; without one the cell is looked at again, unless no cell was being edited before and the
-   * action cannot have opened one (`quiet`).
+   * what autocomplete could finish, and so are the fields of the dialog the call worked in.
+   * `looked` is what a look at the end of the call's last borrow saw; without one the cell is
+   * looked at again, after every action: a click, an invoked button, a menu entry or a paste may
+   * have opened a cell or put text into it (18/1.2).
    */
-  private async afterAct(seat: Seat, desktop: DesktopBackend, window: WindowInfo, before: { main: WindowInfo; state: CellState } | undefined, wait: { until: number; ms: number }, how: { looked?: Look; quiet?: boolean } = {}): Promise<void> {
+  private async afterAct(seat: Seat, desktop: DesktopBackend, window: WindowInfo, before: { main: WindowInfo; state: CellState } | undefined, wait: { until: number; ms: number }, how: { looked?: Look } = {}): Promise<void> {
     if (!before) return;
     const { main } = before;
-    let state: CellState;
-    if (how.looked) state = this.noted(main, cellState(how.looked));
-    else if (how.quiet && before.state.kind === "ready") state = this.noted(main, before.state);
-    else state = await this.cellNow(seat, desktop, window, main, wait, true);
+    let state = how.looked ? this.noted(main, cellState(how.looked)) : await this.cellNow(seat, desktop, window, main, wait, true);
+    // A dialog the call closed (its OK) can no longer be looked in: the keyboard is back in the
+    // window it belonged to, so that is where the cell is read.
+    if (window.hwnd !== main.hwnd && state.kind === "unknown" && !(await desktop.windows()).some((one) => one.hwnd === window.hwnd)) {
+      window = main;
+      state = await this.cellNow(seat, desktop, main, main, wait, true);
+    }
     await this.judgeCell(seat, desktop, window, main, state, true, "at the end of the call", wait);
+    await this.judgeFields(seat, desktop, window, main, "at the end of the call", wait);
+  }
+
+  /**
+   * In one of Excel's dialogs (Name Manager's "Refers to", a validation or formatting rule's
+   * formula, Insert Function's arguments): its fields' text, read through UI Automation, judged as
+   * a formula is (editReaches), before what may accept the dialog and at the end of every call. A
+   * field that reaches outside the workbook, or one that could not be read whole, makes Esc be
+   * pressed in the dialog, which cancels it, and the call refused. Nothing in the main window.
+   */
+  private async judgeFields(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, where: string, wait: { until: number; ms: number }): Promise<void> {
+    if (window.hwnd === main.hwnd) return;
+    let items: Item[] | undefined;
+    try {
+      items = (await this.read(seat, desktop, window)).items;
+    } catch (err) {
+      // Closed by what was done (its OK): its fields were judged before that.
+      if (err instanceof BackendError && err.code === "gone") return;
+      items = undefined;
+    }
+    const bad = !items ? "could not be read" : items.some((item) => FIELDS.has(item.role) && item.value !== undefined && ((item.length ?? 0) > item.value.length || editReaches(item.value, true))) ? "reaches" : undefined;
+    if (!bad) return;
+    let left = " Esc could not be pressed, or did not close it, so the dialog may still be open: the user should cancel it.";
+    try {
+      // A dropdown open in the dialog takes the first Esc.
+      for (let tries = 0; tries < 2 && left; tries++) {
+        await this.borrow(seat, desktop, window, [{ chord: [0x1b] }], wait);
+        if (!(await desktop.windows()).some((one) => one.hwnd === window.hwnd)) left = "";
+      }
+    } catch {
+      // said in `left`
+    }
+    if (bad === "reaches") throw new ToolError(`A field of ${quote(window.title || window.process, 60)} in ${window.process} held a formula that reaches outside the workbook (the web, another program, code or a file), or the start of one, so Esc was pressed ${where} to cancel the dialog: nothing of it was taken.${left} Formulas like that are written by the user, not by agents; for names, validation and formatting rules use the excel tool.`);
+    throw new ToolError(`The fields of ${quote(window.title || window.process, 60)} in ${window.process} could not be read, so Esc was pressed ${where} to cancel the dialog.${left} Try again, or use the excel tool.`);
   }
 
   private mayAct(seat: Seat, desktop: DesktopBackend, { window, all, item }: Place & { item?: Item }): void {
@@ -773,7 +827,7 @@ export class DesktopService {
   }
 
   /** Real input: one agent at a time, only while the user is still, and everything is put back. */
-  private async borrow(seat: Seat, desktop: DesktopBackend, window: WindowInfo, steps: BorrowStep[], wait: { until: number; ms: number }, at?: Point): Promise<{ note: string; menu: string[]; looks: Look[] }> {
+  private async borrow(seat: Seat, desktop: DesktopBackend, window: WindowInfo, steps: BorrowStep[], wait: { until: number; ms: number }, at?: Point): Promise<{ note: string; menu: string[]; looks: Look[]; differed: boolean }> {
     const signal = seat.abort.signal;
     for (;;) {
       await this.userLeaves(seat, desktop, window, wait, { at, borrowing: true });
@@ -796,8 +850,10 @@ export class DesktopService {
       if (done.cut === "no menu") throw new ToolError("The right click opened no menu that can be read. desktop_screenshot shows what is there.");
       if (done.cut?.startsWith("not in the menu")) throw new ToolError(`${done.cut.replace("not in the menu: ", "The menu has no ")}. It has: ${(done.menu ?? []).join(", ") || "nothing readable"}.`);
       if (done.cut === "focus moved to another window") throw new ToolError("Stopped: another window came to the front, so nothing more was pressed or typed (it would have landed there). Look at the windows before you go on.");
-      if (done.cut) throw new ToolError(`Broken off: ${done.cut} in the middle of it. Look at the window before you go on.`);
-      return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [], looks: done.looks ?? [] };
+      // A look that was not what the daemon expected ended it there: the caller judges what it saw.
+      const differed = done.cut === "look";
+      if (done.cut && !differed) throw new ToolError(`Broken off: ${done.cut} in the middle of it. Look at the window before you go on.`);
+      return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [], looks: done.looks ?? [], differed };
     }
   }
 
@@ -1000,8 +1056,8 @@ export class DesktopService {
       this.refuseRewrite(spot, { names: chosen, item });
       // A click on a cell cannot paste; a choice from a menu, the ribbon or a list may.
       await this.refusePaste(desktop, spot, { surely: chosen.some(pasteNamed) || (commandLike(item) && pasteNamed(item?.name)), maybe: args.choose !== undefined || Boolean(item?.popup) || commandLike(item) || (!item && menuOpen(spot.items)) });
-      // In Excel a click elsewhere enters the cell being edited.
-      const excel = await this.beforeAct(seat, desktop, spot, wait);
+      // In Excel a click elsewhere enters the cell being edited. Closing a dialog takes none of its fields.
+      const excel = await this.beforeAct(seat, desktop, spot, wait, { closing: closes(item) });
       this.menuLeft.delete(spot.window.hwnd);
       if (item && button === "left" && !args.real) {
         const at = byPoint ? spot.point : centre(item.box);
@@ -1009,7 +1065,7 @@ export class DesktopService {
         await this.point(seat, desktop, at, spot.window, { ripple: true });
         const acted = await desktop.act(spot.window.hwnd, item.id, args.double ? "double" : "click");
         if (acted.did) {
-          await this.afterAct(seat, desktop, spot.window, excel, wait, { quiet: !args.double && !TEXTY.has(item.role) });
+          await this.afterAct(seat, desktop, spot.window, excel, wait);
           return this.after(seat, desktop, spot, spot.items, `${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line(item, 40)}${byPoint ? " (the control at that point)" : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
         }
       }
@@ -1076,8 +1132,8 @@ export class DesktopService {
         // cell, so the cell is judged before it. Select-all and delete would empty the whole sheet,
         // so only a text field (the formula bar, the name box) is cleared first.
         const first: BorrowStep[] = [...(item ? await this.focusSteps(seat, desktop, spot, item) : []), ...(clear && item?.role === "textbox" ? [{ chord: [0x11, 0x41] }, { chord: [0x2e] }] : [])];
-        const units: ExcelUnit[] = args.text.replace(/\r\n/g, "\n").split(/([\n\t])/).filter(Boolean).map((piece) => (piece === "\n" || piece === "\t" ? { step: { chord: [piece === "\n" ? 0x0d : 0x09] }, codes: [piece === "\n" ? 0x0d : 0x09], name: piece === "\n" ? "a line break (enter)" : "a tab" } : { step: { text: piece }, name: "text" }));
-        if (args.submit) units.push({ step: { chord: [0x0d] }, codes: [0x0d], name: "enter" });
+        const units: ExcelUnit[] = args.text.replace(/\r\n/g, "\n").split(/([\n\t])/).filter(Boolean).map((piece) => (piece === "\n" || piece === "\t" ? { steps: [{ chord: [piece === "\n" ? 0x0d : 0x09] }], codes: [piece === "\n" ? 0x0d : 0x09], name: piece === "\n" ? "a line break (enter)" : "a tab" } : { steps: [{ text: piece }], text: piece, name: "text" }));
+        if (args.submit) units.push({ steps: [{ chord: [0x0d] }], codes: [0x0d], name: "enter" });
         const note = await this.inExcel(seat, desktop, spot, main, units, first, wait);
         return this.after(seat, desktop, spot, spot.items, `Typed ${what} into ${label}${enter.length ? " and pressed enter" : ""}${note}.`);
       }
@@ -1111,46 +1167,109 @@ export class DesktopService {
   }
 
   /**
-   * Keys and text in an Excel window, run in pieces (cells.ts): before each key that may enter the
-   * cell being edited, the keys so far are pressed and the window looked at, and the cell is judged
-   * as it is then; at the end it is judged again, with what autocomplete could finish. A key list
-   * meant for the sheet stops where the keyboard went to another window of Excel (a dialog the keys
-   * opened): what follows would land there. Says how the pointer and keyboard were borrowed.
+   * Keys and text in Excel's sheet, in one borrow where it can be (cells.ts): before each key that
+   * may enter the cell being edited (and first of all, before anything is pressed) a look reads what
+   * has the keyboard and the cell's text, and the helper goes on only when it is what the keys so
+   * far must have made (Expected). Where it is not, or where that cannot be told (after f2, a caret
+   * key, a shortcut, a click), the borrow ends at that look and the daemon judges what was read, as
+   * the excel tool judges a formula: text that reaches outside the workbook is cancelled with Esc
+   * and the call refused; otherwise the rest goes on from there in another borrow. Text expected to
+   * reach out is never let through by the helper: its look ends the borrow for the daemon to judge.
+   * At the end the cell is judged again, with what autocomplete could finish. Keys meant for the
+   * sheet stop where the keyboard went to another window of Excel (a dialog the keys opened). In one
+   * of Excel's dialogs, see inExcelDialog. Says how the pointer and keyboard were borrowed.
    */
   private async inExcel(seat: Seat, desktop: DesktopBackend, spot: Spot, main: WindowInfo, units: ExcelUnit[], first: BorrowStep[], wait: { until: number; ms: number }): Promise<string> {
-    const inMain = spot.window.hwnd === main.hwnd;
-    let state = await this.cellNow(seat, desktop, spot.window, main, wait);
-    if (inMain && state.kind === "dialog") throw new ToolError(`In ${spot.window.process} the keyboard is in another of its windows (${windowId(state.hwnd)}), so keys meant for the sheet would land there. Work in that window by naming it, or close it first.`);
-    // A click into the target enters the cell being edited, as any click elsewhere does.
-    if (first.length) await this.judgeCell(seat, desktop, spot.window, main, state, false, "before the click into the target", wait);
-    let steps = [...first];
-    let pending = first.length > 0;
-    let ready = state.kind === "ready" && !pending;
+    const all: ExcelUnit[] = [...(first.length ? [{ steps: first, name: "the click into the target" }] : []), ...units];
+    // Only a look taken after the keys says what they left (cellNow).
+    this.cells.delete(main.hwnd);
+    if (spot.window.hwnd !== main.hwnd) return this.inExcelDialog(seat, desktop, spot, main, all, wait);
     const notes: string[] = [];
+    // The first look of every borrow checks this before anything is pressed; at first, that no cell is being edited.
+    let expected: Expected = { kind: "ready" };
+    let at = 0;
+    for (let round = 0; ; round++) {
+      if (round > all.length + 8) throw new ToolError(`What ${spot.window.process} showed kept changing between the keys, so they were stopped${at ? ` after ${at} of ${all.length}` : " before the first"}. Look at the window before you go on.`);
+      const steps: BorrowStep[] = [];
+      /** For each look in `steps`, the piece it stands before (all.length: the end). */
+      const marks: number[] = [];
+      let plan = expected;
+      let index = at;
+      let open = true;
+      let synced = false;
+      for (; index < all.length; index++) {
+        const unit = all[index]!;
+        const enters = entersCell(unit);
+        if (index === at || (enters && plan.kind !== "ready")) {
+          // A look the helper checks; or, where nothing can be expected, or what is expected would be
+          // refused, one that ends the borrow for the daemon to judge what is really there.
+          const want = wanted(plan);
+          const refused = plan.kind === "editing" && enters && cellReaches({ kind: "editing", text: plan.text }, Boolean(unit.codes && completes(unit.codes)));
+          marks.push(index);
+          if (!want || refused) {
+            steps.push({ look: EXCEL.bar });
+            open = false;
+            break;
+          }
+          steps.push({ look: EXCEL.bar, want });
+          synced = true;
+        }
+        if (unit.codes && !synced && steps.length) steps.push({ sleep: 25 });
+        steps.push(...unit.steps);
+        synced = false;
+        plan = expectAfter(plan, { text: unit.text, codes: unit.codes, char: unit.codes ? typedText([unit.codes]) : undefined });
+      }
+      if (open) {
+        marks.push(all.length);
+        steps.push({ look: EXCEL.bar });
+      }
+      const done = await this.borrow(seat, desktop, spot.window, steps, wait, spot.point);
+      if (done.note) notes.push(done.note);
+      const look = done.looks.at(-1);
+      const stop = marks[Math.max(0, done.looks.length - 1)] ?? at;
+      const state = this.noted(main, cellState(look));
+      if (stop >= all.length) {
+        await this.afterAct(seat, desktop, spot.window, { main, state }, wait, { looked: look });
+        break;
+      }
+      const unit = all[stop]!;
+      const where = `before ${unit.name}${stop ? " (what came before it was done)" : ""}`;
+      await this.judgeCell(seat, desktop, spot.window, main, state, Boolean(unit.codes && completes(unit.codes)), where, wait);
+      if (state.kind === "dialog") throw new ToolError(stop ? `Stopped ${where}: it opened another window of ${spot.window.process} (${windowId(state.hwnd)}), and the rest would have landed there. Look at it, then go on in a new call.` : `In ${spot.window.process} the keyboard is in another of its windows (${windowId(state.hwnd)}), so keys meant for the sheet would land there. Work in that window by naming it, or close it first.`);
+      expected = expectedOf(state);
+      at = stop;
+    }
+    return notes.length > 1 ? ` (borrowed the pointer and keyboard ${notes.length} times, to look at the cell between keys)` : notes[0] ?? "";
+  }
+
+  /**
+   * Keys and text in one of Excel's dialogs, where they go to its fields: before each key that may
+   * accept the dialog or leave a field (enter, tab, a shortcut, a click), what came before is pressed
+   * and the dialog's fields are read and judged (judgeFields), with the cell that may be edited
+   * under it (the formula bar, as Insert Function keeps one open); and again at the end.
+   */
+  private async inExcelDialog(seat: Seat, desktop: DesktopBackend, spot: Spot, main: WindowInfo, all: ExcelUnit[], wait: { until: number; ms: number }): Promise<string> {
+    const notes: string[] = [];
+    let steps: BorrowStep[] = [];
     const flush = async (): Promise<Look | undefined> => {
       const done = await this.borrow(seat, desktop, spot.window, [...steps, { look: EXCEL.bar }], wait, spot.point);
       if (done.note) notes.push(done.note);
       steps = [];
-      pending = false;
       return done.looks.at(-1);
     };
-    for (const [index, unit] of units.entries()) {
-      const codes = unit.codes;
-      if (codes && mayEnter(codes) && !ready) {
-        if (pending) state = this.noted(main, cellState(await flush()));
-        const where = `before ${unit.name}${index ? ` (what came before it was done)` : ""}`;
-        await this.judgeCell(seat, desktop, spot.window, main, state, completes(codes), where, wait);
-        if (inMain && state.kind === "dialog") throw new ToolError(`Stopped ${where}: it opened another window of ${spot.window.process} (${windowId(state.hwnd)}), and the rest would have landed there. Look at it, then go on in a new call.`);
-        ready = state.kind === "ready";
+    for (const [index, unit] of all.entries()) {
+      if (entersCell(unit)) {
+        const where = `before ${unit.name}${index ? " (what came before it was done)" : ""}`;
+        const state = this.noted(main, cellState(await flush()));
+        await this.judgeCell(seat, desktop, spot.window, main, state, Boolean(unit.codes && completes(unit.codes)), where, wait);
+        await this.judgeFields(seat, desktop, spot.window, main, where, wait);
       }
-      if (steps.length && codes) steps.push({ sleep: 25 });
-      steps.push(unit.step);
-      pending = true;
-      if (!codes || !keepsReady(codes)) ready = false;
+      if (unit.codes && steps.length) steps.push({ sleep: 25 });
+      steps.push(...unit.steps);
     }
     const looked = await flush();
-    await this.afterAct(seat, desktop, spot.window, { main, state }, wait, { looked });
-    return notes.length > 1 ? ` (borrowed the pointer and keyboard ${notes.length} times, to look at the cell between keys)` : notes[0] ?? "";
+    await this.afterAct(seat, desktop, spot.window, { main, state: cellState(looked) }, wait, { looked });
+    return notes.length > 1 ? ` (borrowed the pointer and keyboard ${notes.length} times, to read the dialog between keys)` : notes[0] ?? "";
   }
 
   press(caller: Caller, args: { keys: string | string[]; window?: string; target?: string; real?: boolean; wait_seconds?: number }): Promise<ToolResult> {
@@ -1193,7 +1312,7 @@ export class DesktopService {
       }
       const first: BorrowStep[] = spot.item ? await this.focusSteps(seat, desktop, spot, spot.item) : args.target ? [{ move: spot.point }, { down: "left" as const }, { up: "left" as const }, { sleep: 40 }] : [];
       if (main) {
-        const note = await this.inExcel(seat, desktop, spot, main, list.map((codes, index) => ({ step: { chord: codes }, codes, name: quote(names[index] ?? "") })), first, wait);
+        const note = await this.inExcel(seat, desktop, spot, main, list.map((codes, index) => ({ steps: [{ chord: codes }], codes, name: quote(names[index] ?? "") })), first, wait);
         return this.after(seat, desktop, spot, spot.items, `Pressed ${said}${note}.`);
       }
       const steps: BorrowStep[] = [...first, ...list.flatMap((chord, index) => [...(index ? [{ sleep: 25 }] : []), { chord }])];
@@ -1226,9 +1345,9 @@ export class DesktopService {
       // Invoking or selecting an entry of a menu may paste ("Values (V)", "Keep Text Only (T)").
       else if (args.action !== "focus" && args.action !== "collapse") await this.refusePaste(desktop, spot, { surely: commandLike(item) && pasteNamed(item.name), maybe: commandLike(item) || Boolean(item.popup) });
       // In Excel, working another control enters the cell being edited; what it leaves is judged after.
-      const excel = args.action === "collapse" ? undefined : await this.beforeAct(seat, desktop, spot, wait);
+      const excel = args.action === "collapse" ? undefined : await this.beforeAct(seat, desktop, spot, wait, { closing: args.action === "invoke" && closes(item) });
       const done = async (said: string) => {
-        await this.afterAct(seat, desktop, spot.window, excel, wait, { quiet: args.action !== "set_value" && args.action !== "focus" && !TEXTY.has(item.role) });
+        await this.afterAct(seat, desktop, spot.window, excel, wait);
         return this.after(seat, desktop, spot, spot.items, said);
       };
       const focusing = args.action === "focus";

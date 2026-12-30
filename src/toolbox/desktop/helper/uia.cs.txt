@@ -327,8 +327,33 @@ namespace SwitchyardDesktop {
     /// (the root owner) and whether it takes input, and through UI Automation the text of the focused
     /// control and of the first window of class `bar` inside the main one (Excel's formula bar). Read
     /// until two readings agree, as a program takes the keys sent to it in its own time.
-    public static Out Look(IntPtr window, string bar) {
+    ///
+    /// With `want` (what the daemon expects at this point of a borrow: the focused control's class,
+    /// one of "cls", and with "text" the text read), it is read again every few milliseconds until it
+    /// is that, and then answered with "same"; when it is not that within 600 ms, the reading the
+    /// program settles on is answered without "same", for the daemon to judge.
+    public static Out Look(IntPtr window, string bar, Args want) {
       Out last = null; string was = null;
+      if (want != null) {
+        List<string> cls = new List<string>(); System.Collections.IEnumerable named = want.Raw("cls") as System.Collections.IEnumerable;
+        if (named != null && !(named is string)) foreach (object one in named) cls.Add(Convert.ToString(one));
+        string text = want.Str("text");
+        Stopwatch w = Stopwatch.StartNew(); int reads = 0;
+        GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)); uint pid;
+        for (int i = 0; ; i++) {
+          // Until the keyboard is in a window of the class wanted, Excel is still taking the keys:
+          // asking it through UI Automation then only waits on it, so the focus is checked first.
+          bool there = Native.GetGUIThreadInfo(Native.GetWindowThreadProcessId(window, out pid), ref g) && g.hwndFocus != IntPtr.Zero && cls.Contains(Native.Class(g.hwndFocus));
+          if (!there && w.ElapsedMilliseconds <= 600) { Thread.Sleep(i < 20 ? 2 : 10); continue; }
+          string now; Out o = LookOnce(window, bar, out now); reads++;
+          object b = o.ContainsKey("bar") ? o["bar"] : null; Out bo = b as Out;
+          string read = o.ContainsKey("text") && !o.ContainsKey("length") ? (string)o["text"] : bo != null && bo.ContainsKey("text") && !bo.ContainsKey("length") ? (string)bo["text"] : null;
+          if (o.ContainsKey("cls") && cls.Contains((string)o["cls"]) && (text == null || read == text)) return o.Set("same", true);
+          // A reading that waited on a busy Excel past the time is not the last one taken.
+          if (w.ElapsedMilliseconds > 600 && reads >= 2) break;
+          Thread.Sleep(reads < 4 ? 3 : 15);
+        }
+      }
       for (int i = 0; i < 8; i++) {
         Thread.Sleep(i == 0 ? 20 : 50);
         string now; Out o = LookOnce(window, bar, out now);
@@ -350,7 +375,25 @@ namespace SwitchyardDesktop {
       if (!string.IsNullOrEmpty(bar)) {
         IntPtr found = IntPtr.Zero;
         Native.EnumChildWindows(main, delegate(IntPtr h, IntPtr l) { if (Native.Class(h) == bar) { found = h; return false; } return true; }, IntPtr.Zero);
-        if (found != IntPtr.Zero) { b = new Out().Set("hwnd", found.ToInt64()); Held(b, found); o.Set("bar", b); }
+        if (found != IntPtr.Zero) {
+          b = new Out().Set("hwnd", found.ToInt64()); Held(b, found);
+          // Excel's formula bar keeps the live text in a child without a window of its own
+          // (XLFormulaBarEditor); its window has neither pattern. Read the first child that has one.
+          if (!b.ContainsKey("text")) {
+            try {
+              IUIAutomationTreeWalker walk = Auto().RawViewWalker; IUIAutomationElement c = walk.GetFirstChildElement(Auto().ElementFromHandle(found));
+              for (int n = 0; c != null && n < 4 && c.CurrentIsPassword == 0; n++, c = walk.GetNextSiblingElement(c)) {
+                IUIAutomationTextPattern t = Pattern<IUIAutomationTextPattern>(c, 10014); IUIAutomationValuePattern p = t == null ? Pattern<IUIAutomationValuePattern>(c, 10002) : null;
+                string v = t != null ? t.DocumentRange.GetText(40001) : p != null ? p.CurrentValue : null;
+                if (v == null) continue;
+                if (v.Length > 40000) { b.Set("length", v.Length); v = v.Substring(0, 40000); }
+                b.Set("text", v.Replace("\r\n", "\n").Replace('\r', '\n'));
+                break;
+              }
+            } catch (COMException) { }
+          }
+          o.Set("bar", b);
+        }
       }
       said = f.ToInt64() + "|" + g.hwndCaret.ToInt64() + "|" + (o.ContainsKey("text") ? o["text"] : "-") + "|" + (b != null && b.ContainsKey("text") ? b["text"] : "-");
       return o;
