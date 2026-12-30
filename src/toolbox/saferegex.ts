@@ -433,8 +433,33 @@ export interface Found {
   text: string;
 }
 
-/** Patterns that already ran out of time, in any lane: refused at once from then on, by everyone. */
-const slow = new Set<string>();
+/**
+ * Patterns that ran out of time: refused at once in the lane where that happened, and in every lane
+ * once that happened in two lanes, until SLOW_MS after the last time. A search may run out of time
+ * once only because the computer was busy then, and one agent's slow search on text of its own is
+ * no reason to refuse the same pattern to every other agent until the daemon restarts.
+ */
+const SLOW_MS = 10 * 60_000;
+const slow = new Map<string, { lanes: Set<string>; at: number }>();
+
+function isSlow(key: string, lane: string): boolean {
+  const found = slow.get(key);
+  if (!found) return false;
+  if (Date.now() - found.at > SLOW_MS) {
+    slow.delete(key);
+    return false;
+  }
+  return found.lanes.size >= 2 || found.lanes.has(lane);
+}
+
+function noteSlow(key: string, lane: string): void {
+  if (slow.size > 200) for (const [one, entry] of slow) if (Date.now() - entry.at > SLOW_MS) slow.delete(one);
+  if (slow.size > 200) slow.clear();
+  const found = slow.get(key) ?? { lanes: new Set<string>(), at: 0 };
+  found.lanes.add(lane);
+  found.at = Date.now();
+  slow.set(key, found);
+}
 
 /**
  * The helpers every lane shares: two, so that one agent's slow search does not hold up another's.
@@ -486,9 +511,10 @@ class Matcher {
   used = Date.now();
   /** Searches given and not yet done. */
   busy = 0;
-  readonly slow = slow;
   /** When a search of this lane last ran out of time. */
   private lateAt = 0;
+
+  constructor(private readonly lane: string) {}
 
   /** The first of `texts` the pattern matches, one search at a time. */
   find(source: string, flags: string, texts: string[], ms = MATCH_MS): Promise<Found | undefined> {
@@ -500,22 +526,21 @@ class Matcher {
   }
 
   private async once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
-    if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
+    if (isSlow(`${flags}/${source}`, this.lane)) throw new ToolError(slowSaid(source));
     if (!texts.length) return undefined;
     const helper = await takeHelper(Date.now() - this.lateAt < LATE_LANE_MS);
     try {
-      // Another lane may have found it slow while this one waited for a helper.
-      if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
+      // It may have been found slow (here, or in two other lanes) while this one waited for a helper.
+      if (isSlow(`${flags}/${source}`, this.lane)) throw new ToolError(slowSaid(source));
       const answer = await helper.send<{ index?: number; at?: number; text?: string; error?: string }>({ source, flags, texts }, ms);
       if (answer.error) throw new ToolError(`The pattern could not be used: ${answer.error}.`);
       return answer.index! >= 0 ? { index: answer.index!, at: answer.at!, text: answer.text! } : undefined;
     } catch (error) {
       if (error instanceof WorkerStopped && error.why === "timeout") {
-        // Its helper was stopped, and the pattern is refused from now on.
+        // Its helper was stopped, and the pattern is refused for a while (isSlow).
         stopped++;
         this.lateAt = Date.now();
-        if (this.slow.size > 200) this.slow.clear();
-        this.slow.add(`${flags}/${source}`);
+        noteSlow(`${flags}/${source}`, this.lane);
         throw new ToolError(slowSaid(source));
       }
       if (error instanceof WorkerStopped) throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);
@@ -547,7 +572,7 @@ function matcherFor(lane = ""): Matcher {
     }
     // Too many busy at once: the newest shares the queue of what has no lane.
     if (lanes.size >= MAX_LANES) return lanes.get("") ?? [...lanes.values()][0]!;
-    found = new Matcher();
+    found = new Matcher(lane);
     lanes.set(lane, found);
   }
   return found;

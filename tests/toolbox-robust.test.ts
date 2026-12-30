@@ -2,7 +2,7 @@
 // refused or stopped, wildcards match in time that grows with the name, and a call that was given
 // up stops waiting.
 import { TEST_HOME } from "./home";
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -292,7 +292,7 @@ describe("patterns agents write", () => {
     const started = Date.now();
     expect(await failure(slow.find(longest))).toMatch(/took too long/);
     expect(Date.now() - started).toBeLessThan(5000);
-    // Refused at once from then on, and other searches still work.
+    // Refused at once from then on in the same lane, and other searches still work.
     expect(await failure(slow.test("x"))).toMatch(/took too long/);
     const fine = agentPattern("ready", "i");
     expect(await fine.find(["starting", "READY on 3000"])).toMatchObject({ index: 1, at: 0, text: "READY" });
@@ -308,16 +308,27 @@ describe("patterns agents write", () => {
     expect(await agentPattern("ready", "i", { lane: "session-quick" }).test("READY")).toBe(true);
     expect(Date.now() - started).toBeLessThan(1000);
     expect(await going).toMatch(/took too long/);
-    // What one lane found slow is refused in every lane.
-    expect(await failure(agentPattern(".*y", "", { lane: "session-other" }).test("y"))).toMatch(/took too long/);
+    // Round 19: what one lane found slow once is refused in that lane, and searched again in another
+    // (once may be a busy computer, or one agent's own text); found slow in two lanes, it is refused
+    // in every lane; and ten minutes after the last time, it is tried again.
+    expect(await failure(slow.test("y"))).toMatch(/took too long/);
+    expect(await agentPattern(".*y", "", { lane: "session-other" }).test("y")).toBe(true);
+    expect(await failure(agentPattern(".*y", "", { lane: "session-slow-2", ms: 5 }).find(longest))).toMatch(/took too long/);
+    expect(await failure(agentPattern(".*y", "", { lane: "session-third" }).test("y"))).toMatch(/took too long/);
+    try {
+      setSystemTime(new Date(Date.now() + 11 * 60_000));
+      expect(await agentPattern(".*y", "", { lane: "session-slow" }).test("y")).toBe(true);
+    } finally {
+      setSystemTime();
+    }
   });
 
   // A search that runs out of time stops its helper process at once, so no core is left busy with
   // it, and the next search starts a new one.
   test("a search that runs out of time stops its helper, and the next search starts a new one", async () => {
     const before = { pool: regexPool(), helpers: processCounts() };
-    // Patterns of this test alone: one that ran out of time anywhere in the process (all test files
-    // share one in CI) is refused at once from then on, and not counted as stopped again.
+    // Patterns of this test alone: one that ran out of time in two lanes anywhere in the process (all
+    // test files share one in CI) is refused at once for a while, and not counted as stopped again.
     const slowOnes = [agentPattern(".*late-a-q", "", { lane: "late-a", ms: 5 }), agentPattern(".*late-b-z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
     await Bun.sleep(1);
     const waiting = agentPattern("ready", "i", { lane: "late-c" }).test("READY");
