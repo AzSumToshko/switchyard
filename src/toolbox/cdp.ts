@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { guard, release } from "../procguard";
 import { existsSync, rmSync, which } from "../files";
+import { APART_FLAGS, offFeatures } from "./browser-flags";
 
 export type CdpHandler = (method: string, params: any, sessionId?: string) => void;
 
@@ -176,12 +177,14 @@ async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?
   const args = [
     ...(options.headed ? [] : ["--headless=new"]),
     "--remote-debugging-port=0", `--user-data-dir=${dir}`,
-    "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-component-update", "--disable-default-apps",
+    // No sign-in to the user's Windows account, no sync: see browser-flags.ts.
+    ...APART_FLAGS, offFeatures(),
+    "--disable-extensions", "--disable-component-update", "--disable-default-apps",
     "--disable-background-networking", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-    "--disable-features=Translate,msEdgeSidebarV2,msUndersideButton,EdgeCollections,msImplicitSignin,OptimizationHints,MediaRouter", "--disable-popup-blocking",
+    "--disable-popup-blocking",
     // A window is for a person, who scrolls and listens.
     ...(options.headed ? [] : ["--hide-scrollbars", "--mute-audio"]),
-    "--password-store=basic", "--use-mock-keychain", "--window-size=1280,800",
+    "--window-size=1280,800",
     "about:blank",
   ];
   const child = Bun.spawn([exe, ...args], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: !options.headed });

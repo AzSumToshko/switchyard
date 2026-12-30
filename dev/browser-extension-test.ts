@@ -1,15 +1,21 @@
 // Tries the real extension (src/toolbox/extension/) in a real browser: loads it into a headless
 // Edge or Chrome on a throwaway profile, pairs it through its own popup, and lets an agent work in
-// tabs through it. The user's browser and profile are not touched, and no daemon is needed.
+// tabs through it. The user's browser and profile are not touched, and no daemon is needed. The
+// profile is not signed in to the user's Windows account and does not sync, and it is deleted when
+// the test ends, however it ends (dev/throwaway-profile.ts).
 // Prints what went wrong; with a folder as argument it keeps pictures of the popup there.
 // Usage: bun dev/browser-extension-test.ts [folder for pictures]
-import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LinkData } from "../src/toolbox/browser-user";
+import type { CdpConnection } from "../src/toolbox/cdp";
+import { browserApart, throwawayProfile } from "./throwaway-profile";
 
-const home = mkdtempSync(join(tmpdir(), "switchyard-extension-"));
+// Switchyard's folder for the test, the browser's profile inside it: deleted when the test ends.
+const throwaway = throwawayProfile("switchyard-extension-");
+const home = throwaway.dir;
 process.env.SWITCHYARD_HOME = home;
+let browser: CdpConnection | undefined;
 const { BrowserService } = await import("../src/toolbox/browser");
 const { Cdp, findBrowser } = await import("../src/toolbox/cdp");
 const { LINK_PATH } = await import("../src/toolbox/browser-user");
@@ -38,16 +44,18 @@ const service = new BrowserService({ log: (text) => console.log(`     ${text}`) 
 const server = Bun.serve<LinkData>({ hostname: "127.0.0.1", port: 0, websocket: service.user.websocket, fetch: (req, self) => (new URL(req.url).pathname === LINK_PATH ? service.user.upgrade(req, self) : new Response("no", { status: 404 })) });
 
 const profile = join(home, "profile");
-const exe = findBrowser();
-if (!exe) throw new Error("no browser on this computer");
-const child = Bun.spawn([exe, "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, `--load-extension=${service.user.extensionFolder()}`, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--no-first-run", "--no-default-browser-check", "--window-size=1200,800", `${url}/users-own`], { stdout: "ignore", stderr: "ignore", windowsHide: true });
 const caller = { key: "task-x", label: "Tidy the shop", taskId: "x", client: "claude", roots: [home], cwd: home };
 
 try {
+  const exe = findBrowser();
+  if (!exe) throw new Error("no browser on this computer");
+  // Loading an extension from the command line is a feature turned off, in the same flag as the sign-in.
+  throwaway.started(Bun.spawn([exe, "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, `--load-extension=${service.user.extensionFolder()}`, ...browserApart("DisableLoadExtensionCommandLineSwitch"), "--window-size=1200,800", `${url}/users-own`], { stdout: "ignore", stderr: "ignore", windowsHide: true }));
   const portFile = join(profile, "DevToolsActivePort");
   await until(() => existsSync(portFile) && readFileSync(portFile, "utf8").includes("\n"));
   const [port, path] = readFileSync(portFile, "utf8").trim().split(/\r?\n/);
   const cdp = await Cdp.connect(`ws://127.0.0.1:${port}${path}`);
+  browser = cdp;
   const targets = async (): Promise<any[]> => (await cdp.send("Target.getTargets")).targetInfos;
   const worker = await until(async () => (await targets()).find((one) => one.type === "service_worker" && one.url.endsWith("/worker.js")));
   check("the extension loads and its worker starts", worker, JSON.stringify((await targets()).map((one) => one.url)));
@@ -130,21 +138,16 @@ try {
   check("until the user lets them in", (await service.attached.attach(caller, { url: `${url}/back` })).text.includes("Page /back"));
   const gone = await service.attached.detach(caller, { close_tabs: true });
   check("leaving closes only the agent's tab", gone.text.includes("closed") && (await targets()).some((one) => one.url.endsWith("/users-own")) && !(await targets()).some((one) => one.url.endsWith("/back")), gone.text);
-  await cdp.send("Browser.close").catch(() => {});
 } catch (err) {
   check("the test ran to its end", false, (err as Error).stack);
 } finally {
   service.shutdown();
   server.stop(true);
   site.stop(true);
-  if (process.platform === "win32") Bun.spawnSync(["taskkill", "/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
-  else child.kill();
+  // Edge may have handed the launch over to a second process, which only this closes.
+  await browser?.send("Browser.close").catch(() => {});
   await Bun.sleep(500);
-  try {
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    // a file the ending browser still holds; it is in the temp folder
-  }
+  throwaway.cleanUp();
 }
 console.log(failures ? `\n${failures} did not go as expected.` : "\nThe extension does what it should.");
 process.exit(failures ? 1 : 0);
