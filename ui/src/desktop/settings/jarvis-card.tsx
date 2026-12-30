@@ -77,7 +77,7 @@ export function JarvisAsk({ status, onAnswer }: { status: VoiceStatus; onAnswer:
         {refused ? <p className="jarvis-refused">{refused}</p> : heard ? <p className="voice-heard">{`“${heard}”`}</p> : null}
         <p>{pending.question}</p>
       </div>
-      <AnswerButtons action={pending.action} onAnswer={onAnswer} />
+      <AnswerButtons pending={pending} onAnswer={onAnswer} />
     </div>
   );
 }

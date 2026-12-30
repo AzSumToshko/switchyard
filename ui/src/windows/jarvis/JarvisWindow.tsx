@@ -124,7 +124,7 @@ export function JarvisWindow() {
             {saying && avatar.state !== "listening" && avatar.state !== "woken" && avatar.state !== "thinking" ? <p>{saying}</p> : null}
             {status?.state === "failed" && status.error ? <p>{status.error}</p> : null}
           </div>
-          {pending ? <AnswerButtons action={pending.action} onAnswer={(yes) => send("/voice/confirm", { yes })} /> : null}
+          {pending ? <AnswerButtons pending={pending} onAnswer={(yes) => send("/voice/confirm", { yes })} /> : null}
         </div>
       ) : null}
       {/* What the face also does by a click, a hold and a drag, as controls that can be seen; on the side the bubble is not. */}

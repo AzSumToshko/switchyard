@@ -4,7 +4,7 @@
 // of them (ui/src/windows/display). Nothing is searched, opened or played here.
 import "./home";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import * as config from "../src/config";
@@ -499,5 +499,25 @@ describe("her window", () => {
     expect(deedOf("look_up", "Nine degrees.", "done")).toBe("looked it up");
     expect(deedOf("open", "Shall I open a.example?", "asked")).toBe("asked first");
     expect(refusedNote("unlearned", "Start the task")).toBe("Your voice has not been learned yet, so a spoken yes cannot count. Press “Start the task” here.");
+  });
+});
+
+// 14th review: the display comes up on top, unasked, when a spoken yes is refused, and its question
+// can be an agent's request to act. A click meant for the window under it must not land on Yes, so
+// Yes waits a second after each question appears, or is asked again, as the phone's Allow does.
+describe("her answers", () => {
+  const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8");
+  test("Yes can be pressed only a second after a question appears or is asked again, wherever it is shown", () => {
+    const controls = read("ui/src/components/jarvis-avatar/controls.tsx");
+    expect(controls).toContain("export const SETTLE_MS = 1000;");
+    // A new question, a new time limit, or a refused spoken answer starts the wait again.
+    expect(controls).toContain('const asked = `${pending.question}\\0${pending.expiresAt ?? ""}\\0${pending.refused ?? ""}`;');
+    expect(controls).toMatch(/useEffect\(\(\) => \{\n\s+setSettled\(null\);\n\s+const timer = setTimeout\(\(\) => setSettled\(asked\), SETTLE_MS\);\n\s+return \(\) => clearTimeout\(timer\);\n\s+\}, \[asked\]\);/);
+    expect(controls).toContain('<button className="primary" disabled={settled !== asked} onClick={() => settled === asked && onAnswer(true)}>');
+    // Every place that offers the answers hands over the whole question, so each waits.
+    for (const page of ["ui/src/windows/display/DisplayWindow.tsx", "ui/src/windows/jarvis/JarvisWindow.tsx", "ui/src/desktop/settings/jarvis-card.tsx"]) {
+      const text = read(page);
+      expect([page, /<AnswerButtons pending=\{pending\}/.test(text), /<AnswerButtons action=/.test(text)]).toEqual([page, true, false]);
+    }
   });
 });
