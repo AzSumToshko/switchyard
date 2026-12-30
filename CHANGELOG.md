@@ -35,6 +35,10 @@ the Android app goes to 0.22.5.
 - Her 3D picture is made in the background. A page with it no longer stands still at its start, for
   seconds on a busy computer.
 
+### Catalina on the desktop
+- While you use Switchyard's window, her picture on the desktop steps aside, as the usage bar
+  does; she is in the window's sidebar. She comes back when you switch to something else.
+
 ### Steadier
 - The app's service is built with Bun 1.3.14. The version before could stop the service without
   warning while matching some kinds of text.

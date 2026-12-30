@@ -793,7 +793,11 @@ mod win {
         pub fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
         pub fn IsWindowVisible(window: isize) -> i32;
         pub fn IsIconic(window: isize) -> i32;
+        pub fn ShowWindow(window: isize, command: i32) -> i32;
     }
+    /// ShowWindow: out of sight, and back without taking the keyboard from anything.
+    pub const HIDE: i32 = 0;
+    pub const SHOW_QUIETLY: i32 = 4;
     pub const TOPMOST: isize = -1;
     pub const NOT_TOPMOST: isize = -2;
     /// Keep its size and place, and above all do not activate anything.
@@ -840,6 +844,41 @@ fn keep_gauge_off_main(app: AppHandle) {
                     win::SetWindowPos(gauge, win::TOPMOST, 0, 0, 0, 0, win::ORDER_ONLY);
                 }
                 behind = None;
+            }
+        }
+    });
+}
+
+/// Catalina's window on the desktop steps aside while the main window is the one being used: the
+/// main window has her in its sidebar already. She comes back when the main window is left,
+/// minimised or closed.
+///
+/// Like the gauge (see keep_gauge_off_main), nothing here reacts to a focus event and nothing is
+/// activated: the window is hidden and shown again with the system's own call that leaves the
+/// keyboard where it is (the toolkit's show() makes a window the active one).
+#[cfg(windows)]
+fn keep_jarvis_off_main(app: AppHandle) {
+    std::thread::spawn(move || {
+        // Catalina's window while it is hidden here, so only that one is shown again.
+        let mut hidden: Option<isize> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(350));
+            let handle = |label: &str| app.get_webview_window(label).and_then(|window| window.hwnd().ok()).map(|hwnd| hwnd.0 as isize);
+            let Some(jarvis) = handle(jarvis_window::WINDOW) else {
+                hidden = None;
+                continue;
+            };
+            if hidden.is_some_and(|was| was != jarvis) {
+                // Turned off and on again meanwhile: the new window shows itself.
+                hidden = None;
+            }
+            let in_use = handle("main").is_some_and(|main| unsafe { win::GetForegroundWindow() == main && win::IsWindowVisible(main) != 0 && win::IsIconic(main) == 0 });
+            if in_use && hidden.is_none() && unsafe { win::IsWindowVisible(jarvis) } != 0 {
+                unsafe { win::ShowWindow(jarvis, win::HIDE) };
+                hidden = Some(jarvis);
+            } else if !in_use && hidden.is_some() {
+                unsafe { win::ShowWindow(jarvis, win::SHOW_QUIETLY) };
+                hidden = None;
             }
         }
     });
@@ -1586,6 +1625,8 @@ fn main() {
             jarvis_window::apply(app.handle());
             #[cfg(windows)]
             keep_gauge_off_main(app.handle().clone());
+            #[cfg(windows)]
+            keep_jarvis_off_main(app.handle().clone());
             watch(app.handle().clone());
             display_window::watch(app.handle().clone());
             keep_updated(app.handle().clone());
