@@ -13,7 +13,7 @@
 // which of its agent threads were closed (archived); Codex records archived threads, and runs as
 // a process of its own. A session whose process has ended, or whose thread was closed, leaves the
 // map at once, and one that has waited for its user for a while leaves it too.
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
@@ -23,6 +23,7 @@ import { codexRunning, sameProcess } from "./procs";
 import { redact } from "./reportkit";
 import { projectRoot } from "./roots";
 import { claudeWait, codexWait, sortWaits, type Wait } from "./waits";
+import { existsSync } from "./files";
 
 /** A session with no activity for this long is not shown any more. */
 const WINDOW_MS = 20 * 60_000;

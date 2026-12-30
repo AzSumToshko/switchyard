@@ -2,12 +2,13 @@
 // session logs Claude Code and Codex keep on this machine.
 // The logs are large (hundreds of MB a week), so scanning runs in its own process, reads files as
 // streams, and remembers each file's result until the file changes. Nothing leaves the machine.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, TASK_DIR } from "./config";
 import { writeJson } from "./store";
 import { guard, release } from "./procguard";
+import { existsSync } from "./files";
 
 const SCAN_TIMEOUT_MS = 10 * 60_000;
 

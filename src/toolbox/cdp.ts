@@ -3,9 +3,10 @@
 // The browser is the Edge or Chrome already on this computer, run without a window. Nothing is
 // downloaded and no library sits in between: the protocol is JSON over one WebSocket, which Bun
 // speaks by itself, so this ships inside the one executable like everything else.
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { guard, release } from "../procguard";
+import { existsSync, rmSync, which } from "../files";
 
 export type CdpHandler = (method: string, params: any, sessionId?: string) => void;
 
@@ -124,7 +125,7 @@ export function findBrowser(): string | undefined {
     ...roots.flatMap((root) => [join(root, "Microsoft", "Edge", "Application", "msedge.exe"), join(root, "Google", "Chrome", "Application", "chrome.exe")]),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   ];
-  return candidates.find((path) => existsSync(path)) ?? Bun.which("msedge") ?? Bun.which("chrome") ?? Bun.which("google-chrome") ?? Bun.which("chromium") ?? Bun.which("chromium-browser") ?? undefined;
+  return candidates.find((path) => existsSync(path)) ?? which("msedge") ?? which("chrome") ?? which("google-chrome") ?? which("chromium") ?? which("chromium-browser") ?? undefined;
 }
 
 export interface BrowserProcess {

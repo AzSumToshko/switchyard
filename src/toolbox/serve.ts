@@ -2,7 +2,7 @@
 // for until it answers, with its output kept to read back, and stopped when asked or when the
 // task that started it ends. Agents used to pick ports by hand and collide on them.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { detach } from "../memuse";
@@ -12,6 +12,8 @@ import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outp
 import { agentPattern, type AgentPattern } from "./saferegex";
 import { programLine } from "./scopes";
 import { judged } from "./tooldef";
+import { existsSync } from "../files";
+import { localPath } from "../ide/netlink";
 
 const MAX_LINES = 2000;
 const MAX_PER_CALLER = 8;
@@ -92,6 +94,9 @@ export function folderFor(caller: Caller, given?: string): string {
   const base = caller.cwd ?? caller.roots[0];
   if (!base && !(given && isAbsolute(given))) throw new ToolError("Say which folder to run it in (cwd, an absolute path): Switchyard does not know which project you are in.");
   const cwd = given ? resolve(isAbsolute(given) ? given : join(base!, given)) : resolve(base!);
+  // A folder on another computer is refused before it is looked at: looking makes Windows sign in
+  // there, and nothing runs in such a folder anyway (localPath).
+  if (!localPath(cwd)) throw new ToolError(`${cwd.slice(0, 300)} is not a folder on this computer's drives.`);
   if (!existsSync(cwd)) throw new ToolError(`There is no folder ${cwd}.`);
   return cwd;
 }

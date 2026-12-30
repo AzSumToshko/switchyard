@@ -7,7 +7,8 @@
 // stops a command, through PowerShell, which takes a second but is exact. The folder a process
 // works in is read from its own memory, and a file is deleted only when no process holds it open
 // (the editor's clean-up after a git it stopped, src/ide/gitrun.ts).
-import { existsSync, unlinkSync } from "node:fs";
+import { unlinkSync } from "node:fs";
+import { existsSync } from "./files";
 
 const FILETIME_EPOCH_MS = 11_644_473_600_000n;
 

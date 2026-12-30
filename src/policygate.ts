@@ -11,7 +11,6 @@
 // mean well, not a cage: an agent with a shell runs as the user and could change these files.
 import type * as acp from "@agentclientprotocol/sdk";
 import { createHash } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ActionLog, askArgs, safeArgs, safeOutcome, type Action } from "./actionlog";
 import { HOME, harnessOf, type Launch } from "./config";
@@ -29,6 +28,7 @@ import { shortLabel } from "./phone-marks";
 import { allowedWhileFrozen, riskCovers, riskOf, scopeCovers, type CallFacts, type Risk, type Scope, type ToolDef } from "./toolbox/tooldef";
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
+import { existsSync, rmSync } from "./files";
 
 /**
  * `asked`: the user was asked about this very call, and allowed it. `secrets`: a standing answer let it

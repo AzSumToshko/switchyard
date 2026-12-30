@@ -6,13 +6,14 @@
 // never a name that something else could also answer to: a program is the file Windows would start
 // (found on PATH, never in the folder the command runs in), with the shell and the host it runs
 // under; a folder is where it really is on disk, junctions followed.
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { remotePath } from "../gitops";
 import { emptyDrive, reachesNetwork } from "../ide/netlink";
 import { OPEN_ENDED } from "./desktop/sensitive";
 import type { Caller } from "./outputs";
 import type { CallFacts, ProgramRun, Scope } from "./tooldef";
+import { existsSync } from "../files";
 
 /** A label is part of an answer's button, which holds 80 characters. */
 const short = (text: string, max = 40) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);

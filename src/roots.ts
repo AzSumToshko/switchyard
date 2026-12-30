@@ -2,9 +2,11 @@
 // Agents are often started in a sub-folder (api, frontend) or work in a copy of the repository
 // somewhere else entirely. What the user thinks of as the project is the repository those all
 // belong to, so that is what tasks and agents are grouped and named by.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, LONGEST_PATH } from "./files";
+import { localPath } from "./ide/netlink";
 
 /**
  * Whether a folder a request names is on a drive of this computer (C:\code, D:/work), told by its
@@ -13,9 +15,11 @@ import { basename, dirname, join, resolve } from "node:path";
  * Windows whether it exists signs in to that computer as the user, handing it the user's
  * credentials to try. A relative path is refused too: it would be read from the daemon's own folder.
  * Windows' long spelling of a drive's folder (\\?\C:\code) is a folder on this computer as well.
+ * A name longer than any folder can have is refused too: some of Bun's file functions end the
+ * whole process when handed one.
  */
 export function localFolder(path: unknown): path is string {
-  return typeof path === "string" && /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:[\\/]/.test(path);
+  return typeof path === "string" && path.length <= LONGEST_PATH && /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:[\\/]/.test(path);
 }
 
 const cache = new Map<string, { at: number; root: string }>();
@@ -93,6 +97,9 @@ function linkedMain(dir: string, marker: string): string | undefined {
   const target = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
   if (!target) return undefined;
   const admin = resolve(dir, target);
+  // The file is the folder's own text: a place on another computer that it names is not looked
+  // at, since looking makes Windows sign in there (localPath).
+  if (!localPath(admin)) return undefined;
   const main = admin.replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "");
   if (main === admin || !existsSync(main)) return undefined;
   try {

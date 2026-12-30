@@ -8,7 +8,7 @@
 // way each one updates itself, and only when nothing is running from them: Windows does not let a
 // running program's files be replaced, and a half-replaced CLI is worse than an old one.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, currentAdapter, forgetAdapterChoice, managedRoot, newestFirst, packageIn, parseVersion, readAdapterPrefs, switchyardHome, zedRegistry, type AdapterPrefs, type AdapterSpec } from "./adapters";
@@ -16,6 +16,7 @@ import { newestSubdir, viaShell, type Launch, type UpdatesConfig } from "./confi
 import { catalog as defaultCatalog, probeModels, type ModelCatalog } from "./models";
 import { KeptWorker, WorkerStopped } from "./memuse";
 import { writeJson } from "./store";
+import { existsSync, rmSync, which } from "./files";
 
 // ---------------- the tools ----------------
 
@@ -731,7 +732,7 @@ export class ToolchainService {
     const active = tool.installed.find((install) => install.active);
     if (tool.kind === "adapter") {
       const spec = specFor(tool.id);
-      const npm = Bun.which("npm");
+      const npm = which("npm");
       if (!spec || !npm || !version) return undefined;
       return { command: [npm, "install", `${spec.pkg}@${version}`, "--prefix", join(managedRoot(spec.name), version), "--no-audit", "--no-fund", this.before(spec.pkg, version)] };
     }
@@ -740,7 +741,7 @@ export class ToolchainService {
     if (!active || !version) return undefined;
     if (active.method === "npm" && active.prefix) {
       // The npm that belongs to the prefix, so the update lands where the CLI is (nvm keeps one per Node version).
-      const npm = ["npm.cmd", "npm.exe"].map((name) => join(active.prefix!, name)).find(existsSync) ?? Bun.which("npm");
+      const npm = ["npm.cmd", "npm.exe"].map((name) => join(active.prefix!, name)).find(existsSync) ?? which("npm");
       const pkg = TOOLS.find((t) => t.id === tool.id)?.pkg;
       return npm && pkg ? { command: [npm, "install", "-g", `${pkg}@${version}`, "--prefix", active.prefix, "--no-audit", "--no-fund", this.before(pkg, version)] } : undefined;
     }
@@ -884,7 +885,7 @@ export class ToolchainService {
       forgetAdapterChoice();
       return;
     }
-    const npm = Bun.which("npm");
+    const npm = which("npm");
     if (!npm) throw new Error("Installing an adapter needs Node.js and npm, which were not found on PATH.");
     mkdirSync(root, { recursive: true });
     const lean = await this.leanPlan(spec, root);

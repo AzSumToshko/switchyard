@@ -9,19 +9,20 @@
 //
 // A server is started only in a folder that is trusted (src/ide/trust.ts): some servers run the
 // project's own code, so opening a file of a stranger's repository must not be enough to start one.
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { viaShell, type Launch } from "../config";
 import { guard, release } from "../procguard";
 import type { Trust } from "./trust";
 import { IdeError, type Workspace } from "./workspace";
+import { existsSync, which } from "../files";
 
 const ZED = join(process.env.LOCALAPPDATA ?? "", "Zed");
 
 /** A program on the PATH, started through cmd.exe when it is an npm shim. */
 function onPath(name: string, args: string[]): Launch | undefined {
-  const found = Bun.which(name);
+  const found = which(name);
   if (!found) return undefined;
   try {
     return viaShell(found, args);
@@ -32,7 +33,7 @@ function onPath(name: string, args: string[]): Launch | undefined {
 
 /** Node, for the servers that are JavaScript: the one on the PATH, or the one Zed keeps for the same purpose. */
 function node(): string | undefined {
-  const found = Bun.which("node");
+  const found = which("node");
   if (found) return found;
   try {
     const dir = join(ZED, "node");

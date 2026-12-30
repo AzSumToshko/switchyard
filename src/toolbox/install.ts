@@ -6,11 +6,12 @@
 // or removed; every other server and setting stays byte for byte where the format allows it. A copy
 // of the file as it was is kept beside it before the first change, the result is checked by reading
 // it back before it replaces the file, and doing the same thing twice changes nothing.
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripJsonc } from "../setup";
 import { writeText } from "../store";
+import { copyFileSync, existsSync } from "../files";
 
 export const SERVER_NAME = "switchyard-tools";
 export type TargetId = "claude" | "codex" | "cursor" | "zed";

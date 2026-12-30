@@ -9,6 +9,7 @@
 import { system32 } from "./config";
 import { webAddress } from "./jarvis-display";
 import { plain } from "./jarvis-words";
+import { which as findProgram } from "./files";
 
 /**
  * Sites most people mean by their name: each host exactly as it stands here, with or without
@@ -124,7 +125,7 @@ function pressOnWindows(code: number): void {
 }
 
 /** On Linux: playerctl for the player, wpctl (PipeWire) or pactl for the sound, whichever is there. */
-export function linuxMedia(what: { key: MediaKey } | { volume: number }, which: (name: string) => string | null = Bun.which): string[] | undefined {
+export function linuxMedia(what: { key: MediaKey } | { volume: number }, which: (name: string) => string | null = findProgram): string[] | undefined {
   if ("key" in what && ["play_pause", "next", "previous"].includes(what.key)) {
     const player = which("playerctl");
     return player ? [player, { play_pause: "play-pause", next: "next", previous: "previous" }[what.key as "next"]] : undefined;

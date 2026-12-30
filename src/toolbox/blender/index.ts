@@ -7,7 +7,7 @@
 // - blender_run runs any Python, and Python can do whatever a shell can: it follows what the user
 //   set for the agent's shell and asks first. The other tools take data, never code: the formulas
 //   that choose parts of a mesh are read by a parser that knows arithmetic and comparisons only.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { BlenderService, sceneFolder, type Answer, type JobView, type Owner } from "../../blender/service";
@@ -15,6 +15,7 @@ import { callerDir, outputPath, projectPath, slug, ToolError, type Caller, type 
 import type { Toolbox } from "../service";
 import { bytes, clamp, count, duration } from "../system/format";
 import type { ToolArea, ToolDef } from "../tooldef";
+import { copyFileSync, existsSync } from "../../files";
 
 const service = (box: Toolbox): BlenderService => box.service("blender", () => new BlenderService((message) => box.hooks.log(message)));
 const ownerOf = (caller: Caller): Owner => ({ key: caller.key, label: caller.label, taskId: caller.taskId, dir: callerDir(caller) });

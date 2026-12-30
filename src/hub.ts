@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
@@ -24,6 +24,7 @@ import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
 import { phoneMayAllow, shortLabel } from "./phone-marks";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
+import { existsSync, rmSync } from "./files";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;
@@ -326,7 +327,7 @@ export class Hub {
 
   create(req: CreateTaskRequest): Task {
     // A folder on another computer is refused by its spelling first, before anything looks at it (localFolder).
-    if (!req.reviewOf && !localFolder(req.cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${req.cwd}`);
+    if (!req.reviewOf && !localFolder(req.cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${String(req.cwd).slice(0, 300)}`);
     // The same request sent again (a retried call, a tool call repeated after a timeout) gets the
     // task the first one started, not a second one doing the same work.
     const key = typeof req.key === "string" && req.key.trim() ? req.key.trim().slice(0, 200) : undefined;
@@ -354,7 +355,7 @@ export class Hub {
     if (reviewed?.worktree?.state === "discarded") throw new RoutingError("That task's changes were discarded, so there is nothing to review.");
     // Told by its spelling before anything looks at it: asking whether a folder on another computer
     // exists signs in to that computer (localFolder).
-    if (!localFolder(cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${cwd}`);
+    if (!localFolder(cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${String(cwd).slice(0, 300)}`);
     if (!existsSync(cwd)) throw new RoutingError(`Working directory does not exist: ${cwd}`);
     // The project's profile supplies defaults the caller did not set.
     const profile = profileFor(req.projectRoot ?? reviewed?.projectRoot ?? reviewed?.worktree?.repo ?? cwd, this.projects);

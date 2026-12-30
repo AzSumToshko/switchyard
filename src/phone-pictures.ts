@@ -6,9 +6,10 @@
 // written is only what looks like a picture by its first bytes, under a name made here, in one
 // folder of Switchyard's own; the phone never names a path and never reads one back.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
+import { existsSync, rmSync } from "./files";
 
 /** The page sends pieces of 180,000 characters. */
 const MAX_PIECE_CHARS = 200_000;

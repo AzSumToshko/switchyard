@@ -2,13 +2,13 @@
 // A schedule may wait for an event instead of a time (a file, a web request, a failing check...):
 // what those are and how they are watched is in src/toolbox/extras/triggers.ts.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import { readJson, writeJson } from "./store";
 import { join } from "node:path";
 import { HOME } from "./config";
 import { localFolder } from "./roots";
 import { TriggerWatcher, cleanTrigger, eventPrompt, secretMatches, type Speed, type Trigger, type TriggerEvent } from "./toolbox/extras/triggers";
 import type { CreateTaskRequest, Task } from "./types";
+import { existsSync } from "./files";
 
 export const SCHEDULES_PATH = join(HOME, "schedules.json");
 

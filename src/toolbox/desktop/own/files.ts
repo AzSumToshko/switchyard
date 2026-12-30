@@ -1,9 +1,10 @@
 // Copying between the caller's project and the folder it shares with its sandbox. What runs in the
 // sandbox can write there, so nothing found there is followed: a link laid in it would lead to a
 // file of the user's.
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ToolError } from "../../outputs";
+import { copyFileSync, existsSync } from "../../../files";
 
 const look = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 

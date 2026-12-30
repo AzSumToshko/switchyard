@@ -5,7 +5,7 @@
 // What compose resolves of a file holds every password in it. It is read here and only named
 // parts of it are handed on; the values never are, not even inside an error.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { HOME } from "../config";
 import { redact } from "../reportkit";
@@ -15,9 +15,10 @@ import { composeArgs } from "./containers";
 import { DockerError } from "./engine";
 import { hostProblem } from "./hostfiles";
 import type { JobHandle } from "./jobs";
-import { envRows, type KnownStack } from "./rows";
+import { composePath, envRows, type KnownStack } from "./rows";
 import type { DockerService, Routes } from "./service";
 import type { StackAction, StackCheck, StackFiles, StackGraph, StackGraphService } from "./types";
+import { existsSync, rmSync } from "../files";
 
 const MAX_TEXT = 1024 * 1024;
 const KEEP_BACKUPS = 20;
@@ -38,7 +39,8 @@ function stackOf(docker: DockerService, given: unknown): KnownStack {
 
 /** Its files, for what cannot be done without them. */
 function needsFiles(stack: KnownStack): void {
-  const gone = stack.files.filter((file) => !existsSync(file));
+  // A path that may not be looked at (composePath) is as good as gone, and is not looked at.
+  const gone = stack.files.filter((file) => !composePath(file) || !existsSync(file));
   if (!stack.files.length) throw new DockerError(`It is not known which compose file ${stack.name} came from. It can be started, stopped and taken down. To do more, add its compose file.`, 409);
   if (gone.length) throw new DockerError(`The compose file of ${stack.name} is no longer there (${gone.join(", ")}). It can still be started, stopped and taken down, but not brought up anew.`, 409);
 }
@@ -59,7 +61,7 @@ function names(given: unknown, what: string): string[] {
 function compose(docker: DockerService, stack: KnownStack, words: string[], options: { byName?: boolean; context?: string; profiles?: string[]; signal?: AbortSignal; input?: string; timeoutMs?: number; onLine?(line: string): void } = {}): Promise<RunResult> {
   const { byName, context = docker.context(), profiles = [], ...run } = options;
   const which = byName ? ["-p", stack.name] : composeArgs(stack);
-  return command(context, ["compose", ...which, ...profiles.flatMap((profile) => ["--profile", profile]), "--progress", "plain", ...words], { ...run, cwd: !byName && existsSync(stack.folder) ? stack.folder : HOME });
+  return command(context, ["compose", ...which, ...profiles.flatMap((profile) => ["--profile", profile]), "--progress", "plain", ...words], { ...run, cwd: !byName && composePath(stack.folder) && existsSync(stack.folder) ? stack.folder : HOME });
 }
 
 /** What compose remarks, out of its log's form: time="…" level=warning msg="The \"X\" variable is not set." */
@@ -309,6 +311,8 @@ async function save(docker: DockerService, body: any): Promise<StackCheck & { ba
 async function add(docker: DockerService, given: unknown): Promise<{ name: string; services: string[] }> {
   const path = typeof given === "string" ? given.trim() : "";
   if (!isAbsolute(path) || path.includes("\0")) throw new DockerError("Say the whole path of a compose file, or of the folder it is in.");
+  // Stacks hold only paths on this computer's drives (composePath): those are the ones a stack is loaded with again.
+  if (!composePath(path)) throw new DockerError("Only a compose file on this computer's own drives can be added.");
   const there = statSync(path, { throwIfNoEntry: false });
   if (!there) throw new DockerError("There is nothing at that place.", 404);
   let files = [resolve(path)];

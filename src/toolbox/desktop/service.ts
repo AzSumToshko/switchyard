@@ -2,7 +2,7 @@
 // its own. Every action goes the same way: find the control, wait until the user is not in that
 // window, glide the drawn cursor there, act without the pointer when the program allows it and
 // borrow the pointer when it does not, then say what changed.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "../outputs";
 import { judged } from "../tooldef";
@@ -13,6 +13,7 @@ import { chords as readChords, isClose, typedText } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
+import { existsSync, programName, which } from "../../files";
 
 export type DesktopMode = "shared" | "own";
 
@@ -1143,6 +1144,8 @@ export class DesktopService {
 
   launch(caller: Caller, args: { name?: string; path?: string; args?: string; focus?: boolean; timeout?: number }): Promise<ToolResult> {
     if (!args.name === !args.path) throw new ToolError("Give the program's name (as in the Start menu) or its path, one of them.");
+    // A name longer than any file can have would end Bun itself where it is looked for or started (programName).
+    if (args.path !== undefined && !programName(args.path)) throw new ToolError("That path is too long to be a program's.");
     return this.work(caller, `starting ${args.name ?? args.path}`, async (seat, desktop) => {
       let what: { app?: string; path?: string; args?: string; process?: string; cwd?: string };
       let label = args.name ?? basename(args.path!);
@@ -1157,7 +1160,7 @@ export class DesktopService {
         what = { path: args.path, args: args.args, process: /\.exe$/i.test(args.path) ? basename(args.path, extname(args.path)) : undefined };
       } else if (args.path) {
         const local = isAbsolute(args.path) ? args.path : caller.cwd ? resolvePath(join(caller.cwd, args.path)) : args.path;
-        const path = existsSync(local) ? local : Bun.which(args.path);
+        const path = existsSync(local) ? local : which(args.path);
         if (!path) throw new ToolError(`There is no program at ${local}.`);
         if (existsSync(path) && statSync(path).isDirectory()) throw new ToolError(`${path} is a folder. open_for_user shows folders.`);
         what = { path, args: args.args, cwd: caller.cwd && existsSync(caller.cwd) ? caller.cwd : undefined, process: /\.exe$/i.test(path) ? basename(path, extname(path)) : undefined };

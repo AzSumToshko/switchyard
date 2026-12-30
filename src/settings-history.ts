@@ -1,10 +1,11 @@
 // The settings as they were before each of the last changes, so a change can be taken back: a copy
 // of config.toml beside a line on who changed what. Kept in the state folder, readable by the user
 // alone like the config itself (the copies hold the notification token, as it does).
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_PATH, HOME } from "./config";
 import { readJson, writeJson, writeText } from "./store";
+import { existsSync, rmSync } from "./files";
 
 const DIR = join(HOME, "settings-history");
 const INDEX = join(DIR, "index.json");

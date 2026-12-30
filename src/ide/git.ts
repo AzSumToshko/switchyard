@@ -11,13 +11,14 @@
 // (src/ide/gitrun.ts), which refuses with 423 before any process starts. Every method here first
 // names the open folder it works for (`open`, `repo`), and nothing here can start git without
 // one. In a trusted folder the repository's hooks and filters run as they do in a terminal.
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { canonical } from "../gitops";
 import { MAX_DIFF, type PendingChange } from "./commitmessage";
 import { MAX_TEXT_BYTES, SAVE_TEMP, SAVE_TEMP_PATHSPEC } from "./files";
 import { lockAdvice, type GitRunner, type Ran, type RunOptions } from "./gitrun";
 import { IdeError, within, type Workspace } from "./workspace";
+import { existsSync, rmSync } from "../files";
 
 export interface GitFile {
   /** Path inside the repository, with "/" between folders. */

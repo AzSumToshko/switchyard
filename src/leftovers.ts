@@ -1,11 +1,12 @@
 // What agents leave behind in the user's projects: working copies and branches nobody uses
 // any more, and servers that are still running. Finding them is read-only; removing one is
 // done only for an item this module itself has just listed, never for a path a caller names.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { guardedEnv } from "./gitguard";
 import { WORKTREE_DIR, deleteCopy, fullPath, noHooks } from "./worktree";
+import { existsSync } from "./files";
 
 export interface LeftoverCopy {
   /** Repository it belongs to. */

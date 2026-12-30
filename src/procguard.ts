@@ -4,10 +4,11 @@
 // daemon ends for any reason, a crash included, Windows closes the job's handle and ends every
 // process in it, with the processes those started. Where that is not available, the process ids
 // are written down and the next daemon ends whatever of them is still running.
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
 import { writeJson } from "./store";
+import { existsSync, rmSync } from "./files";
 
 const PIDS_PATH = join(HOME, "workers.json");
 

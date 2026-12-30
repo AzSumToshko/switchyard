@@ -5,7 +5,6 @@
 // Nothing runs while nobody looks: the first question opens the engine's stream of events, and a
 // minute and a half after the last one it is closed again. In between the state follows the
 // events, so a container started in a terminal shows up as fast as one started here.
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "../config";
 import { readJson, writeJson } from "../store";
@@ -18,9 +17,10 @@ import { routes as engineRoutes } from "./engineroutes";
 import { installImages } from "./images";
 import { Jobs, type JobHandle } from "./jobs";
 import { modules } from "./modules";
-import { containerRow, imageRow, inspected, knownFrom, LABEL, networkRow, stackRows, volumeRow, type Inspected, type KnownStack } from "./rows";
+import { containerRow, imageRow, inspected, knownFrom, LABEL, localStack, networkRow, stackRows, volumeRow, type Inspected, type KnownStack } from "./rows";
 import { Stats } from "./stats";
 import type { ContainerAction, ContainerRow, DockerState, EngineState, EngineView, EventRow, ImageRow, NetworkRow, StackRow, StatePart, VolumeRow } from "./types";
+import { existsSync } from "../files";
 
 export { DockerError } from "./engine";
 
@@ -98,6 +98,8 @@ export class DockerService {
   constructor(private readonly options: { path?: string; engine?: Engine } = {}) {
     this.path = options.path ?? join(HOME, "docker.json");
     this.saved = readJson<Saved>(this.path, {});
+    // Stacks saved by an earlier version may name a file on another computer, or one far too long: those are dropped here, before anything looks at them.
+    if (Array.isArray(this.saved.stacks)) this.saved = { ...this.saved, stacks: this.saved.stacks.map(localStack) };
     this.view = { state: "stopped", problem: "", version: "", api: "", os: "", arch: "", kernel: "", cpus: 0, memory: 0, context: "", contexts: [], desktop: null, since: Date.now() };
     installImages(this);
   }

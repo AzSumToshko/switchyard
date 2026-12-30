@@ -10,7 +10,7 @@
 // - gh uses the sign-in it already has on this computer. Its token is never read, printed or passed
 //   in an argument; what gh prints is redacted like everything else.
 // - Text that comes from the repository or from GitHub is data: every answer that carries some says so.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { filterGuard, GitGuardError, touchesFiles } from "../../gitguard";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
@@ -19,6 +19,7 @@ import { redact, redactCut } from "../../reportkit";
 import { inside } from "../../shots";
 import { projectPath, ToolError, type Caller } from "../outputs";
 import { program } from "../system/ps";
+import { existsSync } from "../../files";
 
 export interface Ran {
   ok: boolean;

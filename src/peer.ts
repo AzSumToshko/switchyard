@@ -10,9 +10,9 @@
 // This holds against an agent that calls the API with the token. It does not hold against a
 // program that takes over the app's own process, or that rewrites Switchyard's files on disk:
 // nothing can, between programs of one Windows user. See the private security record (H3).
-import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { compiled } from "./self";
+import { existsSync } from "./files";
 
 interface Kernel {
   OpenProcess(access: number, inherit: number, pid: number): unknown;

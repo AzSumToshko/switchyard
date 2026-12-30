@@ -1,11 +1,12 @@
 // Brings the notes Claude Code keeps by itself (~/.claude/projects/<folder>/memory/*.md) into the
 // memory bank, where Codex and Cursor see them too. The originals are left as they are, and a note
 // is brought in once: its file's path is kept as where it came from.
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, parse } from "node:path";
 import { firstSentence, parseHeader, samePath, slug, type MemoryStore, type NoteType } from "./memory";
 import { projectRoot } from "./roots";
+import { existsSync } from "./files";
 
 const CLAUDE_PROJECTS = join(homedir(), ".claude", "projects");
 const MAX_BYTES = 60_000;

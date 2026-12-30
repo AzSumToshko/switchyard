@@ -1,10 +1,11 @@
 // Which engine is asked: Docker's "contexts", read from the files the docker command keeps them in.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseEndpoint, type Endpoint } from "./engine";
 import type { ContextRow } from "./types";
+import { existsSync } from "../files";
 
 const DOCKER_DIR = () => process.env.DOCKER_CONFIG || join(homedir(), ".docker");
 const DEFAULT_ENDPOINT = process.platform === "win32" ? "npipe:////./pipe/docker_engine" : "unix:///var/run/docker.sock";

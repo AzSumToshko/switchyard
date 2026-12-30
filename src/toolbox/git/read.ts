@@ -1,9 +1,9 @@
 // The git tools that only look: status, log, diff, show, branches, blame. Each answers in short
 // lines, cut to a budget, with secrets hidden and the repository's text labelled as data.
-import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { answer, charsOf, clean, currentBranch, cutLine, git, gitFailure, gitMust, pathsOf, REPO_DATA, repoOf, revArg, secretLookingFile, type Repo } from "./run";
+import { existsSync } from "../../files";
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
   const number = Math.floor(Number(value));

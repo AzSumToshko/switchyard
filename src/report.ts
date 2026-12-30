@@ -7,7 +7,7 @@
 // holds up the task: every part has its own time limit and size cap, and a part that goes wrong is
 // recorded as failed in report.json rather than left out. A report still being made when the
 // service stops is made again on the next start.
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { extname, join, relative } from "node:path";
 import { TASK_DIR, HOME } from "./config";
@@ -20,6 +20,7 @@ import { guardedEnv } from "./gitguard";
 import { worktreeDiff } from "./worktree";
 import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, keptChange, locationText, notableCommands, openFrom, redact, redactCut, secretFile, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
 import { autoShots, type ShotTools } from "./reportshots";
+import { copyFileSync, existsSync, rmSync } from "./files";
 
 export const REPORTS_DIR = join(HOME, "reports");
 const FORMAT = 1;

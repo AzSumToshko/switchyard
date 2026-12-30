@@ -1,7 +1,7 @@
 // How this program starts another copy of itself.
 // From source it is "bun cli.ts <command>"; built into a single executable it is "<exe> <command>".
-import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { existsSync } from "./files";
 
 /** True when running as a compiled executable rather than under the bun runtime. */
 export const compiled = !/^bun(\.exe)?$/i.test(basename(process.execPath));

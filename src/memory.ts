@@ -8,7 +8,7 @@
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
@@ -16,6 +16,8 @@ import { HOME } from "./config";
 import { detach } from "./memuse";
 import { redact } from "./reportkit";
 import { readJson, writeJson, writeText } from "./store";
+import { existsSync, rmSync } from "./files";
+import { localPath } from "./ide/netlink";
 
 export const VAULT = join(HOME, "memory");
 
@@ -1529,7 +1531,8 @@ export class MemoryStore {
    * are looked at: a note does not tell whether a file elsewhere exists.
    */
   fileStates(note: Note): { path: string; state: "ok" | "changed" | "missing" }[] {
-    const root = note.project && isAbsolute(note.project) && existsSync(note.project) ? resolve(note.project) : "";
+    // A note's header is text anyone may have written: a project on another computer is not looked at (localPath).
+    const root = note.project && isAbsolute(note.project) && localPath(note.project) && existsSync(note.project) ? resolve(note.project) : "";
     return note.files.map((path) => {
       const full = root ? resolve(root, path) : "";
       const inside = full !== "" && insideProject(path) && !relative(root, full).startsWith("..") && !isAbsolute(relative(root, full));

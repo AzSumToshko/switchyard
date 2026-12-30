@@ -2,8 +2,9 @@
 // computer. An extension brings a grammar (a WebAssembly file Zed compiled) and the same kind of
 // settings and queries the built-in languages have, so the editor can use them as they are.
 // Nothing is run from an extension: only its language files are read.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { existsSync } from "../files";
 
 const QUERIES = ["highlights", "injections", "outline", "brackets", "indents"] as const;
 const MAX_GRAMMAR_BYTES = 12 * 1024 * 1024;

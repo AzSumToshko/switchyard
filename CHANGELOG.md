@@ -38,6 +38,11 @@ the Android app goes to 0.22.5.
 ### Steadier
 - The app's service is built with Bun 1.3.14. The version before could stop the service without
   warning while matching some kinds of text.
+- A very long file or folder name, in a request, a tool's call or a container's labels, no longer
+  stops the service. It is answered as a name that is not there.
+- Docker: compose files and folders named by a container are looked for only on this computer.
+- Places on another computer named in a working copy's .git file, a tool's result, a memory note or
+  a folder a tool is asked to run or search in are not looked at.
 
 ### Memory use
 - The service no longer grows by tens of megabytes each time it looks for tool updates, or each time

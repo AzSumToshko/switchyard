@@ -2,7 +2,7 @@
 // screen or of one window, the clipboard, opening something for the user, telling the user
 // something, and asking the user a question and waiting for the answer.
 import { lookup } from "node:dns/promises";
-import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { realpathSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { captureScreen } from "../shots";
 import { prettyBody } from "./browser";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "./outputs";
 import { VIEWABLE } from "./scopes";
+import { existsSync, which } from "../files";
 
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
 
@@ -339,13 +340,13 @@ export async function openForUser(
     }
     if (shown) return { text: args.changes ? `Showed the changes in ${full} in Switchyard's editor.` : `Opened ${where} in Switchyard's editor.` };
     // Otherwise the editor the user has: Zed first, then VS Code, then Cursor.
-    const zed = Bun.which("zed") ?? [join(process.env.LOCALAPPDATA ?? "", "Programs", "Zed", "bin", "zed.exe"), join(process.env.LOCALAPPDATA ?? "", "Zed", "bin", "zed.exe")].find((path) => existsSync(path));
+    const zed = which("zed") ?? [join(process.env.LOCALAPPDATA ?? "", "Programs", "Zed", "bin", "zed.exe"), join(process.env.LOCALAPPDATA ?? "", "Zed", "bin", "zed.exe")].find((path) => existsSync(path));
     if (zed) {
       start([zed, where]);
       return { text: `Opened ${where} in Zed.` };
     }
     for (const [name, label] of [["code", "VS Code"], ["cursor", "Cursor"]] as const) {
-      const found = Bun.which(name);
+      const found = which(name);
       // On Windows these are .cmd files, which only cmd.exe runs, and cmd.exe would read & or | in a
       // file's name as a command. The editor's own program beside it takes the same arguments.
       const program = found && /\.(cmd|bat)$/i.test(found) ? editorProgram(found, label) : found;

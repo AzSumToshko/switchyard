@@ -1,11 +1,11 @@
 // What the desktop app asks of the browser beyond a picture a second: the live view, the user's
 // clicks and keys in it, and connecting the user's own browser. Reached with the daemon's own
 // token only; a worker's token gets no further than /tools/call.
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CdpError } from "./cdp";
 import { ToolError } from "./outputs";
 import type { Toolbox } from "./service";
+import { existsSync } from "../files";
 
 export interface BrowserRequest {
   path: string;

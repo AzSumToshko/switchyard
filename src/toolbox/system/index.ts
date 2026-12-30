@@ -20,6 +20,7 @@ import { Shell } from "./ps";
 import { servicesChange, servicesRead } from "./services";
 import { Jobs, softwareChange, softwareRead } from "./software";
 import { restoreFacts, trash, trashList, trashRestore } from "./trash";
+import { which } from "../../files";
 
 /** What the app shows of the computer. */
 export interface Summary {
@@ -63,7 +64,7 @@ export class SystemService {
   async refresh(): Promise<Summary> {
     this.refreshing ??= (async () => {
       const os = await import("node:os");
-      const [cpu, dev, docker, wifi, net] = await Promise.all([cpuLoad(300), devPorts().catch(() => []), Bun.which("docker") ? dockerUp(8000).then((version) => version ?? (false as const)).catch(() => false as const) : null, wifiNow().catch(() => []), tailscale().catch(() => undefined)]);
+      const [cpu, dev, docker, wifi, net] = await Promise.all([cpuLoad(300), devPorts().catch(() => []), which("docker") ? dockerUp(8000).then((version) => version ?? (false as const)).catch(() => false as const) : null, wifiNow().catch(() => []), tailscale().catch(() => undefined)]);
       const on = wifi.find((entry) => entry.ssid);
       const peers = Object.values(net?.Peer ?? {});
       this.summary = {

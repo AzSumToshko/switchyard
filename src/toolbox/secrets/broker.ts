@@ -6,7 +6,7 @@
 // Names, rules and counts are in ~/.switchyard/secrets.json, uses in secrets-log.jsonl, values only
 // in Windows Credential Manager (credman.ts).
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { HOME } from "../../config";
@@ -17,6 +17,7 @@ import { ToolError, type Caller } from "../outputs";
 import type { Toolbox } from "../service";
 import { windowsVault, type Credential, type Vault } from "./credman";
 import { MIN_VALUE, Redactor } from "./redact";
+import { existsSync } from "../../files";
 
 export const KINDS = ["password", "api_key", "token", "login", "text"] as const;
 export type SecretKind = (typeof KINDS)[number];

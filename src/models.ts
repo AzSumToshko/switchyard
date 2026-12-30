@@ -6,7 +6,7 @@
 // model list, effort, mode. It sends no prompt, so no tokens are spent. The answer is kept in
 // ~/.switchyard/models.json and offered wherever models are chosen.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -16,6 +16,7 @@ import type { Launch } from "./config";
 import { guard, release } from "./procguard";
 import { writeJson } from "./store";
 import type { OptionChoice } from "./types";
+import { existsSync, rmSync } from "./files";
 
 const PROBE_TIMEOUT_MS = 90_000;
 /** A model first seen this recently is marked new where models are chosen. */

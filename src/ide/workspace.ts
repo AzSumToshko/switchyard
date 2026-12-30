@@ -5,14 +5,15 @@
 // A path that reaches the daemon is text from the interface, so it is made into the file
 // system's own spelling before it is compared: "..", a junction or a link must not lead out of
 // the folder it claims to be in.
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { HOME } from "../config";
 import { canonical } from "../gitops";
 import { readJson, writeJson } from "../store";
-import { localDrive, reachesNetwork } from "./netlink";
+import { localDrive, localPath } from "./netlink";
+import { existsSync } from "../files";
 
-export { localDrive };
+export { localDrive, localPath };
 
 export const IDE_STATE_PATH = join(HOME, "ide.json");
 
@@ -35,21 +36,6 @@ export interface Root {
 const MAX_POINTED = 4000;
 /** How many folders the user's trust is remembered for; past that the oldest is forgotten, which only ever asks again. */
 const MAX_TRUSTED = 400;
-
-/**
- * A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
- * Anything else is refused before the file system is asked, since Windows has many spellings that
- * reach another computer, and looking at one makes Windows sign in to that server: two slashes of
- * either kind (`\\server`, `//server`, `\/server`), the device forms (`\\?\UNC\`, `\\.\pipe\`) and
- * the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`). A local path in a device form
- * (`\\?\C:\`) and one relative to the current drive (`\work`) are refused with them: nothing here
- * is handed one, and so is a colon past the drive's (`C:\work\name:stream`, a stream of a file,
- * whose opening follows a link at `name`). The drive must be this computer's own too (see
- * `localDrive`), and no link or junction on the way may lead to a share (`reachesNetwork`, which
- * reads each link without following it). Elsewhere than Windows (the tests may run there), an absolute path with one slash.
- * The same rule as `drive_path` in app/src/main.rs.
- */
-export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && !path.includes(":", 2) && localDrive(path[0]!) && !reachesNetwork(path) : /^\/(?![\\/])/.test(path));
 
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 

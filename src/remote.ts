@@ -14,7 +14,7 @@
 // device of its own: the computer lists them, can forget any one of them, and forgets one by itself
 // once it has not been used for `remote.device_days` days. The pairing code travels after the # of
 // a link, which browsers never send anywhere; nothing secret is ever part of a path or a query.
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -26,6 +26,7 @@ import type { LiveAgent } from "./live";
 // The phone's page: one file with its script and styles inside, built from ui/phone by ui/build.ts
 // (bun run build:ui; installing the dependencies builds it too).
 import mobilePage from "../ui/dist/phone/index.html" with { type: "text" };
+import { existsSync, which } from "./files";
 // Imported as text it is a string; bun's types only know the other way of importing a page.
 const MOBILE = mobilePage as unknown as string;
 import SHELL from "../mobile/version.json";
@@ -90,7 +91,7 @@ const inCgnat = (address: string) => {
 /** Tailscale's command line, where an installation puts it. */
 function tailscaleCli(): string | undefined {
   const installed = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean).map((root) => join(root!, "Tailscale", "tailscale.exe"));
-  return installed.find((path) => existsSync(path)) ?? Bun.which("tailscale") ?? undefined;
+  return installed.find((path) => existsSync(path)) ?? which("tailscale") ?? undefined;
 }
 
 /**

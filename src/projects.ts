@@ -1,8 +1,8 @@
 // Per-project profiles: what every agent working in a project should know and how its work is checked.
-import { existsSync } from "node:fs";
 import { readJson, writeJson } from "./store";
 import { join, resolve } from "node:path";
 import { HOME } from "./config";
+import { existsSync } from "./files";
 
 export const PROJECTS_PATH = join(HOME, "projects.json");
 

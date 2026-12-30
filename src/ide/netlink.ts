@@ -4,9 +4,11 @@
 // does. So each link along the path is read without being followed, and the first one that leads
 // off this computer ends the walk. The same rule as `reaches_network` in app/src/system.rs.
 //
-// Imports nothing of Switchyard's own: src/gitops.ts uses it, and the editor imports gitops.
+// Imports nothing of Switchyard's own but src/files.ts, which imports nothing: src/gitops.ts uses
+// it, and the editor imports gitops.
 import { lstatSync, readdirSync, readlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { LONGEST_PATH } from "../files";
 
 /** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
 const DRIVE_ANSWER_MS = 10_000;
@@ -115,6 +117,25 @@ function missing(parent: string, name: string, err: unknown): boolean {
   }
   const opened = name.replace(/[. ]+$/, "").toUpperCase();
   return !names.some((there) => there.toUpperCase() === opened || there.toUpperCase() === name.toUpperCase());
+}
+
+/**
+ * A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
+ * Anything else is refused before the file system is asked, since Windows has many spellings that
+ * reach another computer, and looking at one makes Windows sign in to that server: two slashes of
+ * either kind (`\\server`, `//server`, `\/server`), the device forms (`\\?\UNC\`, `\\.\pipe\`) and
+ * the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`). A local path in a device form
+ * (`\\?\C:\`) and one relative to the current drive (`\work`) are refused with them: nothing here
+ * is handed one, and so is a colon past the drive's (`C:\work\name:stream`, a stream of a file,
+ * whose opening follows a link at `name`), and a path longer than any file can have (`LONGEST_PATH`
+ * of src/files.ts, or `longest` when the caller knows a shorter bound). The drive must be this computer's own too
+ * (see `localDrive`), and no link or junction on the way may lead to a share (`reachesNetwork`,
+ * which reads each link without following it). Elsewhere than Windows (the tests may run there),
+ * an absolute path with one slash. The same rule as `drive_path` in app/src/main.rs.
+ */
+export function localPath(path: string, longest = LONGEST_PATH): boolean {
+  if (typeof path !== "string" || path.length > Math.min(longest, LONGEST_PATH)) return false;
+  return process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && !path.includes(":", 2) && localDrive(path[0]!) && !reachesNetwork(path) : /^\/(?![\\/])/.test(path);
 }
 
 /**

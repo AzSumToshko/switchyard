@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { writeText } from "./store";
 import { compareVersions, currentAdapter, parseVersion } from "./adapters";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { existsSync, which } from "./files";
 
 export const HOME = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
 export const CONFIG_PATH = join(HOME, "config.toml");
@@ -1095,7 +1096,7 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
   // models arrive without waiting for Zed. A worker that is running keeps the copy it started with.
   const copy = currentAdapter(id);
   if (copy) {
-    const node = copy.needsNode ? Bun.which("node") : undefined;
+    const node = copy.needsNode ? which("node") : undefined;
     if (!copy.needsNode) return { cmd: copy.entry, args: [] };
     if (node) return { cmd: node, args: [copy.entry] };
   }
@@ -1118,8 +1119,8 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
     const installed = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "cursor-agent") : "";
     const own = [installed && join(installed, "cursor-agent.cmd"), installed && join(installed, "agent.cmd"), join(homedir(), ".local", "bin", "cursor-agent")]
       .find((path) => path && existsSync(path));
-    const agent = Bun.which("agent");
-    const onPath = Bun.which("cursor-agent") ?? own ?? (agent && /cursor/i.test(agent) ? agent : null);
+    const agent = which("agent");
+    const onPath = which("cursor-agent") ?? own ?? (agent && /cursor/i.test(agent) ? agent : null);
     if (onPath) return viaShell(onPath, ["acp"]);
     return { error: "Cursor's agent CLI (cursor-agent) was not found. Install Cursor in Zed (Agent panel > External Agents > Cursor) or install the Cursor CLI from cursor.com/cli and sign in with \"cursor-agent login\"; then it is found by itself. Until then tasks are not routed to Cursor." };
   }
