@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, NOTIFY_TOKEN_STORED, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
@@ -74,6 +74,7 @@ import { memoryLine } from "./memuse";
 import { memoryRoutes } from "./memoryroutes";
 import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
 import { useHomelab } from "./toolbox/system/homelab";
+import { copyFileSync, existsSync, rmSync, which as findProgram } from "./files";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -1731,7 +1732,7 @@ function serve(): void {
           // A folder the request names is told by its spelling before the editor or anything else looks
           // it up: asking about a folder on another computer signs in to that computer (localFolder).
           if (post && (path === "/tasks" || path === "/plans" || path === "/plans/draft") && !body.reviewOf && !localFolder(body.cwd)) {
-            return json({ error: `${typeof body.cwd === "string" && body.cwd ? body.cwd : "That"} is not a folder on this computer's drives.` }, 400);
+            return json({ error: `${typeof body.cwd === "string" && body.cwd ? body.cwd.slice(0, 300) : "That"} is not a folder on this computer's drives.` }, 400);
           }
           if (post && who === "full") {
             const refused = agentFolders(path, body).map((folder) => ide.agentRefusal(folder)).find(Boolean);
@@ -1935,10 +1936,10 @@ function serve(): void {
               configError: configProblem ?? null,
               corruptFiles,
               zed: { ...zedStatus([mcpExe, ...mcpArgs]), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
-              git: Bun.which("git") !== null,
+              git: findProgram("git") !== null,
               processGuard: jobActive() ? "Agents end with the daemon (Windows job object)." : "Agents are recorded and ended by the next daemon if this one stops unexpectedly.",
               readUsage: hub.getConfig().read_usage,
-              gh: Bun.which("gh") !== null,
+              gh: findProgram("gh") !== null,
               remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
               agents: Object.entries(hub.getConfig().agents).filter(([, agent]) => !agent.custom).map(([id, agent]) => {
                 const launch = resolveLaunch(id, agent);

@@ -18,7 +18,7 @@
 // text of the reply (to Microsoft's speech service). A question that needs the web (look_up) goes to
 // a second Claude, by itself, and from there to a web search (src/jarvis-lookup.ts).
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig, type VoiceStyle } from "./config";
@@ -43,6 +43,7 @@ import ENGINES from "../voice/engines.py" with { type: "text" };
 import CARD_WORKER from "../voice/gpu/worker.py" with { type: "text" };
 import CARD_PYPROJECT from "../voice/gpu/pyproject.toml" with { type: "text" };
 import CARD_LOCK from "../voice/gpu/uv.lock" with { type: "text" };
+import { existsSync, rmSync, which as findProgram } from "./files";
 
 export const VOICE_DIR = join(HOME, "voice");
 const APP_DIR = join(VOICE_DIR, "app");
@@ -389,7 +390,7 @@ export function installProblem(config: VoiceConfig): string | null {
 
 /** uv sets up Python and the packages. It is a single program, and needed only for installing. */
 function findUv(): string | undefined {
-  const found = Bun.which("uv");
+  const found = findProgram("uv");
   if (found) return found;
   const exe = process.platform === "win32" ? "uv.exe" : "uv";
   return [join(homedir(), ".local", "bin", exe), join(homedir(), ".cargo", "bin", exe)].find((path) => existsSync(path));
@@ -934,7 +935,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
  */
 function claudeCommand(system: string, model: string, io: string[], schema: object, tool = ""): string[] {
   // PATH as it is now: Bun.which alone keeps the one the process started with.
-  const claude = Bun.which("claude", { PATH: process.env.PATH ?? "" }) ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
+  const claude = findProgram("claude", { PATH: process.env.PATH ?? "" }) ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
   if (!claude) throw new Error("Claude Code was not found. It is needed to understand commands.");
   // A .cmd shim cannot take these arguments safely through cmd.exe; the real executable can.
   if (/\.(cmd|bat)$/i.test(claude)) throw new Error("Claude Code is installed as a script shim; install the native build (claude.exe) to use the voice assistant.");

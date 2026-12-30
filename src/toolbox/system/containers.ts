@@ -1,11 +1,11 @@
 // Linux on this computer: WSL's distributions, and whether Docker's engine runs in one.
-import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import type { WslFound } from "../scopes";
 import type { ProgramRun } from "../tooldef";
 import { clamp, count, cut, limited, table } from "./format";
 import { cli, program, type CliResult } from "./ps";
+import { existsSync } from "../../files";
 
 const EXTRA = { WSL_UTF8: "1" };
 const failed = (result: CliResult, what: string): never => {

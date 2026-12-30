@@ -5,8 +5,9 @@
 //
 // The file is the project's, written by whoever wrote the project (the agent among them): what is
 // read from it is shown as data, cut short, and never decides anything by itself.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { existsSync } from "../../files";
 
 const NAMES = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
 const OVERRIDES = ["compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"];

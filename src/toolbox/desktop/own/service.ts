@@ -3,7 +3,7 @@
 //
 // Windows runs one sandbox at a time, so one caller has it and another is told who.
 import { randomBytes, randomInt } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readJson, writeJson } from "../../../store";
 import { inside } from "../../../shots";
@@ -17,6 +17,7 @@ import guest from "./guest.ps1.txt";
 import type { OwnHealth } from "./health";
 import { Refused, dial, isPrivate } from "./link";
 import { GUEST, configXml, windowsSandbox, type SandboxHost } from "./sandbox";
+import { copyFileSync, existsSync, rmSync } from "../../../files";
 
 export interface OwnHooks {
   log(message: string): void;

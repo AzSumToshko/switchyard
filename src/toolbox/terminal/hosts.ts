@@ -1,11 +1,12 @@
 // Whether an ssh host can be reached right now, and what is likely wrong when it cannot.
 import { lookup } from "node:dns/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { homelab } from "../system/homelab";
 import { hostName, sshPath } from "./shells";
+import { existsSync, which } from "../../files";
 
 /**
  * What the user said about their own hosts, given with every answer about one: the homelab's name is
@@ -62,7 +63,7 @@ export const realDeps = (): HostDeps => ({
     socket.once("error", (err: NodeJS.ErrnoException) => finish(err.code === "ECONNREFUSED" ? "refused" : "no answer"));
   }),
   ssh: sshPath(),
-  tailscale: Bun.which("tailscale") ?? [join(process.env.ProgramFiles ?? "C:\\Program Files", "Tailscale", "tailscale.exe")].find((path) => existsSync(path)),
+  tailscale: which("tailscale") ?? [join(process.env.ProgramFiles ?? "C:\\Program Files", "Tailscale", "tailscale.exe")].find((path) => existsSync(path)),
   configHosts: () => {
     try {
       return namesIn(readFileSync(join(homedir(), ".ssh", "config"), "utf8"));

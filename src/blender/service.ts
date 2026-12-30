@@ -3,7 +3,7 @@
 // through its standard input and answers come back as files (py/bridge.py), so there is no port
 // and nothing else can reach it. A finished picture is rendered by another Blender, from a copy of
 // the scene, and the agent goes on working meanwhile.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { guardTree, type ProcessTree } from "../procguard";
 import { ToolError } from "../toolbox/outputs";
@@ -14,6 +14,7 @@ import PAINT from "./py/paint.py" with { type: "text" };
 import RENDER from "./py/render_job.py" with { type: "text" };
 import SEE from "./py/see.py" with { type: "text" };
 import SY from "./py/sy.py" with { type: "text" };
+import { copyFileSync, existsSync, rmSync } from "../files";
 
 const SCRIPTS: Record<string, string> = { "bridge.py": BRIDGE, "sy.py": SY, "see.py": SEE, "make.py": MAKE, "paint.py": PAINT, "render_job.py": RENDER };
 const START_MS = 90_000;

@@ -5,7 +5,6 @@
 // into it, so later steps build on earlier ones. Nothing reaches the user's project until they
 // apply the finished plan.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
 import type { Hub } from "./hub";
@@ -14,6 +13,7 @@ import { readJson, writeJson } from "./store";
 import type { Task } from "./types";
 import { localFolder } from "./roots";
 import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWorktree, type Worktree } from "./worktree";
+import { existsSync } from "./files";
 
 export const PLANS_PATH = join(HOME, "plans.json");
 const MAX_STEPS = 12;

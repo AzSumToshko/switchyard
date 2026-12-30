@@ -1,7 +1,7 @@
 // Whether this computer can give an agent a desktop of its own, and what the user has to switch on
 // when it cannot. Only looks: Switchyard never turns a Windows feature on by itself.
-import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { existsSync, which } from "../../../files";
 
 export interface OwnHealth {
   /** A sandbox can be started now. */
@@ -45,7 +45,7 @@ export const thisComputer: Probe = {
   wsb() {
     // An app alias: a link that existsSync may not follow, so it is looked for by name first.
     const alias = join(process.env.LOCALAPPDATA ?? "", "Microsoft", "WindowsApps", "wsb.exe");
-    return Bun.which("wsb") ?? (existsSync(alias) ? alias : undefined);
+    return which("wsb") ?? (existsSync(alias) ? alias : undefined);
   },
   exe() {
     const path = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsSandbox.exe");

@@ -5,7 +5,6 @@
 // Nothing runs while nobody looks: the first question opens the engine's stream of events, and a
 // minute and a half after the last one it is closed again. In between the state follows the
 // events, so a container started in a terminal shows up as fast as one started here.
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "../config";
 import { readJson, writeJson } from "../store";
@@ -21,6 +20,7 @@ import { modules } from "./modules";
 import { containerRow, imageRow, inspected, knownFrom, LABEL, networkRow, stackRows, volumeRow, type Inspected, type KnownStack } from "./rows";
 import { Stats } from "./stats";
 import type { ContainerAction, ContainerRow, DockerState, EngineState, EngineView, EventRow, ImageRow, NetworkRow, StackRow, StatePart, VolumeRow } from "./types";
+import { existsSync } from "../files";
 
 export { DockerError } from "./engine";
 

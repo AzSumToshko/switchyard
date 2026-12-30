@@ -3,7 +3,7 @@
 // The engine itself cannot read a volume; a container can. So a small one of our own is made with
 // the volume in it, told what to do, and taken away again: without a network, marked so that no
 // list shows it, and ending by itself when the daemon goes, however it goes.
-import { existsSync, renameSync, rmSync, statSync } from "node:fs";
+import { renameSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { createGunzip, createGzip } from "node:zlib";
@@ -16,6 +16,7 @@ import { LABEL, time } from "./rows";
 import { each, MAX_WAIT_MS, pause, type DockerService, type Routes } from "./service";
 import { readTar, type TarEntry } from "./tar";
 import type { ActionResult, ContainerRow, VolumeDetail } from "./types";
+import { existsSync, rmSync } from "../files";
 
 const IMAGE = "busybox:1.36";
 /** While a volume is put back, its new contents wait here, inside the volume itself. */

@@ -1,11 +1,11 @@
 // What happened on one day, per project: what agents were asked, what Switchyard's tasks did,
 // what was committed, and what is still open. Built from data Switchyard already has.
-import { existsSync } from "node:fs";
 import { guardedEnv } from "./gitguard";
 import type { Session } from "./insights";
 import type { LiveAgent } from "./live";
 import { localFolder, projectName, projectRoot } from "./roots";
 import type { Task } from "./types";
+import { existsSync } from "./files";
 
 export interface DigestProject {
   name: string;

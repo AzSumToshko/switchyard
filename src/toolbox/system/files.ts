@@ -4,13 +4,13 @@
 // Windows Search index (fast, knows contents, but only the folders Windows indexes), and walking
 // the folders (always works, bounded in time). The answer says which one it was and what it missed.
 import { readdir, readFile, stat } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { wildcard } from "../saferegex";
 import { ago, bytes, clamp, count, limited, stamp, table } from "./format";
 import { cli, list, program, type Shell } from "./ps";
+import { existsSync } from "../../files";
 
 export interface SearchArgs {
   name?: string;

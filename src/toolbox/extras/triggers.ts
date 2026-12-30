@@ -5,12 +5,13 @@
 // The rules are those of timed schedules: nothing starts while the schedule's previous task is
 // still working, and what happened meanwhile (or while Switchyard was off) is not caught up on.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { runCheck } from "../../checks";
 import { UNSEEN_MARKS } from "../../phone-marks";
 import { processNames, windowTitles } from "./winlist";
+import { existsSync } from "../../files";
 
 /** A file that appears in a folder, or changes there. */
 export interface FileTrigger {

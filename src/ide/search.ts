@@ -2,11 +2,12 @@
 // ripgrep does the looking when it is installed, since it reads a large project in a moment;
 // without it the daemon reads the files itself. Either way files git ignores are left out, as
 // in Zed's project search, and the answer is cut off at a number of matches the list can show.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { decode, encode, versionOf, writeWhole } from "./files";
 import type { Finder } from "./finder";
 import { IdeError, type Workspace } from "./workspace";
+import { existsSync, which } from "../files";
 
 const MAX_MATCHES = 3000;
 const MAX_LINE = 400;
@@ -74,7 +75,7 @@ function matchGlob(globList: string[], path: string): boolean {
 }
 
 export class Search {
-  private rg = Bun.which("rg");
+  private rg = which("rg");
 
   constructor(private readonly workspace: Workspace, private readonly finder: Finder, private readonly useRipgrep = true) {}
 

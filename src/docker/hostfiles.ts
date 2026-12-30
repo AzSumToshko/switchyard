@@ -1,12 +1,13 @@
 // This computer's side of copying to and from Docker: where a file is put, under which name, and
 // folders as an archive. What comes out of a container is not trusted: its names cannot lead out of
 // the folder it is put in, and no link is ever made on this computer that could.
-import { constants, existsSync, statSync } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readdir, rm, utimes, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize } from "node:path";
 import { DockerError } from "./engine";
 import { readTar, type TarWrite } from "./tar";
+import { existsSync } from "../files";
 
 /** The folder something is written into: the one that was chosen, else the user's Downloads. */
 export function targetFolder(given: unknown): string {

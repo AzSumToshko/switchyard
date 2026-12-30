@@ -4,7 +4,6 @@
 // Every route is for Switchyard's own programs only (src/peer.ts): these routes read and write
 // files wherever the person opened a folder, so the daemon's token alone, which an agent can
 // read, must not be enough to call them.
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { canonical } from "../gitops";
 import { cleanMessage, commitPrompt, type WrittenMessage } from "./commitmessage";
@@ -21,6 +20,7 @@ import { Unsaved } from "./unsaved";
 import { UserFiles } from "./userfiles";
 import { Watcher } from "./watch";
 import { IdeError, localPath, Workspace } from "./workspace";
+import { existsSync } from "../files";
 
 export { IdeError } from "./workspace";
 

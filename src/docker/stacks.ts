@@ -5,7 +5,7 @@
 // What compose resolves of a file holds every password in it. It is read here and only named
 // parts of it are handed on; the values never are, not even inside an error.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { HOME } from "../config";
 import { redact } from "../reportkit";
@@ -18,6 +18,7 @@ import type { JobHandle } from "./jobs";
 import { envRows, type KnownStack } from "./rows";
 import type { DockerService, Routes } from "./service";
 import type { StackAction, StackCheck, StackFiles, StackGraph, StackGraphService } from "./types";
+import { existsSync, rmSync } from "../files";
 
 const MAX_TEXT = 1024 * 1024;
 const KEEP_BACKUPS = 20;

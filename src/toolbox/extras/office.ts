@@ -2,7 +2,7 @@
 // the programs themselves. The work is done by office.cs.txt in a hidden PowerShell process that
 // stays up between calls, so a call takes milliseconds; this file starts it, asks it, words its
 // answers, and decides where files may go.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import { guard, release } from "../../procguard";
 import { run } from "../../toolchain";
@@ -11,6 +11,7 @@ import { ToolError, outputPath, projectPath, saveCopy, type Caller, type ToolRes
 import { realPath, remotePath } from "../scopes";
 import { judged, type CallFacts } from "../tooldef";
 import SOURCE from "./office.cs.txt" with { type: "text" };
+import { existsSync } from "../../files";
 
 export type OfficeApp = "excel" | "word" | "outlook" | "powerpoint";
 export const OFFICE_APPS: Record<OfficeApp, { label: string; exe: string }> = {

@@ -1,8 +1,9 @@
 // First-run setup: whether it has been done, and registering Switchyard's tools with Zed.
-import { copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, TASK_DIR } from "./config";
 import { readJson, writeJson, writeText } from "./store";
+import { copyFileSync, existsSync } from "./files";
 
 const SETUP_PATH = join(HOME, "setup.json");
 

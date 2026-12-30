@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, openSync, readFileSync } from "node:fs";
+import { openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DAEMON_INFO_PATH, DAEMON_LOG_PATH, ensureHome } from "./config";
 import { selfCommand } from "./self";
@@ -8,6 +8,7 @@ import type { Config } from "./config";
 import type { LiveView } from "./taskview";
 import type { AgentInfo, CreateTaskRequest, Task, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
+import { existsSync } from "./files";
 
 interface DaemonInfo {
   port: number;

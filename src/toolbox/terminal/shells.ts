@@ -1,8 +1,8 @@
 // The command line a terminal is opened with: a shell to type into, one command, or ssh to a host.
-import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ToolError } from "../outputs";
 import { quoteArg } from "./conpty";
+import { existsSync, which } from "../../files";
 
 export const SHELLS = ["powershell", "pwsh", "cmd", "bash", "wsl"] as const;
 export type Shell = (typeof SHELLS)[number];
@@ -26,7 +26,7 @@ const PASS_CODE = "\n$ok = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE } elseif 
 
 /** Git's bash. The `bash` in System32 is WSL's, and is what plain `bash` often finds. */
 export function gitBash(): string | undefined {
-  const git = Bun.which("git");
+  const git = which("git");
   const roots = [git && dirname(dirname(git)), process.env.ProgramFiles && join(process.env.ProgramFiles, "Git"), process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs", "Git")];
   return roots.filter((root): root is string => Boolean(root)).map((root) => join(root, "bin", "bash.exe")).find((path) => existsSync(path));
 }
@@ -34,7 +34,7 @@ export function gitBash(): string | undefined {
 /** Windows' own ssh before any other, so ~/.ssh is the one in the user's profile. */
 export function sshPath(): string | undefined {
   const own = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe");
-  return existsSync(own) ? own : Bun.which("ssh") ?? undefined;
+  return existsSync(own) ? own : which("ssh") ?? undefined;
 }
 
 /** A host as ssh takes it: a name from ~/.ssh/config, or user@address. Never something ssh would read as an option. */
@@ -62,7 +62,7 @@ export function commandLineFor(options: { command?: string; shell?: Shell; host?
   switch (shell) {
     case "powershell":
     case "pwsh": {
-      const exe = Bun.which(shell);
+      const exe = which(shell);
       if (!exe) throw new ToolError(shell === "pwsh" ? "PowerShell 7 (pwsh) is not installed here. Use shell powershell." : "PowerShell was not found.");
       const parts = command ? [exe, "-NoLogo", "-NoProfile", "-Command", command + PASS_CODE] : [exe, "-NoLogo", "-NoProfile", "-NoExit", "-Command", QUIET];
       return { commandLine: parts.map(quoteArg).join(" "), shown };
@@ -78,7 +78,7 @@ export function commandLineFor(options: { command?: string; shell?: Shell; host?
       return { commandLine: [exe, "-l", ...(command ? ["-c", command] : ["-i"])].map(quoteArg).join(" "), shown };
     }
     case "wsl": {
-      const exe = Bun.which("wsl");
+      const exe = which("wsl");
       if (!exe) throw new ToolError("WSL is not installed here.");
       return { commandLine: [exe, ...(command ? ["--", "bash", "-lc", command] : [])].map(quoteArg).join(" "), shown };
     }

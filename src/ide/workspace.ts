@@ -5,12 +5,13 @@
 // A path that reaches the daemon is text from the interface, so it is made into the file
 // system's own spelling before it is compared: "..", a junction or a link must not lead out of
 // the folder it claims to be in.
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { HOME } from "../config";
 import { canonical } from "../gitops";
 import { readJson, writeJson } from "../store";
 import { localDrive, reachesNetwork } from "./netlink";
+import { existsSync } from "../files";
 
 export { localDrive };
 

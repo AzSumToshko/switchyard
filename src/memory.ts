@@ -8,7 +8,7 @@
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
@@ -16,6 +16,7 @@ import { HOME } from "./config";
 import { detach } from "./memuse";
 import { redact } from "./reportkit";
 import { readJson, writeJson, writeText } from "./store";
+import { existsSync, rmSync } from "./files";
 
 export const VAULT = join(HOME, "memory");
 

@@ -3,12 +3,13 @@
 //
 // Pages are captured with the Edge or Chrome already on the machine, headless. The screen is
 // captured through PowerShell and .NET, which every Windows has.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HOME } from "./config";
 import { canonical, remotePath } from "./gitops";
 import { guard, release } from "./procguard";
+import { copyFileSync, existsSync, rmSync, which as findProgram } from "./files";
 
 export const SHOTS_DIR = join(HOME, "shots");
 const CAPTURE_TIMEOUT_MS = 40_000;
@@ -18,7 +19,7 @@ export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg"
 function findBrowser(): string | undefined {
   const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean) as string[];
   const candidates = roots.flatMap((root) => [join(root, "Microsoft", "Edge", "Application", "msedge.exe"), join(root, "Google", "Chrome", "Application", "chrome.exe")]);
-  return candidates.find((path) => existsSync(path)) ?? Bun.which("msedge") ?? Bun.which("chrome") ?? Bun.which("chromium") ?? undefined;
+  return candidates.find((path) => existsSync(path)) ?? findProgram("msedge") ?? findProgram("chrome") ?? findProgram("chromium") ?? undefined;
 }
 
 /** True when pages can be captured on this computer. */

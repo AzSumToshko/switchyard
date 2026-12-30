@@ -12,13 +12,14 @@
 // Nothing here blocks an edit by itself. The hooks (src/hook.ts) and the tools (src/mcp.ts) ask,
 // and tell the agent what was found; only the user's strict setting turns a warning into a question
 // or a refusal.
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { HOME } from "./config";
 import { prompt } from "./prompts";
 import { localFolder, projectRoot, workingTop } from "./roots";
 import { readJson, writeJson } from "./store";
 import type { LiveAgent } from "./live";
+import { existsSync } from "./files";
 
 /** An explicit claim lasts this long unless it is renewed; it is renewed while its agent is active. */
 export const CLAIM_MS = 30 * 60_000;

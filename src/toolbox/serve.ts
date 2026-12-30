@@ -2,7 +2,7 @@
 // for until it answers, with its output kept to read back, and stopped when asked or when the
 // task that started it ends. Agents used to pick ports by hand and collide on them.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { detach } from "../memuse";
@@ -12,6 +12,7 @@ import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outp
 import { agentPattern, type AgentPattern } from "./saferegex";
 import { programLine } from "./scopes";
 import { judged } from "./tooldef";
+import { existsSync } from "../files";
 
 const MAX_LINES = 2000;
 const MAX_PER_CALLER = 8;

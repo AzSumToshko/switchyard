@@ -12,11 +12,12 @@
 // (Network), and so is every frame and the final address, before the picture is taken: anything
 // outside the rule that got through after all, or a page that ended up elsewhere, means no picture.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SHOTS_DIR } from "./shots";
 import { launchBrowser, type BrowserProcess } from "./toolbox/cdp";
+import { rmSync } from "./files";
 
 /**
  * True when a path a phone sent names a place on one of this computer's own drives (C:\ or C:/),

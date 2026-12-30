@@ -11,8 +11,9 @@
 // External diffs and diff drivers are kept out by --no-ext-diff and --no-textconv on every command
 // that compares; hooks by an empty hooks folder (src/worktree.ts noHooks). The user's own commits
 // (src/gitops.ts) keep the repository's filters and hooks, as a commit at the command line would.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync } from "./files";
 
 /**
  * Commands that never pass a file of the working tree through its filters: they read commits and

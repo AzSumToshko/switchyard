@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { guard, guardTree, release } from "../../procguard";
 import { processStartTime } from "../../procs";
 import { ToolError } from "../outputs";
+import { programName, which } from "../../files";
 
 /** Reads {i, s, a} lines (a number, a script, its input) and answers {i, r} or {i, e}. Input is plain ASCII, so the console's code page does not matter. */
 const LOOP = `
@@ -204,6 +205,8 @@ export interface CliResult {
 /** Runs a program without a shell in between, ended with everything it started when it takes too long. */
 export async function cli(command: string[], options: { timeoutMs?: number; cwd?: string; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<CliResult> {
   let child: ReturnType<typeof Bun.spawn>;
+  // A program's name longer than any file can have would end Bun itself, past catching (programName).
+  if (!programName(command[0])) return { code: null, out: "", err: "That program's name is too long.", timedOut: false };
   try {
     child = Bun.spawn(command, { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, cwd: options.cwd, env: { ...process.env, ...options.env } });
   } catch (err) {
@@ -247,7 +250,7 @@ export function program(name: string, places: string[] = []): string | null {
   if (known && Date.now() - known.at < 60_000) return known.path;
   // The Store's programs (winget) are links that seem not to exist when followed, so the link itself is looked at.
   const alias = join(process.env.LOCALAPPDATA ?? "", "Microsoft", "WindowsApps", `${name}.exe`);
-  const at = Bun.which(name) ?? [...places, alias].find((place) => lstatSync(place, { throwIfNoEntry: false })) ?? null;
+  const at = which(name) ?? [...places, alias].find((place) => lstatSync(place, { throwIfNoEntry: false })) ?? null;
   const path = at && realProgram(at);
   found.set(name, { path, at: Date.now() });
   return path;

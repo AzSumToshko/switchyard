@@ -4,7 +4,7 @@
 // plain index.html), photographs it at a desktop and a phone size, and says plainly why when it
 // could not. It has a time limit of its own, never holds the report up beyond it, and stops any
 // server it started, whatever happens.
-import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ReportLink } from "./reportkit";
@@ -12,6 +12,7 @@ import { canCapturePages, capturePage, IMAGE_TYPES } from "./shots";
 import type { BrowserService } from "./toolbox/browser";
 import type { Caller } from "./toolbox/outputs";
 import type { ServeService } from "./toolbox/serve";
+import { copyFileSync, existsSync } from "./files";
 
 /** The whole job's time limit: finding an address, starting a server and taking the pictures. */
 export const SHOTS_TIMEOUT_MS = 90_000;

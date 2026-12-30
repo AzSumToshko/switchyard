@@ -7,13 +7,14 @@
 // Its settings are asked of and given to the backend itself while it runs, over the pipe its own
 // window uses; while it does not run they are in a file. Docker describes neither, so a setting
 // that cannot be read is null and one that cannot be changed is an error in words, never a guess.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { processImage } from "../peer";
 import { listProcesses } from "../procs";
 import { DESKTOP_DIR, docker } from "./cli";
 import { DockerError, Engine } from "./engine";
 import type { DesktopView } from "./types";
+import { existsSync } from "../files";
 
 const PROGRAM = join(DESKTOP_DIR, "Docker Desktop.exe");
 const SETTINGS = join(process.env.APPDATA ?? "", "Docker", "settings-store.json");

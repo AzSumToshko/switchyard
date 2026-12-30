@@ -1,0 +1,80 @@
+// The file functions that Bun ends the whole process in, past any catch, when they are handed a
+// very long path on Windows: existsSync, accessSync, fs.exists and fs.promises.access from about
+// 49,000 characters, rmSync, copyFileSync, Bun.which and a program's name from about 32,700. Paths
+// come from requests, agents and files of every kind, so the daemon uses these instead. Past
+// LONGEST_PATH they answer as for a name too long for Windows: existsSync false, which null, and
+// the others throw ENAMETOOLONG. Other fs functions only throw on such a name and are used as they are.
+//
+// A network path (\\server\share) is not refused here: a user's folder may be on one. Where a
+// path comes from untrusted text, the caller refuses those first (localPath in src/ide/netlink.ts).
+//
+// Imports nothing of Switchyard's own, so that anything may import it.
+import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
+
+/**
+ * The longest path that is handed to the file system. Windows names no file past 32,767
+ * characters (counted as JavaScript counts them), and Bun ends at about 32,770.
+ */
+export const LONGEST_PATH = 32_000;
+
+function tooLong(path: fs.PathLike): boolean {
+  if (typeof path === "string") return path.length > LONGEST_PATH;
+  if (path instanceof URL) return path.href.length > LONGEST_PATH;
+  // A Buffer holds UTF-8, which is never fewer bytes than the characters it spells.
+  return Buffer.isBuffer(path) ? path.toString("utf8").length > LONGEST_PATH : false;
+}
+
+/** The error Node gives for a name too long; the path itself is left out of it, as it is too long to show. */
+function nameTooLong(syscall: string): NodeJS.ErrnoException {
+  const err = new Error(`ENAMETOOLONG: name too long, ${syscall}`) as NodeJS.ErrnoException;
+  err.code = "ENAMETOOLONG";
+  err.syscall = syscall;
+  return err;
+}
+
+/** fs.existsSync; false for a path longer than any file can have. */
+export function existsSync(path: fs.PathLike): boolean {
+  return !tooLong(path) && fs.existsSync(path);
+}
+
+/** fs.accessSync; throws ENAMETOOLONG for a path longer than any file can have. */
+export function accessSync(path: fs.PathLike, mode?: number): void {
+  if (tooLong(path)) throw nameTooLong("access");
+  fs.accessSync(path, mode);
+}
+
+/** fs.promises.access; rejects with ENAMETOOLONG for a path longer than any file can have. */
+export async function access(path: fs.PathLike, mode?: number): Promise<void> {
+  if (tooLong(path)) throw nameTooLong("access");
+  return fsp.access(path, mode);
+}
+
+/** Whether something is at the path, as a promise (fs.exists without its callback); false for a path too long. */
+export async function exists(path: fs.PathLike): Promise<boolean> {
+  if (tooLong(path)) return false;
+  return fsp.access(path).then(() => true, () => false);
+}
+
+/** fs.rmSync; throws ENAMETOOLONG for a path longer than any file can have, even with force. */
+export function rmSync(path: fs.PathLike, options?: fs.RmOptions): void {
+  if (tooLong(path)) throw nameTooLong("rm");
+  fs.rmSync(path, options);
+}
+
+/** fs.copyFileSync; throws ENAMETOOLONG when either path is longer than any file can have. */
+export function copyFileSync(from: fs.PathLike, to: fs.PathLike, mode?: number): void {
+  if (tooLong(from) || tooLong(to)) throw nameTooLong("copyfile");
+  fs.copyFileSync(from, to, mode);
+}
+
+/** Bun.which; null for a program's name (or a folder to look in) longer than any file can have. */
+export function which(command: string, options?: { PATH?: string; cwd?: string }): string | null {
+  if (typeof command !== "string" || command.length > LONGEST_PATH || (options?.cwd?.length ?? 0) > LONGEST_PATH) return null;
+  return options ? Bun.which(command, options) : Bun.which(command);
+}
+
+/** Whether a program's name or path may be handed to Bun.spawn: one longer than any file can have ends Bun. */
+export function programName(command: unknown): command is string {
+  return typeof command === "string" && command.length > 0 && command.length <= LONGEST_PATH;
+}

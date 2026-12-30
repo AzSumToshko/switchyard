@@ -9,13 +9,14 @@
 // moment between tool calls is not taken for finished. Sub-agents never get a report of their own;
 // what they did is part of their session's turn.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { describeTool, type LiveAgent } from "./live";
 import type { Activity, ReportHelper, ReportOrigin } from "./report";
 import { commandKind, keptChange, redact } from "./reportkit";
 import type { FileChange, Task } from "./types";
+import { existsSync } from "./files";
 
 /** How long a session must stay waiting, its log unchanged, before its turn counts as ended. */
 export const SETTLE_MS = 20_000;

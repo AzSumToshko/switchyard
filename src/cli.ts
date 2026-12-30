@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Client } from "./client";
 import type { LogEntry, Task } from "./types";
+import { existsSync } from "./files";
 
 const [command = "help", ...argv] = process.argv.slice(2);
 

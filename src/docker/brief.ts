@@ -3,13 +3,13 @@
 //
 // A log is written by whatever runs in the container, and what that prints may come from anybody.
 // So it stands inside a fence it cannot close, called data, and everything is searched for secrets.
-import { existsSync } from "node:fs";
 import { redact } from "../reportkit";
 import { plain } from "./cli";
 import { demux, DockerError } from "./engine";
 import { envRows, time } from "./rows";
 import type { DockerService, Routes } from "./service";
 import type { ContainerRow, DockerBrief, PortRow, StackRow } from "./types";
+import { existsSync } from "../files";
 
 const MAX_PROMPT = 12_000;
 const LOG_LINES = 60;

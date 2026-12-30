@@ -2,7 +2,7 @@
 // finding out. Built by the daemon, kept in ~/.switchyard/machine-profile.json, made again once a
 // day and when asked. The user's own notes (machine-notes.md) and the projects are read fresh every
 // time, since those change in between.
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { cpus, homedir, hostname, release as osRelease, totalmem, userInfo } from "node:os";
 import { join } from "node:path";
 import { HOME } from "../../config";
@@ -13,6 +13,7 @@ import { TOOLS, run, whichAll } from "../../toolchain";
 import type { Toolbox } from "../service";
 import { ToolError } from "../outputs";
 import { OFFICE_APPS, detectOffice, registeredProgram, type OfficeApp } from "./office";
+import { existsSync } from "../../files";
 
 export const PROFILE_PATH = join(HOME, "machine-profile.json");
 export const NOTES_PATH = join(HOME, "machine-notes.md");

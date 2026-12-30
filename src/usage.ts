@@ -2,12 +2,13 @@
 // Each provider is read with the login its own tool already stores on this machine.
 // Credentials are only read, never refreshed or written, and never logged.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { writeJson } from "./store";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { HOME } from "./config";
 import { ClaudeActivity } from "./activity";
+import { existsSync } from "./files";
 
 export interface LimitWindow {
   id: string;

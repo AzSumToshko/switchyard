@@ -18,13 +18,14 @@
 // Russian accent: a program that tells languages apart took Ava and Emma for Russian in ten samples out of
 // ten. The men, voices of the same kind, were not measured.
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync } from "node:fs";
+import { mkdtempSync, readFileSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { VoiceConfig, VoiceEngine } from "./config";
 import { nameIn, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import PACKS_TEXT from "../voice/packs.json" with { type: "text" };
+import { existsSync, rmSync } from "./files";
 
 export interface CatalogueVoice {
   id: string;

@@ -1,9 +1,10 @@
 // Reading and writing the files Switchyard keeps its state in.
 // A write goes to a temporary file that is then renamed over the real one, so a crash or a
 // power cut in the middle leaves the previous version intact instead of half a file.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
+import { existsSync, rmSync } from "./files";
 
 /** The layout of the state folder. Raise it, and add a step to `MIGRATIONS`, when a stored shape changes. */
 export const STATE_FORMAT = 1;

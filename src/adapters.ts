@@ -8,9 +8,10 @@
 //
 // This file depends on nothing else in src/ because config.ts (resolveLaunch) imports it.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { existsSync, which } from "./files";
 
 // ---------------- versions ----------------
 
@@ -210,7 +211,7 @@ export function pickAdapter(copies: AdapterCopy[], prefs: AdapterPrefs = {}, nod
 let nodeCache: { version?: string; path?: string } | undefined;
 /** The version of the node on PATH, asked once per process. */
 export function nodeVersion(): string | undefined {
-  const path = Bun.which("node") ?? undefined;
+  const path = which("node") ?? undefined;
   if (nodeCache && nodeCache.path === path) return nodeCache.version;
   let version: string | undefined;
   if (path) {

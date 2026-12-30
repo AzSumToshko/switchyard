@@ -9,7 +9,7 @@
 // A worker is given the servers its agent does not load by itself, so Codex, Cursor and a custom
 // model work with the same ones as Claude. Keys and tokens in a server's settings go to the agent
 // that starts it, as they would from its own settings; a window only ever sees that they are there.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -27,6 +27,7 @@ import { stripJsonc } from "./setup";
 import { readJson, writeJson } from "./store";
 import { defaultPaths } from "./toolbox/install";
 import type { Risk } from "./toolbox/tooldef";
+import { existsSync, which } from "./files";
 
 export type McpClient = "claude" | "codex" | "cursor" | "zed" | "switchyard";
 
@@ -177,7 +178,7 @@ const opensBrowser = (def: ServerDef) => /\bmcp-remote\b/.test([def.command, ...
 /** The program a command means, as a full path, or undefined when it is not on this computer. */
 function findCommand(command: string): string | undefined {
   if (isAbsolute(command)) return existsSync(command) ? command : undefined;
-  return Bun.which(command) ?? undefined;
+  return which(command) ?? undefined;
 }
 
 /**

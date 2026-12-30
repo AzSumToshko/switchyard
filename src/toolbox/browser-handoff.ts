@@ -6,12 +6,12 @@
 // storage the agent's browser has; when the user is done, those are carried back, the window is
 // closed, and the agent's tab opens where the user ended. In the user's own browser (browser_attach)
 // the tab is there already and is only brought to the front.
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { launchBrowser, type BrowserProcess } from "./cdp";
 import { ToolError, type Caller, type ToolResult } from "./outputs";
 import { BROWSER_DIR, oneLine, type BrowserService, type Session, type Tab } from "./browser";
 import { formatSnapshot } from "./snapshot";
+import { rmSync } from "../files";
 
 /** The toolbox's questions to the user (Asks in misc.ts), as far as they are needed here. */
 export interface AskFlow {

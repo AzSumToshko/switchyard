@@ -1,7 +1,8 @@
 // Where Blender is on this computer. It is looked for in the places its installers use; nothing is
 // ever downloaded. SWITCHYARD_BLENDER names one that is somewhere else (a portable copy).
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { existsSync, which } from "../files";
 
 export interface BlenderInstall {
   path: string;
@@ -40,7 +41,7 @@ export function findBlenders(env: Record<string, string | undefined> = process.e
     if (env.LOCALAPPDATA) places.push(...folders(join(env.LOCALAPPDATA, "Programs", "Blender Foundation")));
   } else places.push("/Applications/Blender.app/Contents/MacOS", "/usr/bin", "/usr/local/bin", "/snap/bin");
   const programs = places.map((place) => join(place, PROGRAM));
-  const onPath = Bun.which("blender", { PATH: env.PATH ?? env.Path ?? "" });
+  const onPath = which("blender", { PATH: env.PATH ?? env.Path ?? "" });
   if (onPath && /\.exe$/i.test(onPath) === (process.platform === "win32")) programs.push(onPath);
   const found = [...new Set(programs)].filter((path) => existsSync(path)).map((path) => ({ path, version: versionOf(path) }));
   found.sort((a, b) => Number(b.version || 0) - Number(a.version || 0));

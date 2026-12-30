@@ -5,11 +5,12 @@
 // together here from the home folder and a fixed name; all that comes from the page is the text.
 // The daemon keeps the text and does not read it: what a binding or a snippet means is decided
 // in the editor, where a binding can only name one of the editor's commands.
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "../config";
 import { writeText } from "../store";
 import { IdeError } from "./workspace";
+import { existsSync } from "../files";
 
 export const USER_FILES_DIR = join(HOME, "editor");
 /** The most text one of the files may hold. A keymap or a set of snippets written by hand is far below it. */

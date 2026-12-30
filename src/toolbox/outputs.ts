@@ -4,10 +4,11 @@
 // under ~/.switchyard/tools. Screenshots, logs, downloads and saved responses go there and nowhere
 // else, unless the caller asks for a copy inside its own project. A file is never written into
 // another project's folder, which is where a shared browser server used to leave them.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { HOME } from "../config";
 import { inside } from "../shots";
+import { copyFileSync, existsSync, rmSync } from "../files";
 
 export const TOOLS_DIR = join(HOME, "tools");
 /** Folders of callers that have not been heard from for this long are removed. */
