@@ -232,9 +232,29 @@ export class KeptProcess {
   private seq = 0;
   /** The process that said it is ready. */
   private readyChild: ChildProcess | undefined;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** `command` gives the program and its arguments, and the folder it starts in: its own, so that nothing in an agent's folder is read. */
-  constructor(private readonly command: () => { argv: string[]; cwd: string }) {}
+  /**
+   * `command` gives the program and its arguments, and the folder it starts in: its own, so that
+   * nothing in an agent's folder is read. With `idleMs`, a process given no job for that long is
+   * stopped, and the next job starts a new one: on Windows every Bun process holds 55 to 80 MB in
+   * use (and about 220 MB committed), so one is kept only while there is work for it.
+   */
+  constructor(
+    private readonly command: () => { argv: string[]; cwd: string },
+    private readonly options: { idleMs?: number } = {},
+  ) {}
+
+  /** Stops the process once it has had no job for idleMs. */
+  private restLater(child: ChildProcess): void {
+    clearTimeout(this.idleTimer);
+    if (this.options.idleMs === undefined || this.waiting.size) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.child === child && !this.waiting.size) this.end();
+    }, this.options.idleMs);
+    // The wait does not keep a command alive by itself.
+    (this.idleTimer as { unref?: () => void }).unref?.();
+  }
 
   /** Jobs sent and not answered yet. */
   get load(): number {
@@ -293,6 +313,7 @@ export class KeptProcess {
           if (data?.ready) {
             clearTimeout(startTimer);
             this.readyChild = child;
+            this.restLater(child);
             resolve(child);
             continue;
           }
@@ -301,6 +322,7 @@ export class KeptProcess {
           this.waiting.delete(data!.id!);
           clearTimeout(job.timer);
           job.done(data);
+          this.restLater(child);
         }
         if (buffer.length > MAX_ANSWER) failed("the helper's answer was too long");
       });
@@ -333,6 +355,7 @@ export class KeptProcess {
       throw error;
     }
     const id = ++this.seq;
+    clearTimeout(this.idleTimer);
     return new Promise<T>((done, fail) => {
       const timer = setTimeout(() => {
         if (this.child === child) this.end(new WorkerStopped("timeout", "it took too long"));
@@ -350,6 +373,7 @@ export class KeptProcess {
 
   /** Stops the process, at once, and fails every job waiting in it. The next job starts a new one. */
   end(error: Error = new WorkerStopped("failed", "the helper was stopped")): void {
+    clearTimeout(this.idleTimer);
     const child = this.child;
     this.child = undefined;
     this.ready = undefined;

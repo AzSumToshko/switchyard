@@ -403,13 +403,21 @@ export const MATCH_MS = 1500;
  * pattern the shape check misjudges can be hours, with a core and about 30 MB held all that time.
  * So a pool of Workers either grows without bound or, capped, makes every other agent's waits fail
  * while its workers are held. A process is really stopped (measured: 16 ms from kill to exit,
- * nothing left running). The cost is about 120 ms to start one, once, and again only after a
- * search ran out of time; a search in a started one takes about a third of a millisecond, the same
- * as in a Worker. Keeping a Worker for the first short part of a search would not help: a search
- * that outlives that part keeps the Worker's thread until it ends by itself, so it is the same
- * runaway, only in a thread that cannot be stopped.
+ * nothing left running). The costs, measured on an idle computer: about 120 ms to start one (from
+ * source; the packed program alike), which is paid when a helper is first needed, after a search ran
+ * out of time (it is started again at once) and after IDLE_MS without searches; then about a third
+ * of a millisecond a search, as in a Worker; and more memory, 55 to 80 MB in use against about 25
+ * for a Worker, which is why idle helpers are stopped. Keeping a Worker for the first short part of
+ * a search would not help: a search that outlives that part keeps the Worker's thread until it ends
+ * by itself, so it is the same runaway, only in a thread that cannot be stopped.
  */
 const POOL = 2;
+/**
+ * A helper with no search for this long is stopped: each holds 55 to 80 MB in use (Bun 1.3.14 on
+ * Windows), so none is kept while no agent waits. An agent's wait searches again as output comes,
+ * so a helper stays started through it.
+ */
+const IDLE_MS = 2 * 60_000;
 
 /**
  * How a helper is started: this same build with "search-child" (src/cli.ts), in its own folder, so
@@ -434,7 +442,7 @@ const slow = new Set<string>();
  * free (waitingForHelper); as every search ends or is stopped by its deadline, no search waits for
  * one that runs on. The second is started only when two searches meet.
  */
-const helpers = Array.from({ length: POOL }, () => new KeptProcess(searchCommand));
+const helpers = Array.from({ length: POOL }, () => new KeptProcess(searchCommand, { idleMs: IDLE_MS }));
 const idle: KeptProcess[] = [...helpers];
 /**
  * Searches waiting for a helper, in turn; but a search from a lane whose search ran out of time in

@@ -175,6 +175,24 @@ for await (const line of console) {
     }
   }, 60_000);
 
+  // A Bun process holds far more memory than a Worker, so one with no work is not kept.
+  test("a process given no job for a while is stopped, and the next job starts a new one", async () => {
+    const kept = new KeptProcess(() => ({ argv: [process.execPath, helper], cwd: dir }), { idleMs: 300 });
+    await kept.send({ value: 1 }, 15_000);
+    const pid = kept.pid!;
+    // Work keeps it: a job that takes longer than idleMs does not lose its process.
+    expect(await kept.send<{ value: number }>({ ms: 600, value: 2 }, 15_000)).toMatchObject({ value: 2 });
+    expect(kept.pid).toBe(pid);
+    const until = Date.now() + 10_000;
+    while (kept.running && Date.now() < until) await Bun.sleep(20);
+    expect(kept.running).toBe(false);
+    while (alive(pid) && Date.now() < until) await Bun.sleep(20);
+    expect(alive(pid)).toBe(false);
+    expect(await kept.send<{ value: number }>({ value: 3 }, 15_000)).toMatchObject({ value: 3 });
+    expect(kept.pid).not.toBe(pid);
+    kept.end();
+  }, 60_000);
+
   test("a helper that cannot start says so, and is tried again on the next job", async () => {
     const kept = new KeptProcess(() => ({ argv: [process.execPath, join(dir, "missing.ts")], cwd: dir }));
     expect(await failure(kept.send({}, 5000))).toMatch(/ended|start/);
