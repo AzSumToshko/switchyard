@@ -933,7 +933,8 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
  * tool at all.
  */
 function claudeCommand(system: string, model: string, io: string[], schema: object, tool = ""): string[] {
-  const claude = Bun.which("claude") ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
+  // PATH as it is now: Bun.which alone keeps the one the process started with.
+  const claude = Bun.which("claude", { PATH: process.env.PATH ?? "" }) ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
   if (!claude) throw new Error("Claude Code was not found. It is needed to understand commands.");
   // A .cmd shim cannot take these arguments safely through cmd.exe; the real executable can.
   if (/\.(cmd|bat)$/i.test(claude)) throw new Error("Claude Code is installed as a script shim; install the native build (claude.exe) to use the voice assistant.");

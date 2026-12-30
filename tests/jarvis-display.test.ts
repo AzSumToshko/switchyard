@@ -3,7 +3,10 @@
 // (src/jarvis-open.ts), how they run through a command (src/jarvis.ts), and what her window makes
 // of them (ui/src/windows/display). Nothing is searched, opened or played here.
 import "./home";
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import * as config from "../src/config";
 import { answerAlone, speakable } from "../src/jarvis-words";
 import { Jarvis, brainRunner, normaliseReply, routeAction, type ApiCall, type BrainReply } from "../src/jarvis";
@@ -110,6 +113,21 @@ describe("the display", () => {
 });
 
 describe("the web search", () => {
+  // The command line is built for Claude Code wherever it is installed; a machine without it (the
+  // build servers) gets a stand-in on PATH, which is never run.
+  const stand = mkdtempSync(join(tmpdir(), "switchyard-claude-"));
+  const before = process.env.PATH;
+  beforeAll(() => {
+    for (const name of ["claude", "claude.exe"]) {
+      writeFileSync(join(stand, name), "");
+      chmodSync(join(stand, name), 0o755);
+    }
+    process.env.PATH = `${stand}${delimiter}${before ?? ""}`;
+  });
+  afterAll(() => {
+    process.env.PATH = before;
+    rmSync(stand, { recursive: true, force: true });
+  });
   test("it has the search and no other tool, and is told nothing of Switchyard", () => {
     const argv = brainRunner.lookup(lookupPrompt("bg", false, new Date("2026-12-29T20:00:00Z"), "Europe/Sofia"), "sonnet");
     expect(argv[argv.indexOf("--tools") + 1]).toBe("WebSearch");
