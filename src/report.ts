@@ -927,6 +927,20 @@ export const SESSION_REPORT = /^out-[\w-]+$/;
 /** Pictures an outside session took are only taken from these places: Switchyard's tool outputs and the session's own project. */
 const TOOLS_OUTPUTS = join(HOME, "tools");
 
+/** The most turns of outside sessions kept in memory, and the most characters of text among them. */
+const MAX_TURNS = 200;
+const MAX_TURN_CHARS = 16_000_000;
+
+/** About how many characters of text a turn holds: what was asked and answered, and the files' texts. */
+function turnChars(turn: TurnFile | null): number {
+  if (!turn) return 0;
+  const task = turn.task;
+  let size = (task.prompt?.length ?? 0) + (task.output?.length ?? 0) + (task.title?.length ?? 0);
+  for (const change of task.changes ?? []) size += (change.oldText?.length ?? 0) + (change.newText?.length ?? 0);
+  for (const entry of task.log ?? []) size += entry.text?.length ?? 0;
+  return size;
+}
+
 export class Reports {
   private journal = new Journal();
   private queue: { id: string; force: boolean }[] = [];
@@ -934,7 +948,10 @@ export class Reports {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** report.json files already read, so task lists do not read the disk every time. */
   private cache = new Map<string, Report | null>();
+  /** Turns of outside sessions read or made lately, oldest first; capped by keepTurn. */
   private turns = new Map<string, TurnFile | null>();
+  private turnSizes = new Map<string, number>();
+  private turnChars = 0;
   private listed?: { at: number; ids: string[] };
   private summarize: (prompt: string, task: Task) => Promise<string>;
   private delayMs: number;
@@ -1082,7 +1099,7 @@ export class Reports {
     const kept: Task = { ...task, title: redact(task.title), prompt: redact(task.prompt), output: redact(task.output), error: redact(task.error), changes: task.changes.map(keptChange) };
     const turn: TurnFile = { task: kept, origin, pictures: (extra.pictures ?? []).slice(0, 12), helpers: (extra.helpers ?? []).slice(0, 20) };
     writeJson(join(dir, "turn.json"), turn);
-    this.turns.set(task.id, turn);
+    this.keepTurn(task.id, turn);
     const lines = activity.map((entry) => JSON.stringify({ ...entry, title: redact(entry.title), text: redact(entry.text), input: redact(entry.input), output: redact(entry.output) }));
     writeText(join(dir, "journal.jsonl"), lines.length ? `${lines.join("\n")}\n` : "");
     this.listed = undefined;
@@ -1223,10 +1240,37 @@ export class Reports {
     if (!this.turns.has(id)) {
       const turn = readJson<TurnFile | null>(join(reportDir(id), "turn.json"), null, () => {});
       const valid = turn && turn.task?.id === id && turn.origin?.kind === "session" ? { ...turn, task: { ...turn.task, changes: turn.task.changes ?? [], filesChanged: turn.task.filesChanged ?? [], log: turn.task.log ?? [] } } : null;
-      this.turns.set(id, valid);
-      if (this.turns.size > 200) this.turns.delete(this.turns.keys().next().value!);
+      this.keepTurn(id, valid);
+      if (!this.turns.has(id)) return valid ?? undefined;
     }
     return this.turns.get(id) ?? undefined;
+  }
+
+  /**
+   * Keeps a turn in memory, within MAX_TURNS turns and MAX_TURN_CHARS characters of text among
+   * them (a turn holds the files it edited, before and after): the oldest go first. A turn larger
+   * than the whole allowance is not kept, and is read from its folder each time it is needed.
+   */
+  private keepTurn(id: string, turn: TurnFile | null): void {
+    this.forgetTurn(id);
+    const size = turnChars(turn);
+    if (size > MAX_TURN_CHARS) return;
+    this.turns.set(id, turn);
+    this.turnSizes.set(id, size);
+    this.turnChars += size;
+    while (this.turns.size > MAX_TURNS || this.turnChars > MAX_TURN_CHARS) this.forgetTurn(this.turns.keys().next().value!);
+  }
+
+  private forgetTurn(id: string): void {
+    if (!this.turns.has(id)) return;
+    this.turnChars -= this.turnSizes.get(id) ?? 0;
+    this.turns.delete(id);
+    this.turnSizes.delete(id);
+  }
+
+  /** How many turns are kept in memory, and how many characters of text they hold. */
+  turnCache(): { turns: number; chars: number } {
+    return { turns: this.turns.size, chars: this.turnChars };
   }
 
   /** A task in memory, one only on disk (older history), or the turn of an outside session. */

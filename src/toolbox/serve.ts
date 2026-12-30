@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
+import { detach } from "../memuse";
 import { guardTree, type ProcessTree } from "../procguard";
 import type { Wait } from "../waits";
 import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outputs";
@@ -146,7 +147,8 @@ export async function launch(options: { command: string; cwd: string; env: Recor
   const take = (raw: string) => {
     const text = clean(stripAnsi(raw));
     if (!text.trim()) return;
-    out.lines.push(text.slice(0, 2000));
+    // A copy: a line, cut or split from a chunk of output, would keep the whole chunk alive (src/memuse.ts).
+    out.lines.push(detach(text.slice(0, 2000)));
     if (out.lines.length > MAX_LINES) {
       out.lines.shift();
       out.dropped++;
@@ -200,6 +202,11 @@ export async function pickMatching(out: Launched, options: { since?: number; con
 export class ServeService {
   private entries = new Map<string, Entry>();
   private seq = 0;
+
+  /** How many servers are kept, for the hourly memory line. */
+  counts(): Record<string, number> {
+    return { servers: this.entries.size };
+  }
 
   private mine(caller: Caller): Entry[] {
     return [...this.entries.values()].filter((entry) => entry.owner === caller.key);

@@ -3,6 +3,10 @@
 // back), and the hourly line that says where the memory is.
 import { describe, expect, test } from "bun:test";
 import { KeptWorker, WorkerStopped, detach, memoryLine, workerCounts } from "../src/memuse";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keptUrl, removeLater } from "../src/toolbox/browser";
 import { MAX_LINE, agentPattern } from "../src/toolbox/saferegex";
 
 const failure = (promise: Promise<unknown>) => promise.then(() => "", (error: Error) => error.message);
@@ -76,6 +80,30 @@ describe("agents' patterns", () => {
     expect(workerCounts().ended - before.ended).toBe(1);
     for (let n = 0; n < 10; n++) expect(await agentPattern("ok", "i", { lane: `session-after-${n}` }).test("OK")).toBe(true);
     expect(workerCounts().made - before.made).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("the agent's browser", () => {
+  test("keeps a data: URL as its type and length, and cuts a very long address", () => {
+    const picture = `data:image/png;base64,${"A".repeat(3_000_000)}`;
+    expect(keptUrl(picture)).toBe(`data:image/png;base64,… (${picture.length} characters)`);
+    expect(keptUrl("data:text/plain,hi")).toBe("data:text/plain,… (18 characters)");
+    expect(keptUrl(`data:${"x".repeat(500)}`).length).toBeLessThan(120);
+    const long = `https://example.com/?q=${"y".repeat(10_000)}`;
+    expect(keptUrl(long)).toBe(`${long.slice(0, 2000)}…`);
+    expect(keptUrl("https://example.com/app.js")).toBe("https://example.com/app.js");
+  });
+
+  test("the folder of a closed browser is removed, and a failure to remove it is not thrown", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sy-browser-run-"));
+    mkdirSync(join(dir, "Default"));
+    writeFileSync(join(dir, "Default", "Preferences"), "{}");
+    removeLater(dir, () => false);
+    expect(existsSync(dir)).toBe(true);
+    removeLater(dir);
+    expect(existsSync(dir)).toBe(false);
+    // rmSync throws for a name Windows cannot have; nothing reaches the caller, and the retry is left to a timer.
+    expect(() => removeLater("bad\0name", () => true, 1)).not.toThrow();
   });
 });
 

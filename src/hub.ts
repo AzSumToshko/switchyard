@@ -12,6 +12,7 @@ import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { HELPER_MARK } from "./insights";
 import { prompt } from "./prompts";
+import { detach } from "./memuse";
 import { localFolder } from "./roots";
 import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
@@ -2110,7 +2111,8 @@ export class Hub {
   }
 
   private log(task: Task, entry: Omit<LogEntry, "t">): void {
-    task.log.push({ t: Date.now(), ...entry, text: entry.text.slice(0, MAX_ENTRY_CHARS) });
+    // A copy: a cut piece of a tool's output would keep the whole output alive (src/memuse.ts).
+    task.log.push({ t: Date.now(), ...entry, text: detach(entry.text.slice(0, MAX_ENTRY_CHARS)) });
     if (task.log.length > MAX_LOG_ENTRIES) task.log.splice(0, task.log.length - MAX_LOG_ENTRIES);
   }
 

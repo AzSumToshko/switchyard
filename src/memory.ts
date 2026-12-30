@@ -13,6 +13,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
 import { HOME } from "./config";
+import { detach } from "./memuse";
 import { redact } from "./reportkit";
 import { readJson, writeJson, writeText } from "./store";
 
@@ -137,7 +138,10 @@ export function words(text: string): string[] {
       found = wordsOf(raw);
       // The same words come back in note after note; working each out once makes reading a large memory quick.
       if (wordCache.size > 200_000) wordCache.clear();
-      wordCache.set(raw, found);
+      // Copies: a word matched in a long prompt would keep the whole prompt alive for as long as
+      // the cache holds it (src/memuse.ts).
+      found = found.map(detach);
+      wordCache.set(detach(raw), found);
     }
     for (const word of found) out.push(word);
   }

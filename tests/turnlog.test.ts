@@ -273,5 +273,23 @@ describe("the report of a turn", () => {
     await reports.drain();
     expect(reports.get(task.id)?.attempts).toBe(2);
     expect(ready).toHaveLength(1);
+    expect(reports.turnCache().turns).toBe(1);
+  });
+
+  test("the turns kept in memory are capped by count and by the text they hold", () => {
+    const reports = new Reports(hub, { delayMs: 10, shots: false, summarize: async () => "" });
+    const keep = (id: string, chars: number) =>
+      (reports as any).keepTurn(id, { task: { id, title: "t", prompt: "p", output: "", changes: [{ path: "a.ts", oldText: "", newText: "x".repeat(chars) }], log: [] }, origin: { kind: "session" }, pictures: [], helpers: [] });
+    for (let n = 0; n < 250; n++) keep(`out-small-${n}`, 10);
+    expect(reports.turnCache().turns).toBe(200);
+    // Big ones push the oldest out, and the text among them stays under the cap.
+    for (let n = 0; n < 5; n++) keep(`out-big-${n}`, 5_000_000);
+    expect(reports.turnCache().chars).toBeLessThanOrEqual(16_000_000);
+    expect((reports as any).turns.has("out-big-4")).toBe(true);
+    expect((reports as any).turns.has("out-big-0")).toBe(false);
+    // One larger than the whole allowance is not kept at all; it is read from its folder when needed.
+    keep("out-huge", 20_000_000);
+    expect((reports as any).turns.has("out-huge")).toBe(false);
+    expect(reports.turnCache().chars).toBeLessThanOrEqual(16_000_000);
   });
 });
