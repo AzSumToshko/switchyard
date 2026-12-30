@@ -107,8 +107,10 @@ export const isOffice = (window: Pick<WindowInfo, "process">): boolean => OFFICE
  * A click on one is a command there. Whole words, told by letters of any script (\b knows only
  * ASCII letters), and only the word forms Office uses for a macro, so Macroeconomics, Macronutrients
  * or Makroekonomie in a cell are no command. Chinese, Japanese and Korean are matched anywhere, as
- * their words are not set apart by spaces, but 宏 not in 宏观 (macro-, as in macroeconomics) and
- * other words it starts, and マクロ not in マクロ経済 (macroeconomics) or マクロレンズ.
+ * their words are not set apart by spaces, but マクロ not in マクロ経済 (macroeconomics) or
+ * マクロレンズ. 宏 is also a common part of Chinese given names (王宏, 刘宏涛), so it counts only as
+ * Office's terms: 宏 as a whole entry ("宏", "宏(M)…"), or in 录制宏, 查看宏, 宏安全性 and the other
+ * entries named here.
  */
 export const OFFICE_CODE_WORDS = new RegExp(
   [
@@ -123,7 +125,8 @@ export const OFFICE_CODE_WORDS = new RegExp(
       "макрос(?:а|у|ом|е|ы|ов|ам|ами|ах|и|ів|ите|ът)?", "макрои", "μακροεντολ\\p{L}*",
     ].join("|")})(?![\\p{L}\\p{N}_])`,
     "マクロ(?!経済|レンズ|撮影)",
-    "(?<![宽寬恢])宏(?![观觀伟偉大图圖亮愿願])",
+    "^\\s*宏\\s*(?:\\(&?[A-Za-z]\\))?\\s*(?:\\.\\.\\.|…)?\\s*$",
+    "(?:录制|錄製|查看|运行|執行|编辑|編輯|删除|刪除|指定|使用)(?:新)?宏|宏(?:安全性?|设置|設定|名|选项|選項|列表|对话框)",
     "巨集",
     "매크로",
   ].join("|"),
