@@ -4,12 +4,12 @@
 //
 // The log is for looking back, so it says what was done and to what, and leaves out what must not be
 // written down: passwords and keys, and text an agent typed or copied, of which only the length is kept.
-import { appendFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HOME } from "./config";
 import { redact } from "./reportkit";
-import { existsSync, rmSync } from "./files";
+import { existsSync, mkdirSync, rmSync } from "./files";
 
 export interface Action {
   at: number;

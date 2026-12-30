@@ -2,7 +2,8 @@
 // before, in the order of time, and then each line as it comes. A container that stops and starts
 // again goes on in the same session, without a line twice.
 import { randomUUID } from "node:crypto";
-import { open as openFile, rm } from "node:fs/promises";
+import { open as openFile } from "node:fs/promises";
+import { rm } from "../files";
 import { join } from "node:path";
 import { plain } from "./cli";
 import { DockerError, demux } from "./engine";

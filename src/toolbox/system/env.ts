@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { ToolError, outputPath, type Caller, type ToolResult } from "../outputs";
 import { cut, table } from "./format";
 import { list, type Shell } from "./ps";
+import { existsSync } from "../../files";
 
 export interface EnvVar { name: string; value: string; kind: string }
 
@@ -75,7 +76,6 @@ export async function envRead(shell: Shell, args: { action?: "list" | "get" | "p
     return { text: [mine ? `${mine.name} (the user's) = ${show(mine)}` : "", machine ? `${machine.name} (the computer's${mine ? (same(machine.name, "Path") ? ", put in front of the user's" : ", overridden by the user's") : ""}) = ${show(machine)}` : "", !args.reveal && [mine, machine].some((entry) => entry && masked(entry)) ? "It looks like a secret. A program you start can read it by its name; reveal: true shows it here." : ""].filter(Boolean).join("\n") };
   }
   if (action === "path") {
-    const { existsSync } = await import("node:fs");
     const all = [...vars.user, ...vars.machine];
     const side = (entries: EnvVar[]) => splitPath(entries.find((entry) => same(entry.name, "Path"))?.value ?? "").map((part) => `  ${part}${existsSync(expand(part, all)) ? "" : "   (no such folder)"}`);
     return { text: ["The user's PATH:", ...side(vars.user), "The computer's PATH (comes first, not changed by these tools):", ...side(vars.machine)].join("\n") };
@@ -96,7 +96,6 @@ export async function envChange(shell: Shell, caller: Caller, args: { action: "s
   if (args.action === "path_add" || args.action === "path_remove") {
     const folder = args.folder?.trim();
     if (!folder || folder.includes(";")) throw new ToolError("Give one folder to add to or remove from the user's PATH.");
-    const { existsSync } = await import("node:fs");
     if (args.action === "path_add" && !/^(?:[a-z]:[\\/]|%[^%]+%|\\\\)/i.test(folder)) throw new ToolError("Give the folder's whole path, starting with a drive letter.");
     const now = vars.user.find((entry) => same(entry.name, "Path"));
     const next = args.action === "path_add" ? pathWith(now?.value ?? "", folder, args.first) : pathWithout(now?.value ?? "", folder);

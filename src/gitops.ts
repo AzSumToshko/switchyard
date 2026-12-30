@@ -1,7 +1,7 @@
 // Committing a task's work, and optionally pushing it and opening a pull request.
 // Only the files the task changed are committed; anything else in the working tree is left alone.
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { commandOf, guardedEnv } from "./gitguard";
@@ -9,7 +9,7 @@ import { reachesNetwork } from "./ide/netlink";
 import { secretLookingFile } from "./toolbox/git/secretnames";
 import type { Scan } from "./toolbox/git/scan";
 import { deleteCopy } from "./worktree";
-import { copyFileSync, existsSync, rmSync, which } from "./files";
+import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync, which } from "./files";
 
 // The secret scan runs git through the tools' runner, which reaches the editor's modules; the editor
 // imports this file, so the scan is loaded when it is first needed, not when this file is.

@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { writeText } from "./store";
 import { compareVersions, currentAdapter, parseVersion } from "./adapters";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { existsSync, which } from "./files";
+import { existsSync, mkdirSync, which } from "./files";
 
 export const HOME = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
 export const CONFIG_PATH = join(HOME, "config.toml");

@@ -9,7 +9,7 @@
 // To the rest of the browser tools a connected browser is one more CdpConnection, so clicking,
 // typing and reading run through the same code as in an agent's private browser.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { HOME } from "../config";
@@ -20,7 +20,7 @@ import POPUP_HTML from "./extension/popup.html.txt";
 import POPUP_JS from "./extension/popup.js.txt";
 import WORKER_JS from "./extension/worker.js.txt";
 import type { Caller } from "./outputs";
-import { existsSync } from "../files";
+import { existsSync, mkdirSync } from "../files";
 
 export const LINK_PATH = "/tools/browser/link";
 const EXTENSION_FILES: Record<string, string> = { "manifest.json": MANIFEST, "worker.js": WORKER_JS, "popup.html": POPUP_HTML, "popup.js": POPUP_JS };

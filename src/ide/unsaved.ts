@@ -8,13 +8,13 @@
 // part of the path becomes a file name. Every path comes through Workspace.resolve, as on every
 // other editor route: a copy is taken and given back only for a file inside an open folder.
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "../config";
 import { readJson, writeJson } from "../store";
 import { MAX_TEXT_BYTES } from "./files";
 import { IdeError, type Workspace } from "./workspace";
-import { existsSync, rmSync } from "../files";
+import { existsSync, mkdirSync, rmSync } from "../files";
 
 export const UNSAVED_DIR = join(HOME, "editor", "unsaved");
 /** How many files' copies are kept; past that the oldest goes. */

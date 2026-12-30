@@ -3,14 +3,14 @@
 // (BrowserService.remember), with its element named by role and text instead of by a ref, which
 // means nothing on the next page. Scripts belong to a project: every agent working on it has them.
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { projectRoot } from "../roots";
 import { readJson, writeJson } from "../store";
 import { SCRIPTS_DIR, ToolError, projectPath, slug, type Caller, type ToolResult } from "./outputs";
 import { oneLine, short, type BrowserService, type Session, type Tab } from "./browser";
 import { formatSnapshot, parseTarget, resolveTarget, type Item, type PageData } from "./snapshot";
-import { existsSync } from "../files";
+import { existsSync, mkdirSync } from "../files";
 
 /** An element, named so that it can be found on another day: what a tool takes as target and nth, and what it was. */
 export interface StepTarget {

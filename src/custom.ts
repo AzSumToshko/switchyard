@@ -12,12 +12,12 @@
 // they are in model-keys.json beside it, sealed with Windows' DPAPI for this user (so the file
 // alone, copied or backed up, gives nothing away), are never sent back to a window in full, and
 // never logged. An address with a password in it is shown masked too.
-import { mkdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, claudeUpdateEnv, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
 import { hideAlso, redact, shareKnown } from "./reportkit";
 import { readJson, writeJson } from "./store";
-import { existsSync } from "./files";
+import { existsSync, mkdirSync } from "./files";
 
 /** A request the caller got wrong, or a server that cannot be used; reported back as a 400 with the message. */
 export class CustomModelError extends Error {}

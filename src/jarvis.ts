@@ -18,7 +18,7 @@
 // text of the reply (to Microsoft's speech service). A question that needs the web (look_up) goes to
 // a second Claude, by itself, and from there to a web search (src/jarvis-lookup.ts).
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig, type VoiceStyle } from "./config";
@@ -43,7 +43,7 @@ import ENGINES from "../voice/engines.py" with { type: "text" };
 import CARD_WORKER from "../voice/gpu/worker.py" with { type: "text" };
 import CARD_PYPROJECT from "../voice/gpu/pyproject.toml" with { type: "text" };
 import CARD_LOCK from "../voice/gpu/uv.lock" with { type: "text" };
-import { existsSync, rmSync, which as findProgram } from "./files";
+import { existsSync, mkdirSync, rmSync, which as findProgram } from "./files";
 
 export const VOICE_DIR = join(HOME, "voice");
 const APP_DIR = join(VOICE_DIR, "app");

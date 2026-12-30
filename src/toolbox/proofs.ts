@@ -9,10 +9,10 @@
 // one agent's session from being taken by another that only learned its name, not a program that
 // sets out to read Switchyard's files.
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "../config";
-import { rmSync } from "../files";
+import { mkdirSync, rmSync } from "../files";
 
 const KEEP_DAYS = 30;
 

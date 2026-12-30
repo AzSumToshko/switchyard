@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
@@ -24,7 +24,7 @@ import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
 import { phoneMayAllow, shortLabel } from "./phone-marks";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
-import { existsSync, rmSync } from "./files";
+import { existsSync, mkdirSync, rmSync } from "./files";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;

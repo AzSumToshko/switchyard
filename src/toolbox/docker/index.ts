@@ -8,7 +8,6 @@
 //   a new container included: a container's root can write to whatever is mounted into it.
 // - Running an image, a command in a container, a build or a compose file starts programs as freely
 //   as a shell, so it follows what the user set for the agent's shell and asks first (tooldef.ts).
-import { mkdirSync } from "node:fs";
 import { basename, posix, resolve } from "node:path";
 import { z } from "zod";
 import { DockerError } from "../../docker/engine";
@@ -23,7 +22,7 @@ import type { Toolbox } from "../service";
 import { ago, bytes, clamp, count, cut, limited, stamp, table } from "../system/format";
 import { composeReach } from "./composefacts";
 import type { ToolArea, ToolDef } from "../tooldef";
-import { existsSync } from "../../files";
+import { existsSync, mkdirSync } from "../../files";
 
 const of = (box: Toolbox): DockerService => {
   if (!box.docker) throw new ToolError("Docker is not available here.");
