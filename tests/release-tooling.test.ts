@@ -700,8 +700,9 @@ test.skipIf(!bash)("a release of the tag made before the run, or a draft that ho
 // what it builds, so nothing is built.
 test("the daemon is built only with the Bun the release workflow pins, unless asked otherwise", () => {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-bun-pin-"));
-  for (const folder of ["tools/lib", "ui", ".github/workflows"]) mkdirSync(join(dir, folder), { recursive: true });
+  for (const folder of ["tools/lib", "ui", "src", ".github/workflows"]) mkdirSync(join(dir, folder), { recursive: true });
   writeFileSync(join(dir, "tools", "build-daemon.ts"), read("tools/build-daemon.ts"));
+  writeFileSync(join(dir, "src", "hookpolicy.ts"), 'export const HOOK_POLICY_FILE = "hook-policy.json";\n');
   writeFileSync(join(dir, "tools", "lib", "daemon-bundle.ts"), "export const DAEMON_ENTRIES: string[] = [];\nexport const noDevtools = {};\n");
   writeFileSync(join(dir, "ui", "build.ts"), 'export async function build() { throw new Error("the interface would be built now"); }\n');
   writeFileSync(join(dir, ".github", "workflows", "release.yml"), "      - uses: oven-sh/setup-bun@x\n        with:\n          bun-version: 0.0.1\n");
