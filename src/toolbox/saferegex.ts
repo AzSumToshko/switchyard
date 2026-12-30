@@ -4,6 +4,7 @@
 // text a pattern runs on is kept short. A wildcard (*.ts) is matched without a regular expression.
 import { KeptWorker, WorkerStopped } from "../memuse";
 import { ToolError } from "./outputs";
+import { charsOf, joinRanges, meet, newCheck, type Ranges } from "./regexchars";
 
 /** The longest pattern taken from an agent. */
 export const MAX_PATTERN = 500;
@@ -172,8 +173,11 @@ function pieces(source: string, flags: string): Piece[][] | undefined {
       if (next === "b" || next === "B") return { kind: "edge" };
       if (unicode) {
         if (next === "u" && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
-        else if (next === "u") i += 4;
-        else if (next === "x") i += 2;
+        else if (next === "u") {
+          i += 4;
+          // \uD83D\uDE00 is one character with u: U+1F600, not two.
+          if (/^[dD][89abAB]/.test(source.slice(i - 4, i - 2)) && /^\\u[dD][c-fC-F]/.test(source.slice(i, i + 4))) i += 6;
+        } else if (next === "x") i += 2;
         else if (next === "c") i += 1;
         else if ((next === "p" || next === "P") && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
         return { kind: "char", source: source.slice(start, i), flags: now, min: 1, max: 1 };
@@ -228,8 +232,9 @@ function pieces(source: string, flags: string): Piece[][] | undefined {
       i++; // )
       return { kind: "group", source: source.slice(start, i), flags: outside, look, alts: inner, min: 1, max: 1 };
     }
-    // A letter, the dot, or a character of a pair that makes one.
-    i += c.codePointAt(0)! > 0xffff ? 2 : 1;
+    // A letter or the dot. With u or v a pair of surrogates is one character, and a repeat after it
+    // repeats both; without, each half is one, and a repeat repeats the second half only.
+    i += unicode && source.codePointAt(i)! > 0xffff ? 2 : 1;
     return { kind: "char", source: source.slice(start, i), flags: now, min: 1, max: 1 };
   };
   const quantify = (piece: Piece): void => {
@@ -249,133 +254,74 @@ function pieces(source: string, flags: string): Piece[][] | undefined {
   }
 }
 
-/**
- * Every character \s matches, and the line ends the dot does not: the edges of the classes
- * JavaScript knows, besides \d and \w, which are ASCII.
- */
-const SPACES = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff];
-
-/** Characters that have another case, and what they turn into: with i, each may match a character the pattern never names. */
-const caseCodes: { units?: number[]; points?: number[] } = {};
-function cased(unicode: boolean): number[] {
-  const key = unicode ? "points" : "units";
-  const known = caseCodes[key];
-  if (known) return known;
-  const found = new Set<number>();
-  for (let code = 0; code <= (unicode ? 0x10ffff : 0xffff); code++) {
-    if (code >= 0xd800 && code <= 0xdfff) continue;
-    const one = String.fromCodePoint(code);
-    const upper = one.toUpperCase();
-    const lower = one.toLowerCase();
-    if (upper === one && lower === one) continue;
-    found.add(code);
-    for (const other of [upper, lower]) if ([...other].length === 1) found.add(other.codePointAt(0)!);
-  }
-  return (caseCodes[key] = [...found]);
-}
-
-/**
- * The characters tried to tell which pieces can match the same character. A piece matches a set
- * of runs of characters, and two sets that meet share the first character of a run, which is an
- * edge: of a range or a character the pattern names, of a class JavaScript knows, or the one just
- * past such an edge (where a negated class starts). So it tries every such edge and its two
- * neighbours, all of Latin-1 (\x.., octal and \c name nothing past it), every \s character and
- * line end, and, when a piece is read without case, every character that has another case.
- */
-function alphabet(source: string, flags: string): string[] {
-  const unicode = unicodeFlags(flags);
-  const codes = new Set<number>();
-  for (let n = 0; n < 0x100; n++) codes.add(n);
-  const near = (code: number) => {
-    for (const one of [code - 1, code, code + 1]) if (one >= 0 && one <= (unicode ? 0x10ffff : 0xffff)) codes.add(one);
-  };
-  // The ends of the whole range, and of the surrogates, which a negated class can reach.
-  for (const edge of [0, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xffff, 0x10000, 0x10ffff]) near(edge);
-  for (const space of SPACES) near(space);
-  // What the pattern names: each UTF-16 unit, each character, and each escape.
-  for (let n = 0; n < source.length; n++) near(source.charCodeAt(n));
-  for (const one of source) near(one.codePointAt(0)!);
-  // \u{...} names a character only with u or v; without, it is a repeat that may be far past U+10FFFF.
-  for (const m of source.matchAll(/\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi)) {
-    if (m[1] !== undefined && !unicode) continue;
-    const code = parseInt(m[1] ?? m[2] ?? m[3]!, 16);
-    if (code <= 0x10ffff) near(code);
-  }
-  // A group like (?i:...) can turn the i flag on anywhere in the pattern.
-  if (/i/.test(flags) || /\(\?[ims]*i/.test(source)) for (const code of cased(unicode)) codes.add(code);
-  return [...codes].filter((code) => unicode || code <= 0xffff).map((code) => (unicode ? String.fromCodePoint(code) : String.fromCharCode(code)));
-}
-
 interface Span {
-  /** Which characters of the alphabet it can match. */
-  set: boolean[];
+  /** The characters it can match. */
+  set: Ranges;
   /** How many ways it can be split: max - min + 1, or Infinity for a repeat with no fixed count. */
   ways: number;
   /** Whether it always takes at least one character: a repeat before it that cannot match its first stops there. */
   takes: boolean;
 }
 
+/**
+ * Keeps what is worked out for each piece: a group nested 166 deep is asked about once per level
+ * that holds it, and would otherwise be worked out again each time.
+ */
+function remembered<T>(work: (piece: Piece) => T): (piece: Piece) => T {
+  const known = new Map<Piece, T>();
+  return (piece) => {
+    if (known.has(piece)) return known.get(piece)!;
+    const value = work(piece);
+    known.set(piece, value);
+    return value;
+  };
+}
+
 function repeatsInARow(source: string, flags: string): string | undefined {
   const tree = pieces(source, flags);
   // What cannot be read cannot be judged, so it is refused (a pattern JavaScript takes always can be).
   if (!tree) return "it could not be read as a pattern";
-  const letters = alphabet(source, flags);
-  const sets = new Map<string, boolean[]>();
-  const setOf = (part: string, partFlags: string): boolean[] => {
-    let set = sets.get(`${partFlags}/${part}`);
-    if (!set) {
-      try {
-        // A Unicode property (\p{...}) or a class of strings (\q{...}) has edges the alphabet does not
-        // hold, so it may share any character.
-        if (unicodeFlags(partFlags) && /\\[pPq]/.test(part)) throw new Error("not known");
-        const one = new RegExp(`^(?:${part})$`, partFlags);
-        set = letters.map((letter) => one.test(letter));
-      } catch {
-        set = [];
-      }
-      // Matches none of the letters tried: it is not known what it matches, so it may match anything.
-      if (!set.some(Boolean)) set = letters.map(() => true);
-      sets.set(`${partFlags}/${part}`, set);
-    }
+  newCheck();
+  // Which characters each piece matches, exactly (regexchars.ts), so two repeats share a character
+  // exactly when their ranges meet.
+  const sets = new Map<string, Ranges>();
+  const setOf = (part: string, partFlags: string): Ranges => {
+    const key = `${partFlags}/${part}`;
+    let set = sets.get(key);
+    if (!set) sets.set(key, (set = charsOf(part, partFlags)));
     return set;
   };
-  const meet = (a: boolean[], b: boolean[]) => a.some((yes, n) => yes && b[n]);
-  const union = (piece: Piece): boolean[] => {
+  const union: (piece: Piece) => Ranges = remembered((piece) => {
     if (piece.kind === "char") return setOf(piece.source, piece.flags);
-    if (piece.kind === "edge") return letters.map(() => false);
-    const all = letters.map(() => false);
-    for (const one of piece.alts.flat()) union(one).forEach((yes, n) => (all[n] ||= yes));
-    return all;
-  };
-  const empty = (piece: Piece): boolean => {
+    if (piece.kind === "edge") return [];
+    return piece.alts.flat().reduce<Ranges>((all, one) => joinRanges(all, union(one)), []);
+  });
+  // Whether it can match no characters at all: optional, a place, or a group with a choice that can.
+  const empty: (piece: Piece) => boolean = remembered((piece) => {
     if (piece.kind === "edge" || piece.min === 0) return true;
     if (piece.kind === "char") return false;
-    try {
-      return piece.look || new RegExp(`^(?:${piece.source})$`, piece.flags).test("");
-    } catch {
-      return true;
-    }
-  };
+    return piece.look || piece.alts.some((alt) => alt.every(empty));
+  });
   // The characters a piece can start with: a repeat before it can take some of its text only if it
   // can match the first of them (\d+(\.\d+)? cannot trade, .*\d+ can).
-  const first = (piece: Piece): boolean[] => {
+  const first: (piece: Piece) => Ranges = remembered((piece) => {
     if (piece.kind !== "group") return union(piece);
-    const all = letters.map(() => false);
+    let all: Ranges = [];
     if (piece.look) return all;
     for (const alt of piece.alts) {
       for (const one of alt) {
-        first(one).forEach((yes, n) => (all[n] ||= yes));
+        all = joinRanges(all, first(one));
         if (!empty(one)) break;
       }
     }
     return all;
-  };
-  const endless = (piece: Piece): boolean => piece.kind !== "edge" && (piece.max === Infinity || piece.max - piece.min > WIDE || (piece.kind === "group" && piece.alts.flat().some(endless)));
+  });
+  const endless: (piece: Piece) => boolean = remembered((piece) => piece.kind !== "edge" && (piece.max === Infinity || piece.max - piece.min > WIDE || (piece.kind === "group" && piece.alts.flat().some(endless))));
   // Sequences that hold a repeat with no fixed count: each costs time that grows with the square of the line.
   let searched = 0;
   let why: string | undefined;
 
-  type Open = Span & { since: boolean[][] };
+  type Open = Span & { since: Ranges[] };
   // One sequence. A group that is neither repeated nor a choice is walked as part of it; one that
   // is optional too, with what came before copied, as what is inside it counts only when it is taken.
   const check = (sequence: Piece[], last: boolean): void => {
