@@ -244,7 +244,31 @@ const PLAIN_SET = new Set(PLAIN_FUNCTIONS);
 const FORMULA_SPACES = new Set([..." \t\r\n"]);
 const FORMULA_STOPS = new Set([...FORMULA_SPACES, ..."\"'[]{}()!,;:+-*/^&=<>%@#|~"]);
 
-type FormulaToken = { name: string } | { mark: string };
+/** A name, or a mark; a string's mark says whether its text starts with "#" (a place in the workbook). */
+type FormulaToken = { name: string } | { mark: string; hash?: boolean };
+
+/**
+ * Whether the link of a HYPERLINK whose "(" is at `open` is made from the workbook (a cell, a
+ * name, "?"&A1): clicked, by the user or an agent, it sends that data to the address. One text as
+ * written ("https://example.com/") carries nothing of the workbook, and one that starts with "#"
+ * ("#"&A1&"!A1") only goes to a place in it.
+ */
+function builtLink(tokens: FormulaToken[], open: number): boolean {
+  const link: FormulaToken[] = [];
+  let depth = 0;
+  for (let at = open + 1; at < tokens.length; at++) {
+    const token = tokens[at]!;
+    const mark = "mark" in token ? token.mark : undefined;
+    if (depth === 0 && (mark === "," || mark === ";" || mark === ")")) break;
+    if (mark === "(") depth++;
+    if (mark === ")") depth--;
+    link.push(token);
+  }
+  const first = link[0];
+  if (!first) return false;
+  if ("mark" in first && first.mark === '"' && (link.length === 1 || first.hash)) return false;
+  return true;
+}
 
 /**
  * Whether a formula calls a function of `names`, read as Excel reads it rather than by a pattern:
@@ -253,8 +277,9 @@ type FormulaToken = { name: string } | { mark: string };
  * (WEBSERVICE(...), _xlfn.WEBSERVICE(...)) or when it stands alone as an argument, as a function
  * handed on to be called (MAP(A1:A3,WEBSERVICE), LET(f,RTD,f(...))), except inside one of `plain`
  * (=SUM(PY)). A name next to "!" or ":" is a sheet or a range (Call!A1, PY:PY), and one with "$"
- * in it a cell (PY$1). A "|" outside a string is the "program|topic" form. A string, quote or
- * bracket that never closes leaves the rest read as it is.
+ * in it a cell (PY$1). A "|" outside a string is the "program|topic" form. A HYPERLINK whose link
+ * is made from the workbook counts too (builtLink). A string, quote or bracket that never closes
+ * leaves the rest read as it is.
  */
 export function reachesOut(formula: string, names: ReadonlySet<string> = REACHING_SET, plain: ReadonlySet<string> = PLAIN_SET): boolean {
   const tokens: FormulaToken[] = [];
@@ -276,7 +301,7 @@ export function reachesOut(formula: string, names: ReadonlySet<string> = REACHIN
       }
       if (end < 0) { closing.delete(char); at++; continue; }
       if (char === "'" && formula.slice(at, end).includes("|")) return true;
-      tokens.push({ mark: char });
+      tokens.push(char === '"' ? { mark: char, hash: formula[at + 1] === "#" } : { mark: char });
       at = end + 1;
       continue;
     }
@@ -311,6 +336,7 @@ export function reachesOut(formula: string, names: ReadonlySet<string> = REACHIN
     if (mark(token) === "(") { calls.push(index > 0 ? nameOf(tokens[index - 1]!) : ""); continue; }
     if (mark(token) === ")") { calls.pop(); continue; }
     const name = nameOf(token);
+    if (name === "HYPERLINK" && mark(tokens[index + 1]) === "(" && builtLink(tokens, index + 1)) return true;
     if (!names.has(name)) continue;
     const next = mark(tokens[index + 1]);
     if (next === "(") return true;
@@ -392,13 +418,15 @@ function pastedCellReaches(text: string): boolean {
  * anywhere (CALLED), which an "=" put in front makes a formula. With `completing` (tab, which with
  * Formula AutoComplete's list open puts the chosen name in instead of entering the cell, and the end
  * of a call), also a formula holding a name not yet called that autocomplete may finish as such: the
- * start of one, or three letters or more found inside one, as newer Excel matches inside names too.
+ * start of one, or three letters or more found inside one, as newer Excel matches inside names too;
+ * not the column of a reference ($D$3) or a sheet's name, which autocomplete does not finish.
  */
 export function editReaches(text: string, completing: boolean): boolean {
   if (reachingFormula(text) || CALLED.test(text)) return true;
   if (!completing || !/^\s*[=+\-@]/.test(text)) return false;
   const outside = text.replace(/"(?:[^"]|"")*"?/g, " ");
-  for (const found of outside.matchAll(/[A-Za-z_\\][A-Za-z0-9_.\\]*(?!\s*[(A-Za-z0-9_.\\])/g)) {
+  // A column of a reference ($D$3, D$3) and a sheet's name (Data!A1) are no names being typed.
+  for (const found of outside.matchAll(/(?<!\$)[A-Za-z_\\][A-Za-z0-9_.\\]*(?![$!]|\s*[(A-Za-z0-9_.\\])/g)) {
     const name = found[0].toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
     if (!name || /[^A-Z.]/.test(name)) continue;
     if (REACHING_NAMES.some((one) => one.startsWith(name) || (name.length >= 3 && one.includes(name)))) return true;
