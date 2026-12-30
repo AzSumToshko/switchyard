@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Office, REACHING_QUERY, reachesOut, reachingFormula, typedReaches } from "../src/toolbox/extras/office";
+import { editReaches, Office, pastedReaches, REACHING_QUERY, reachesOut, reachingFormula, typedReaches } from "../src/toolbox/extras/office";
 import SOURCE from "../src/toolbox/extras/office.cs.txt" with { type: "text" };
 import type { Caller } from "../src/toolbox/outputs";
 import { JUDGED } from "../src/toolbox/tooldef";
@@ -158,6 +158,44 @@ describe("which formulas reach outside the workbook", () => {
     for (const text of ['WEBSERVICE("https://x")', "x CALL(1)"]) expect([text, typedReaches(text)]).toEqual([text, true]);
     // Numbers, words and ordinary formulas are typed.
     for (const text of ["42", "Call me", "Image (front)", "Exec summary", "=SUM(A1:A3)", "=A1/2", "=SUM(PY)", '=IF(A1>0,"Exec","none")', "=VLOOKUP(A1,Rates,2,FALSE)", "=A1*B2", "a\tb\n"]) expect([text, typedReaches(text)]).toEqual([text, false]);
+  });
+
+  // Round 18: a paste does not autocomplete, so it is judged by what Excel really takes as a
+  // formula; notes, lists and paths copied from elsewhere go in.
+  test("pasted text is refused only for a formula that reaches out as it stands", () => {
+    for (const text of DANGEROUS) expect([text, pastedReaches(text)]).toEqual([text, true]);
+    for (const text of ["  =WEBSERVICE(A1)", "a\r\n=FILTERXML(A1,\"//a\")", "42\t=A1&'\\\\server\\share\\[b.xlsx]S'!A1", "- webservice(A1)", "- '\\\\server\\share\\[b.xlsx]S'!A1", "=[b.xlsx]S!A1", "=//x"]) expect([text, pastedReaches(text)]).toEqual([text, true]);
+    const notes = [
+      "- See [the guide](https://example.com/guide) first",
+      "services:\n  - web\n  - db",
+      "- web",
+      "@import url(\"https://fonts.example.com/a.css\");",
+      "C:\\Users\\me\\a.txt\nD:\\work\\b.txt",
+      "- C:\\Users\\me\\notes.txt",
+      "+ const url = 'https://example.com'",
+      "-  removed line\n+  added line",
+      "    - py",
+      "=W",
+      '=IF(A1>0,"https://example.com","")',
+      "1\t2\t3\n4\t5\t6",
+      "-42",
+    ];
+    for (const text of notes) expect([text, pastedReaches(text)]).toEqual([text, false]);
+  });
+
+  test("a large paste of numbers is judged quickly", () => {
+    const table = Array.from({ length: 20_000 }, (_, row) => `${row}\t-${row}.5\t+${row}\t=${row}*2`).join("\r\n");
+    const started = performance.now();
+    expect(pastedReaches(table)).toBe(false);
+    expect(performance.now() - started < 1000).toBe(true);
+  });
+
+  // Round 18: the text of the cell being edited, read just before a key enters it.
+  test("a cell being edited is judged by its text; ordinary edits pass", () => {
+    for (const text of ["=WEBSERVICE(A1)", "WEBSERVICE(A1)", "x CALL(1)", "=A1&'C:\\x\\[b.xlsx]S'!A1"]) expect([text, editReaches(text, false), editReaches(text, true)]).toEqual([text, true, true]);
+    // Tab with autocomplete's list open, or a cell left being edited: the name autocomplete may finish.
+    for (const text of ["=W", "=web", "=A1&FILT", "=_xlfn.WEBS", "=1+serv", "=sum(a1)+service"]) expect([text, editReaches(text, false), editReaches(text, true)]).toEqual([text, false, true]);
+    for (const text of ["John", "Total approx", "Totals (draft)", "=sum(a1:a3)", "=TEXT(A1,\"0\")", "=A1/2", "=VLOOKUP(A1,Rates,2,FALSE)", '=IF(A1>0,"web","")', "Call me", "42"]) expect([text, editReaches(text, false), editReaches(text, true)]).toEqual([text, false, false]);
   });
 
   test("a long or crafted formula costs its length", () => {

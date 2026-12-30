@@ -346,13 +346,106 @@ const CALLED = new RegExp(`(?:^|[^A-Za-z0-9_.])(?:_xlfn\\.|_xlws\\.)*(?:${REACHI
  * between tabs, is a cell's entry of its own.
  */
 export function typedReaches(text: string): boolean {
-  for (const entry of text.split(/[\r\n\t]/)) {
-    if (reachingFormula(entry) || CALLED.test(entry)) return true;
-    if (!/^\s*[=+\-@]/.test(entry)) continue;
-    const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
-    if (last && REACHING_NAMES.some((name) => name.startsWith(last))) return true;
+  return text.split(/[\r\n\t]/).some((entry) => CALLED.test(entry) || formulaReaches(entry));
+}
+
+/**
+ * Whether text pasted into a spreadsheet makes a formula that reaches outside the workbook. A paste
+ * does not autocomplete, so only what Excel really takes as such a formula counts, cell by cell (each
+ * line, and each stretch between tabs, is a cell of its own):
+ * - a cell that starts with "=" and reaches out (reachesOut), or names a file on another computer, a
+ *   drive or another workbook outside its strings ("https://…" inside quotes is only text);
+ * - a cell that starts with +, - or @, which Excel also reads as a formula, and calls such a
+ *   function; or, with no space after the sign, names such a file. After the sign and a space it is
+ *   read as prose ("- See https://…", "+ const url = '…'", "- C:\\Users\\me"), unless it names another
+ *   workbook ('C:\\x\\[b.xlsx]S'!A1), which is no prose.
+ * A cell that starts with a space and +, - or @ is text in Excel ("    - py" in YAML); spaces before
+ * "=" are passed over all the same. Plain text that only calls a function of that
+ * name (CSS translate(, Python exec(, SQL EXEC() is no formula when pasted; an "=" put in front of
+ * it later is judged where it is typed. A cell with no letter and none of / \\ [ : | cannot reach
+ * out and is not read further, so a large table of numbers costs little.
+ */
+export function pastedReaches(text: string): boolean {
+  return text.split(/[\r\n\t]/).some(pastedCellReaches);
+}
+
+/** A workbook named in a formula: [book.xlsx] or a quoted path followed by "!". */
+const OTHER_BOOK = /\[[^\]]*\.(?:xl\w*|csv)\]|'[^']*[\\/][^']*'!/i;
+
+function pastedCellReaches(text: string): boolean {
+  // Spaces before "=" are not trusted to make it text; before +, - and @ they are (an indented list).
+  const cell = /^\s+=/.test(text) ? text.trimStart() : text;
+  const sign = cell[0];
+  if (sign !== "=" && sign !== "+" && sign !== "-" && sign !== "@") return false;
+  if (!/[\p{L}_\\/[:|]/u.test(cell)) return false;
+  if (reachesOut(cell)) return true;
+  // Strings are text: a path inside one is not opened by calculating the formula.
+  const outside = cell.replace(/"(?:[^"]|"")*"?/g, '""');
+  if (sign !== "=" && /^.\s/.test(cell)) return OTHER_BOOK.test(outside);
+  return REACHING_FILES.test(outside);
+}
+
+/**
+ * Whether the text of a cell being edited in a spreadsheet, read from the program just before a key
+ * would enter it (or at the end of a call, where it is left for the user to enter), reaches outside
+ * the workbook: a formula that reaches out (reachingFormula), or text that calls such a function
+ * anywhere (CALLED), which an "=" put in front makes a formula. With `completing` (tab, which with
+ * Formula AutoComplete's list open puts the chosen name in instead of entering the cell, and the end
+ * of a call), also a formula holding a name not yet called that autocomplete may finish as such: the
+ * start of one, or three letters or more found inside one, as newer Excel matches inside names too.
+ */
+export function editReaches(text: string, completing: boolean): boolean {
+  if (reachingFormula(text) || CALLED.test(text)) return true;
+  if (!completing || !/^\s*[=+\-@]/.test(text)) return false;
+  const outside = text.replace(/"(?:[^"]|"")*"?/g, " ");
+  for (const found of outside.matchAll(/[A-Za-z_\\][A-Za-z0-9_.\\]*(?!\s*[(A-Za-z0-9_.\\])/g)) {
+    const name = found[0].toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+    if (!name || /[^A-Z.]/.test(name)) continue;
+    if (REACHING_NAMES.some((one) => one.startsWith(name) || (name.length >= 3 && one.includes(name)))) return true;
   }
   return false;
+}
+
+/** One cell's entry that is a formula reaching outside the workbook, or one that ends in the start of such a name. */
+function formulaReaches(entry: string): boolean {
+  if (reachingFormula(entry)) return true;
+  if (!/^\s*[=+\-@]/.test(entry)) return false;
+  const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+  return Boolean(last && REACHING_NAMES.some((name) => name.startsWith(last)));
+}
+
+/** Whether the letters of a text, in any order, are enough to spell a function of REACHING_NAMES. */
+function spellsReachingName(text: string): boolean {
+  const have = new Map<string, number>();
+  for (const letter of text.toUpperCase().replace(/[^A-Z]/g, "")) have.set(letter, (have.get(letter) ?? 0) + 1);
+  return REACHING_NAMES.some((name) => {
+    const need = new Map<string, number>();
+    for (const letter of name.replace(/[^A-Z]/g, "")) need.set(letter, (need.get(letter) ?? 0) + 1);
+    return [...need].every(([letter, count]) => (have.get(letter) ?? 0) >= count);
+  });
+}
+
+/**
+ * Whether a cell's entry that keys edited inside the cell (spreadsheetEntries: f2, home, end, the
+ * arrows while editing, backspace, delete) may end as a formula that reaches outside the workbook.
+ * There the caret moves, so what was typed may stand in any order and in part, and after f2 next
+ * to the cell's earlier text, which is not known here. So it is judged by what its pieces could
+ * make together, not by how they were typed:
+ * - with the earlier text, any letter (it may finish a name there, or start one autocomplete
+ *   finishes), a formula sign (=, +, -, @, which may turn that text into a formula), "(" (a call),
+ *   or a path's \ / [ may complete a reaching formula;
+ * - without it, the entry is a formula only if a sign was typed, and then any letter or path sign
+ *   may make one (a name, an autocomplete start, //server);
+ * - plain text whose letters can spell a reaching name and which holds "(" is refused as typed
+ *   text is (CALLED), as "=" in front later makes it a formula.
+ * Numbers, spaces and punctuation are still taken, and so is plain text without a sign.
+ */
+export function editedReaches(entry: { text: string; older: boolean }): boolean {
+  const { text, older } = entry;
+  if (typedReaches(text)) return true;
+  if (older && /[=+\-@(\\/[\p{L}]/u.test(text)) return true;
+  if (/[=+\-@]/.test(text) && /[\\/[\p{L}]/u.test(text)) return true;
+  return text.includes("(") && spellsReachingName(text);
 }
 
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }

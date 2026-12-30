@@ -8,10 +8,11 @@ import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from ".
 import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
-import { typedReaches } from "../extras/office";
-import { chords as readChords, isClose, opensMenu, pastes, typedText } from "./keys";
-import { isSwitchyard, privateWindow } from "./sensitive";
-import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
+import { editedReaches, pastedReaches, typedReaches } from "../extras/office";
+import { AUTOCORRECT_WORDS, CLOSE_WORDS, COLUMNS_WORDS, EXCEL, REPLACE_WORDS, cellReaches, cellState, completes, excelMain, keepsReady, mayEnter, opensReplace, type CellState } from "./cells";
+import { chords as readChords, isClose, opensMenu, pastes, spreadsheetEntries } from "./keys";
+import { isOffice, isSwitchyard, privateWindow } from "./sensitive";
+import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Look, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
 import { existsSync, programName, which } from "../../files";
 
@@ -30,15 +31,79 @@ export function refuseReachingFormula(window: Pick<WindowInfo, "process">, text:
   if (typedReaches(text)) throw new ToolError(`That would put a formula into ${window.process} that reaches outside the workbook (the web, another program, code or a file), or start one that autocomplete finishes as such. Formulas like that are written by the user, not by agents.`);
 }
 
+/**
+ * Refuses a list of keys that would make such a formula in a spreadsheet, read cell by cell as
+ * Excel takes the keys (spreadsheetEntries). An entry typed straight is judged as typed text; one
+ * edited inside the cell is judged by what its pieces could make in any order (editedReaches).
+ */
+export function refuseReachingKeys(window: Pick<WindowInfo, "process">, list: number[][], pasted?: string): void {
+  if (!isSpreadsheet(window)) return;
+  for (const entry of spreadsheetEntries(list, pasted)) {
+    if (!entry.edited) refuseReachingFormula(window, entry.text);
+    else if (editedReaches(entry)) throw new ToolError(`In ${window.process}, keys that move the caret or delete inside a cell (f2, home, end, arrows while editing, backspace, delete) were mixed with typing letters, a formula sign or a path in the same cell: the pieces could make a formula that reaches outside the workbook (the web, another program, code or a file). Type the cell's whole new content instead: select the cell and type it, or use desktop_type.`);
+  }
+}
+
+/**
+ * Refuses an action in a spreadsheet that may paste the clipboard as it is (a menu entry, a button,
+ * a letter in an open menu) while the clipboard holds a formula that reaches outside the workbook.
+ * Pasted into a cell, text is a formula only when it starts with a sign, so plain text that names
+ * such a function goes through; an "=" put in front of it later is judged as typing. In a dialog of
+ * the spreadsheet a field may already hold the "=" (a name's "Refers to", a rule's formula), so
+ * there the clipboard is judged as typed text is. Never quoted back.
+ */
+function refusePastedFormula(window: Pick<WindowInfo, "process" | "cls">, clip: string | undefined, dialog = false): void {
+  if (clip === undefined || !isSpreadsheet(window)) return;
+  if (dialog ? typedReaches(clip) : pastedReaches(clip)) throw new ToolError(`The clipboard holds a formula that reaches outside the workbook (the web, another program, code or a file), and in ${window.process} this could paste it, so nothing was done. Formulas like that are written by the user, not by agents.`);
+}
+
+/** The most clipboard text judged for a paste into a spreadsheet: a larger one is refused, not read slowly. */
+export const CLIPBOARD_MOST = 1_000_000;
+
+/**
+ * Roles of what a click on a sheet reaches without choosing a command: a cell, the grid, a heading,
+ * a text field, plain text. A click on one cannot paste, so the clipboard is not read for it; one on
+ * anything else (a button, a menu or ribbon entry, a list's entry) may.
+ */
+const CELLISH = new Set(["row", "grid", "table", "columnheader", "header", "text", "document", "pane", "textbox", "group", "window", "status", "scrollbar"]);
+const commandLike = (item: Item | undefined) => Boolean(item && !CELLISH.has(item.role));
+
+/** Roles where a click may start editing text: the formula bar, the name box, a document. */
+const TEXTY = new Set(["textbox", "document", "combobox", "custom"]);
+
+/** One piece of what goes into Excel by the keyboard: a key (`codes`) or text, and how to name it. */
+interface ExcelUnit {
+  step: BorrowStep;
+  codes?: number[];
+  name: string;
+}
+
+/** A popup menu or list open in a window, whose entries a key may choose. */
+const menuOpen = (items: Item[]) => items.some((item) => item.popup && ["menu", "menuitem", "listitem", "list"].includes(item.role) && !has(item, "offscreen"));
+
 const isSpreadsheet = (window: Pick<WindowInfo, "process">) => SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""));
 
 /**
  * Words of a menu entry or button that pastes: Paste, Paste Special, and the same in Office's
  * languages. Whole words, told by letters of any script (\b knows only ASCII letters, so it never
  * held before a Cyrillic one); Chinese, Japanese and Korean are matched anywhere, as their words
- * are not set apart by spaces.
+ * are not set apart by spaces. "Collage" alone is a collage, not French Office's Paste (Coller,
+ * Collage spécial).
  */
-export const PASTE_WORDS = /(?<![\p{L}\p{N}_])(?:paste|einfügen|coller|collage|pegar|pegado|colar|incolla|plakken|wklej|vložit|klistra\s+in|sæt\s+ind|lim\s+inn|yap[ıi]şt[ıi]r|beillesztés|liitä|lipire|lipește|prilepiť|prilepi|zalijepi|nalepi|επικόλληση|вставить|вставка|вставити|вставлення|поставяне|постави|налепи|הדבק|لصق|dán|tempel)(?![\p{L}\p{N}_])|貼り付け|貼付け|粘贴|貼上|붙여넣기/iu;
+export const PASTE_WORDS = /(?<![\p{L}\p{N}_])(?:paste|einfügen|coller|collage\s+sp[ée]cial|pegar|pegado|colar|incolla|plakken|wklej|vložit|klistra\s+in|sæt\s+ind|lim\s+inn|yap[ıi]şt[ıi]r|beillesztés|liitä|lipire|lipește|prilepiť|prilepi|zalijepi|nalepi|επικόλληση|вставить|вставка|вставити|вставлення|поставяне|постави|налепи|הדבק|لصق|dán|tempel)(?![\p{L}\p{N}_])|貼り付け|貼付け|粘贴|貼上|붙여넣기/iu;
+
+/**
+ * Whether a control's whole name is a paste command's: a paste word with at most two more words
+ * ("Paste Special", "Paste as Picture", "Inhalte einfügen", "形式を選択して貼り付け"), its
+ * shortcut, access key and dots left out. A cell or a sentence that only holds such a word ("Pegar
+ * fotos en el álbum", "Tempel der Artemis in Ephesos") is no paste command.
+ */
+export function pasteNamed(name: string | undefined): boolean {
+  if (!name) return false;
+  const bare = name.replace(/&/g, "").replace(/\s*\((?:[^()]*)\)\s*$/u, "").replace(/[\s.…:]+$/u, "").trim();
+  if (!PASTE_WORDS.test(bare) || bare.length > 40) return false;
+  return bare.replace(PASTE_WORDS, " ").trim().split(/\s+/).filter(Boolean).length <= 2;
+}
 
 export interface DesktopHooks {
   log(message: string): void;
@@ -48,8 +113,13 @@ export interface DesktopHooks {
   frozen(): string | undefined;
   /** The desktop a caller works on when nobody chose one for it: the user's setting. Default "shared". */
   defaultMode?(key: string, client?: string): DesktopMode;
-  /** The text on the user's clipboard ("" when it holds none), read to judge a paste into a spreadsheet. */
-  clipboardText?(): Promise<string>;
+  /**
+   * The text on the user's clipboard ("" when it holds none), read to judge a paste into a
+   * spreadsheet; null when it holds more than `most` characters, which are then not read here.
+   */
+  clipboardText?(most?: number): Promise<string | null>;
+  /** Windows' count of changes to the clipboard (GetClipboardSequenceNumber); 0 when it is not known. */
+  clipboardStamp?(): number;
 }
 
 /**
@@ -204,6 +274,12 @@ export class DesktopService {
   private makers = new Map<DesktopMode, MakeDesktop>();
   private holds = new Map<number, { key: string; name: string; at: number }>();
   private lock = new Lock();
+  /** What the clipboard held when it was last read, by Windows' count of its changes. */
+  private clip: { stamp: number; text: string | null } | undefined;
+  /** Windows where a menu or the ribbon's key tips may have been left open by keys, so a later key may choose from it. */
+  private menuLeft = new Set<number>();
+  /** What the last look saw of the cell editing in an Excel window, by its main window. */
+  private cells = new Map<number, { state: CellState; at: number }>();
   private appList: { at: number; apps: AppEntry[] } | undefined;
 
   constructor(private readonly hooks: DesktopHooks) {}
@@ -485,34 +561,160 @@ export class DesktopService {
 
   /**
    * A paste into a spreadsheet types the clipboard's text, and Excel makes a formula of pasted text
-   * that starts with "=": so it is judged as typed text is (refuseReachingFormula), and an agent
-   * cannot put such a formula on the clipboard and paste it. The text is never quoted back. On the
-   * own desktop the clipboard is the sandbox's, which is not read from here: a paste into a
-   * spreadsheet there is refused.
+   * that starts with "=": so it is judged (pastedReaches), and an agent cannot put such a formula on
+   * the clipboard and paste it. It is read only for an action that may paste (`maybe`): a paste key,
+   * a paste command, a choice from a menu or the ribbon; and read again only when Windows says the
+   * clipboard changed since. More than CLIPBOARD_MOST characters are refused, not judged. The text
+   * is never quoted back. On the own desktop the clipboard is the sandbox's, which is not read from
+   * here: a sure paste into a spreadsheet there (`surely`) is refused.
    */
-  private async pasted(desktop: DesktopBackend, window: WindowInfo, surely = true): Promise<string | undefined> {
-    if (!isSpreadsheet(window)) return undefined;
+  private async pasted(desktop: DesktopBackend, window: WindowInfo, surely: boolean, maybe: boolean): Promise<string | undefined> {
+    if (!isSpreadsheet(window) || !(surely || maybe)) return undefined;
     if (!desktop.shared && !surely) return undefined;
     if (!desktop.shared) throw new ToolError(`What would be pasted into ${window.process} on your own desktop cannot be checked, so nothing was pasted. Type it instead (desktop_type).`);
+    let stamp = 0;
     try {
-      if (!this.hooks.clipboardText) throw new Error("no reader");
-      return await this.hooks.clipboardText();
+      stamp = this.hooks.clipboardStamp?.() ?? 0;
     } catch {
-      throw new ToolError(`What is on the clipboard could not be read, so nothing was pasted into ${window.process}.`);
+      stamp = 0;
     }
+    let text: string | null;
+    if (stamp && this.clip?.stamp === stamp) text = this.clip.text;
+    else {
+      try {
+        if (!this.hooks.clipboardText) throw new Error("no reader");
+        text = await this.hooks.clipboardText(CLIPBOARD_MOST);
+      } catch {
+        throw new ToolError(`What is on the clipboard could not be read, so nothing was pasted into ${window.process}.`);
+      }
+      if (text !== null && text.length > CLIPBOARD_MOST) text = null;
+      this.clip = stamp ? { stamp, text } : undefined;
+    }
+    if (text === null) throw new ToolError(`The clipboard holds more than ${CLIPBOARD_MOST / 1_000_000} million characters, too much to check before a paste into ${window.process}, so nothing was done. Copy a smaller part, or write the cells with the excel tool.`);
+    return text;
   }
 
   /**
-   * Refuses a click, menu entry or button that pastes a formula reaching outside the workbook into a
-   * spreadsheet. With `anyEntry`, the call chooses from a menu whose paste entries may be named for
-   * what they do ("Values (V)", "Match Destination Formatting (M)"), so whatever is chosen is judged
-   * as a paste; on the own desktop, where the clipboard cannot be read, only a named paste is refused.
+   * Refuses a click, menu entry, button or key that may paste a formula reaching outside the workbook
+   * into a spreadsheet. Excel's paste entries are often named for what they do ("Values (V)",
+   * "Keep Text Only (T)"), and one may be chosen in a menu that an earlier call opened, so in a
+   * spreadsheet a choice from a menu or the ribbon is judged as a paste, whatever it is named. On the
+   * own desktop, where the clipboard cannot be read, only a command named Paste is refused.
    */
-  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[], anyEntry = false): Promise<void> {
-    if (!isSpreadsheet(window)) return;
-    const named = words.some((word) => word !== undefined && PASTE_WORDS.test(word));
-    if (!named && !anyEntry) return;
-    refuseReachingFormula(window, await this.pasted(desktop, window, named));
+  private async refusePaste(desktop: DesktopBackend, place: Place, how: { surely: boolean; maybe: boolean }): Promise<string | undefined> {
+    if (!isSpreadsheet(place.window)) return undefined;
+    const clip = await this.pasted(desktop, place.window, how.surely, how.maybe);
+    refusePastedFormula(place.window, clip, this.inDialog(place));
+    return clip;
+  }
+
+  /** A dialog of a spreadsheet, not its main window: there a field may take a formula without a cell. */
+  private inDialog(place: Place): boolean {
+    const main = excelMain(place.window, place.all);
+    return main ? main.hwnd !== place.window.hwnd : Boolean(place.window.owner);
+  }
+
+  /**
+   * Refuses, in a spreadsheet, the features that rewrite cells without one being edited, so that
+   * what they make cannot be read before they make it: Replace (ctrl+h, a Replace button, tab or
+   * entry, and anything done in a Find and Replace window but closing it), Text to Columns, and in
+   * every Office program AutoCorrect, whose list Office's programs share. The excel tool changes
+   * cells instead, and refuses formulas that reach outside the workbook.
+   */
+  private refuseRewrite(place: Place, what: { names?: (string | undefined)[]; item?: Item; keys?: number[][] }): void {
+    const { window } = place;
+    const office = isOffice(window);
+    if (!office) return;
+    const sheet = isSpreadsheet(window);
+    const words = (text: string) => (sheet && (REPLACE_WORDS.test(text) || COLUMNS_WORDS.test(text))) || AUTOCORRECT_WORDS.test(text);
+    const told = sheet ? "Replace, Text to Columns and AutoCorrect change" : "AutoCorrect changes";
+    const why = `In ${window.process}, ${told} cells without one being edited, so what they would make cannot be checked first, and agents do not use them on the screen. Use the excel tool to find and change cells (it refuses formulas that reach outside the workbook).`;
+    if (sheet && what.keys?.some(opensReplace)) throw new ToolError(`${why} ctrl+h opens Replace.`);
+    const named = [...(what.names ?? []), ...(commandLike(what.item) ? [what.item!.name] : [])].filter((one): one is string => Boolean(one));
+    if (named.some(words)) throw new ToolError(why);
+    if (!this.inDialog(place) || !words(window.title)) return;
+    // In such a window only closing it is done: Esc or alt+f4, or its Close or Cancel button.
+    const closing = what.keys ? what.keys.length === 1 && (what.keys[0]!.length === 1 && what.keys[0]![0] === 0x1b || isClose(what.keys[0]!)) : Boolean(what.item && CLOSE_WORDS.test(what.item.name.replace(/&/g, "").trim()));
+    if (!closing) throw new ToolError(`${why} ${quote(window.title, 60)} can only be closed (Esc, or its Close button).`);
+  }
+
+  // ---- the cell being edited, in Excel (cells.ts) ----
+
+  /** How long a look that saw no cell being edited stands for the next call, without looking again. */
+  private static READY_MS = 15_000;
+
+  /** Notes what a look saw of an Excel window's cell editing. */
+  private noted(main: WindowInfo, state: CellState): CellState {
+    this.cells.set(main.hwnd, { state, at: Date.now() });
+    return state;
+  }
+
+  /**
+   * What the cell editing in Excel is now: as the last look saw it, when that saw no cell being edited
+   * a moment ago and nothing since may have opened one (no action of an agent's that could, and no
+   * input from the user); otherwise looked at, with the window in front for a moment (a borrow with
+   * only a look), as a program's keyboard is set only then.
+   */
+  private async cellNow(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, wait: { until: number; ms: number }, fresh = false): Promise<CellState> {
+    const known = this.cells.get(main.hwnd);
+    const age = known ? Date.now() - known.at : Infinity;
+    // Only while nobody has touched the keyboard or mouse since: the user may have opened a cell.
+    if (!fresh && known?.state.kind === "ready" && age < DesktopService.READY_MS && ((await desktop.user().catch(() => undefined))?.idleMs ?? 0) >= age) return known.state;
+    let looks: Look[] = [];
+    try {
+      looks = (await this.borrow(seat, desktop, window, [{ look: EXCEL.bar }], wait)).looks;
+    } catch (err) {
+      if (err instanceof ToolError && /^Not done:/.test(err.message)) throw err;
+      return this.noted(main, { kind: "unknown", why: err instanceof Error ? err.message : String(err) });
+    }
+    return this.noted(main, cellState(looks.at(-1)));
+  }
+
+  /**
+   * Judges a cell of Excel's as it is just before a key, a click or the end of a call could enter it:
+   * text that reaches outside the workbook, or that cannot be read while a cell may be edited, is
+   * cancelled with Esc (so nothing is entered, and nothing is left for the user to enter), and the
+   * call is refused, saying where it stopped. The text is never quoted back.
+   */
+  private async judgeCell(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, state: CellState, completing: boolean, where: string, wait: { until: number; ms: number }): Promise<void> {
+    if (!cellReaches(state, completing)) return;
+    let after: CellState | undefined;
+    try {
+      after = this.noted(main, cellState((await this.borrow(seat, desktop, window, [{ chord: [0x1b] }, { look: EXCEL.bar }], wait)).looks.at(-1)));
+    } catch {
+      after = undefined;
+    }
+    const left = !after || cellReaches(after, true) ? " Esc could not be pressed or did not end the edit, so the cell may still be open: the user should press Esc in it." : "";
+    if (state.kind === "unknown") throw new ToolError(`Whether a cell in ${window.process} is being edited, and what it holds, could not be read (${state.why}), so Esc was pressed ${where} and nothing more was done.${left} Try again, or write the cells with the excel tool.`);
+    throw new ToolError(`The cell being edited in ${window.process} held a formula that reaches outside the workbook (the web, another program, code or a file)${completing ? ", or the start of one that autocomplete finishes as such" : ""}, so Esc was pressed ${where}: nothing was entered, and nothing is left for the user to enter.${left} Formulas like that are written by the user, not by agents.`);
+  }
+
+  /**
+   * In Excel, before a click, a menu entry or another action: a click elsewhere enters the cell
+   * being edited, so it is judged first. Undefined outside Excel.
+   */
+  private async beforeAct(seat: Seat, desktop: DesktopBackend, place: Place, wait: { until: number; ms: number }): Promise<{ main: WindowInfo; state: CellState } | undefined> {
+    const main = excelMain(place.window, place.all);
+    if (!main) return undefined;
+    const state = await this.cellNow(seat, desktop, place.window, main, wait);
+    await this.judgeCell(seat, desktop, place.window, main, state, false, "before it", wait);
+    return { main, state };
+  }
+
+  /**
+   * In Excel, at the end of a call: the cell being edited is judged as the user would find it, with
+   * what autocomplete could finish. `looked` is what a look at the end of the call's last borrow
+   * saw; without one the cell is looked at again, unless no cell was being edited before and the
+   * action cannot have opened one (`quiet`).
+   */
+  private async afterAct(seat: Seat, desktop: DesktopBackend, window: WindowInfo, before: { main: WindowInfo; state: CellState } | undefined, wait: { until: number; ms: number }, how: { looked?: Look; quiet?: boolean } = {}): Promise<void> {
+    if (!before) return;
+    const { main } = before;
+    let state: CellState;
+    if (how.looked) state = this.noted(main, cellState(how.looked));
+    else if (how.quiet && before.state.kind === "ready") state = this.noted(main, before.state);
+    else state = await this.cellNow(seat, desktop, window, main, wait, true);
+    await this.judgeCell(seat, desktop, window, main, state, true, "at the end of the call", wait);
   }
 
   private mayAct(seat: Seat, desktop: DesktopBackend, { window, all, item }: Place & { item?: Item }): void {
@@ -571,7 +773,7 @@ export class DesktopService {
   }
 
   /** Real input: one agent at a time, only while the user is still, and everything is put back. */
-  private async borrow(seat: Seat, desktop: DesktopBackend, window: WindowInfo, steps: BorrowStep[], wait: { until: number; ms: number }, at?: Point): Promise<{ note: string; menu: string[] }> {
+  private async borrow(seat: Seat, desktop: DesktopBackend, window: WindowInfo, steps: BorrowStep[], wait: { until: number; ms: number }, at?: Point): Promise<{ note: string; menu: string[]; looks: Look[] }> {
     const signal = seat.abort.signal;
     for (;;) {
       await this.userLeaves(seat, desktop, window, wait, { at, borrowing: true });
@@ -595,7 +797,7 @@ export class DesktopService {
       if (done.cut?.startsWith("not in the menu")) throw new ToolError(`${done.cut.replace("not in the menu: ", "The menu has no ")}. It has: ${(done.menu ?? []).join(", ") || "nothing readable"}.`);
       if (done.cut === "focus moved to another window") throw new ToolError("Stopped: another window came to the front, so nothing more was pressed or typed (it would have landed there). Look at the windows before you go on.");
       if (done.cut) throw new ToolError(`Broken off: ${done.cut} in the middle of it. Look at the window before you go on.`);
-      return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [] };
+      return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [], looks: done.looks ?? [] };
     }
   }
 
@@ -794,22 +996,33 @@ export class DesktopService {
       const item = spot.item && !byPoint ? pressable(spot.items, spot.item) : spot.item;
       if (item && has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
-      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name], args.choose !== undefined);
+      const chosen = args.choose?.split(/\s*>\s*/) ?? [];
+      this.refuseRewrite(spot, { names: chosen, item });
+      // A click on a cell cannot paste; a choice from a menu, the ribbon or a list may.
+      await this.refusePaste(desktop, spot, { surely: chosen.some(pasteNamed) || (commandLike(item) && pasteNamed(item?.name)), maybe: args.choose !== undefined || Boolean(item?.popup) || commandLike(item) || (!item && menuOpen(spot.items)) });
+      // In Excel a click elsewhere enters the cell being edited.
+      const excel = await this.beforeAct(seat, desktop, spot, wait);
+      this.menuLeft.delete(spot.window.hwnd);
       if (item && button === "left" && !args.real) {
         const at = byPoint ? spot.point : centre(item.box);
         await this.userLeaves(seat, desktop, spot.window, wait, { at });
         await this.point(seat, desktop, at, spot.window, { ripple: true });
         const acted = await desktop.act(spot.window.hwnd, item.id, args.double ? "double" : "click");
-        if (acted.did) return this.after(seat, desktop, spot, spot.items, `${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line(item, 40)}${byPoint ? " (the control at that point)" : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
+        if (acted.did) {
+          await this.afterAct(seat, desktop, spot.window, excel, wait, { quiet: !args.double && !TEXTY.has(item.role) });
+          return this.after(seat, desktop, spot, spot.items, `${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line(item, 40)}${byPoint ? " (the control at that point)" : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
+        }
       }
       const real = await this.visible(seat, desktop, spot, item, byPoint);
       const at = real.point;
       const press: BorrowStep[] = [{ down: button }, { up: button }];
       const steps: BorrowStep[] = [{ move: at }, { sleep: 15 }, ...press, ...(args.double ? [{ sleep: 40 }, ...press] : [])];
       if (button === "right") steps.push({ sleep: 80 }, { pick: args.choose ?? "" });
+      if (excel) steps.push({ look: EXCEL.bar });
       await this.userLeaves(seat, desktop, real.window, wait, { at, borrowing: true });
       await this.point(seat, desktop, at, real.window, { ripple: true });
-      const { note, menu } = await this.borrow(seat, desktop, real.window, steps, wait, at);
+      const { note, menu, looks } = await this.borrow(seat, desktop, real.window, steps, wait, at);
+      await this.afterAct(seat, desktop, real.window, excel, wait, { looked: looks.at(-1) });
       const what = item && !byPoint ? line(item, 40) : at.join(",");
       if (button === "right" && args.choose === undefined) return { text: menu.length ? `Its menu${note}: ${menu.join(", ")}\nThe menu closed again when the pointer went back. Call desktop_click with choose="…" to pick from it.` : `Right-clicked ${what}${note}. No menu could be read.` };
       const did = args.choose !== undefined ? `Chose ${quote(args.choose)} from the menu of` : `${args.double ? "Double-clicked" : button === "middle" ? "Middle-clicked" : "Clicked"}`;
@@ -847,13 +1060,27 @@ export class DesktopService {
       if (args.target && !item) throw new ToolError("Name the field, not a point: or click the point first and type without a target.");
       if (item && (has(item, "disabled") || has(item, "readonly"))) throw new ToolError(`${line(item, 40)} is ${has(item, "disabled") ? "disabled" : "read-only"}.`);
       this.mayAct(seat, desktop, spot);
+      this.refuseRewrite(spot, {});
       refuseReachingFormula(spot.window, args.text);
+      // A letter typed into a menu left open chooses its entry, which may paste.
+      if (this.menuLeft.has(spot.window.hwnd) || menuOpen(spot.items)) await this.refusePaste(desktop, spot, { surely: false, maybe: true });
       // A field is replaced, as a person fills in a form; a document is added to, as nobody wants it wiped by mistake.
       const clear = args.clear ?? (item ? item.role !== "document" : false);
       const inDocument = item?.role === "document";
       const label = item ? line({ ...item, value: undefined, states: undefined, keys: undefined }) : "the focused control";
       const what = args.secret ? `the secret ${quote(args.secret)}` : `${args.text.length} character${args.text.length === 1 ? "" : "s"}`;
       const enter = args.submit ? [[0x0d]] : [];
+      const main = excelMain(spot.window, spot.all);
+      if (main) {
+        // In Excel the text goes in by the keyboard, in pieces: each line break or tab may enter a
+        // cell, so the cell is judged before it. Select-all and delete would empty the whole sheet,
+        // so only a text field (the formula bar, the name box) is cleared first.
+        const first: BorrowStep[] = [...(item ? await this.focusSteps(seat, desktop, spot, item) : []), ...(clear && item?.role === "textbox" ? [{ chord: [0x11, 0x41] }, { chord: [0x2e] }] : [])];
+        const units: ExcelUnit[] = args.text.replace(/\r\n/g, "\n").split(/([\n\t])/).filter(Boolean).map((piece) => (piece === "\n" || piece === "\t" ? { step: { chord: [piece === "\n" ? 0x0d : 0x09] }, codes: [piece === "\n" ? 0x0d : 0x09], name: piece === "\n" ? "a line break (enter)" : "a tab" } : { step: { text: piece }, name: "text" }));
+        if (args.submit) units.push({ step: { chord: [0x0d] }, codes: [0x0d], name: "enter" });
+        const note = await this.inExcel(seat, desktop, spot, main, units, first, wait);
+        return this.after(seat, desktop, spot, spot.items, `Typed ${what} into ${label}${enter.length ? " and pressed enter" : ""}${note}.`);
+      }
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
         await this.point(seat, desktop, spot.point, spot.window, { ripple: Boolean(item) });
@@ -883,32 +1110,93 @@ export class DesktopService {
     return [{ move: point }, { sleep: 10 }, { down: "left" }, { up: "left" }, { sleep: 40 }];
   }
 
+  /**
+   * Keys and text in an Excel window, run in pieces (cells.ts): before each key that may enter the
+   * cell being edited, the keys so far are pressed and the window looked at, and the cell is judged
+   * as it is then; at the end it is judged again, with what autocomplete could finish. A key list
+   * meant for the sheet stops where the keyboard went to another window of Excel (a dialog the keys
+   * opened): what follows would land there. Says how the pointer and keyboard were borrowed.
+   */
+  private async inExcel(seat: Seat, desktop: DesktopBackend, spot: Spot, main: WindowInfo, units: ExcelUnit[], first: BorrowStep[], wait: { until: number; ms: number }): Promise<string> {
+    const inMain = spot.window.hwnd === main.hwnd;
+    let state = await this.cellNow(seat, desktop, spot.window, main, wait);
+    if (inMain && state.kind === "dialog") throw new ToolError(`In ${spot.window.process} the keyboard is in another of its windows (${windowId(state.hwnd)}), so keys meant for the sheet would land there. Work in that window by naming it, or close it first.`);
+    // A click into the target enters the cell being edited, as any click elsewhere does.
+    if (first.length) await this.judgeCell(seat, desktop, spot.window, main, state, false, "before the click into the target", wait);
+    let steps = [...first];
+    let pending = first.length > 0;
+    let ready = state.kind === "ready" && !pending;
+    const notes: string[] = [];
+    const flush = async (): Promise<Look | undefined> => {
+      const done = await this.borrow(seat, desktop, spot.window, [...steps, { look: EXCEL.bar }], wait, spot.point);
+      if (done.note) notes.push(done.note);
+      steps = [];
+      pending = false;
+      return done.looks.at(-1);
+    };
+    for (const [index, unit] of units.entries()) {
+      const codes = unit.codes;
+      if (codes && mayEnter(codes) && !ready) {
+        if (pending) state = this.noted(main, cellState(await flush()));
+        const where = `before ${unit.name}${index ? ` (what came before it was done)` : ""}`;
+        await this.judgeCell(seat, desktop, spot.window, main, state, completes(codes), where, wait);
+        if (inMain && state.kind === "dialog") throw new ToolError(`Stopped ${where}: it opened another window of ${spot.window.process} (${windowId(state.hwnd)}), and the rest would have landed there. Look at it, then go on in a new call.`);
+        ready = state.kind === "ready";
+      }
+      if (steps.length && codes) steps.push({ sleep: 25 });
+      steps.push(unit.step);
+      pending = true;
+      if (!codes || !keepsReady(codes)) ready = false;
+    }
+    const looked = await flush();
+    await this.afterAct(seat, desktop, spot.window, { main, state }, wait, { looked });
+    return notes.length > 1 ? ` (borrowed the pointer and keyboard ${notes.length} times, to look at the cell between keys)` : notes[0] ?? "";
+  }
+
   press(caller: Caller, args: { keys: string | string[]; window?: string; target?: string; real?: boolean; wait_seconds?: number }): Promise<ToolResult> {
     const list = readChords(args.keys);
-    const said = Array.isArray(args.keys) ? args.keys.join(", ") : args.keys;
+    const names = Array.isArray(args.keys) ? args.keys : [args.keys];
+    const said = names.join(", ");
     return this.work(caller, `pressing ${said}`, async (seat, desktop) => {
       const wait = this.waitFor(args);
       const spot: Spot = args.target ? await this.spot(seat, desktop, { target: args.target, window: args.window }, { field: true }) : await this.place(seat, desktop, args.window).then(async (place) => ({ ...place, items: (await this.read(seat, desktop, place.window)).items, point: centre(place.window.bounds) }));
       this.mayAct(seat, desktop, spot);
-      // A formula typed key by key is judged as one typed as text, and a paste as typing what it
-      // pastes. Keys that open a menu or the ribbon may pick Paste by its letter (alt, h, v), so
-      // with one of them what is on the clipboard is judged as well.
+      this.refuseRewrite(spot, { keys: list });
+      // A paste key pastes; a key may also choose a paste from a menu: one these keys open (alt, h,
+      // v), or one an earlier call left open (shift+f10, then "t" for Keep Text Only). Then what is
+      // on the clipboard is judged.
       const pasting = list.some(pastes);
-      const clip = pasting || list.some(opensMenu) ? await this.pasted(desktop, spot.window, pasting) : undefined;
-      refuseReachingFormula(spot.window, typedText(list, clip));
-      if (!pasting) refuseReachingFormula(spot.window, clip);
-      if (!args.real) {
+      const hwnd = spot.window.hwnd;
+      const clip = await this.refusePaste(desktop, spot, { surely: pasting, maybe: list.some(opensMenu) || this.menuLeft.has(hwnd) || menuOpen(spot.items) });
+      if (isSpreadsheet(spot.window)) {
+        const last = list.at(-1)!;
+        if (list.some(opensMenu) && !(last.length === 1 && last[0] === 0x1b)) this.menuLeft.add(hwnd);
+        else if (last.length === 1 && last[0] === 0x1b) this.menuLeft.delete(hwnd);
+      }
+      const main = excelMain(spot.window, spot.all);
+      // In Excel's sheet the cell being edited is judged as it is before each key that may enter it;
+      // a formula typed straight is refused before anything is pressed all the same. Elsewhere (its
+      // dialogs, other spreadsheets) what the keys could make is judged from the keys.
+      if (main && main.hwnd === hwnd) {
+        for (const entry of spreadsheetEntries(list, clip)) if (!entry.edited) refuseReachingFormula(spot.window, entry.text);
+      } else refuseReachingKeys(spot.window, list, clip);
+      if (!args.real || main) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
         if (list.length === 1 && isClose(list[0]!)) {
           await desktop.manage(spot.window.hwnd, { action: "close" }, { idleMs: 0 });
           return this.after(seat, desktop, spot, spot.items, "Asked the window to close, as alt+f4 does.");
         }
-        if (!spot.item || spot.item.hwnd) {
+        if (!main && (!spot.item || spot.item.hwnd)) {
           const acted = await desktop.keys(spot.window.hwnd, list, { control: spot.item?.hwnd });
           if (acted.did) return this.after(seat, desktop, spot, spot.items, `Pressed ${said}${spot.item ? ` in ${line(spot.item, 40)}` : ""}.`);
         }
       }
-      const steps: BorrowStep[] = [...(spot.item ? await this.focusSteps(seat, desktop, spot, spot.item) : args.target ? [{ move: spot.point }, { down: "left" as const }, { up: "left" as const }, { sleep: 40 }] : []), ...list.flatMap((chord, index) => [...(index ? [{ sleep: 25 }] : []), { chord }])];
+      const first: BorrowStep[] = spot.item ? await this.focusSteps(seat, desktop, spot, spot.item) : args.target ? [{ move: spot.point }, { down: "left" as const }, { up: "left" as const }, { sleep: 40 }] : [];
+      if (main) {
+        const note = await this.inExcel(seat, desktop, spot, main, list.map((codes, index) => ({ step: { chord: codes }, codes, name: quote(names[index] ?? "") })), first, wait);
+        return this.after(seat, desktop, spot, spot.items, `Pressed ${said}${note}.`);
+      }
+      const steps: BorrowStep[] = [...first, ...list.flatMap((chord, index) => [...(index ? [{ sleep: 25 }] : []), { chord }])];
       const { note } = await this.borrow(seat, desktop, spot.window, steps, wait, spot.point);
       return this.after(seat, desktop, spot, spot.items, `Pressed ${said}${note}.`);
     });
@@ -933,8 +1221,16 @@ export class DesktopService {
       if (!item) throw new ToolError(`${args.action} needs a control, and there is none that can be worked at that point.`);
       if (has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
+      if (args.action !== "collapse") this.refuseRewrite(spot, { item });
       if (args.action === "set_value") refuseReachingFormula(spot.window, args.value);
-      else await this.refusePaste(desktop, spot.window, [target, item.name]);
+      // Invoking or selecting an entry of a menu may paste ("Values (V)", "Keep Text Only (T)").
+      else if (args.action !== "focus" && args.action !== "collapse") await this.refusePaste(desktop, spot, { surely: commandLike(item) && pasteNamed(item.name), maybe: commandLike(item) || Boolean(item.popup) });
+      // In Excel, working another control enters the cell being edited; what it leaves is judged after.
+      const excel = args.action === "collapse" ? undefined : await this.beforeAct(seat, desktop, spot, wait);
+      const done = async (said: string) => {
+        await this.afterAct(seat, desktop, spot.window, excel, wait, { quiet: args.action !== "set_value" && args.action !== "focus" && !TEXTY.has(item.role) });
+        return this.after(seat, desktop, spot, spot.items, said);
+      };
       const focusing = args.action === "focus";
       await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point, borrowing: focusing });
       await this.point(seat, desktop, spot.point, spot.window, { ripple: !focusing });
@@ -946,18 +1242,18 @@ export class DesktopService {
           if (on === undefined) throw new ToolError(`${line(item)} is on or off: give value "on" or "off".`);
           if (has(item, "checked") === on) return { text: `${line(item)} is ${on ? "on" : "off"} already.` };
           await desktop.act(spot.window.hwnd, item.id, "toggle");
-          return this.after(seat, desktop, spot, spot.items, `Turned ${line({ ...item, states: undefined })} ${on ? "on" : "off"}.`);
+          return done(`Turned ${line({ ...item, states: undefined })} ${on ? "on" : "off"}.`);
         }
         if (item.role === "combobox" && !(await this.chooseOption(seat, desktop, spot, item, args.value))) {
           if (!can(item, "value")) throw new ToolError(`${line(item)} could not be set: it offers no list that can be read. desktop_click opens it.`);
-        } else if (item.role === "combobox") return this.after(seat, desktop, spot, spot.items, `Chose ${quote(args.value)} in ${line({ ...item, value: undefined, states: undefined })}.`);
+        } else if (item.role === "combobox") return done(`Chose ${quote(args.value)} in ${line({ ...item, value: undefined, states: undefined })}.`);
       }
       const doing = args.action as Doing;
       // Focusing brings the window forward for a moment, so it is one of the things only one agent does at a time.
       const act = () => desktop.act(spot.window.hwnd, item.id, doing, { value: args.value, add: args.add });
       const acted = focusing && desktop.shared ? await this.lock.run(seat.key, act, seat.abort.signal) : await act();
       if (!acted.did) throw new ToolError(`${line(item, 40)} cannot be asked to ${args.action.replace("_", " ")}${(item.can ?? []).length ? ` (it can: ${item.can!.join(", ")})` : ""}. ${args.action === "set_value" ? "Try desktop_type" : "Try desktop_click"}, with real=true if the program ignores it.`);
-      return this.after(seat, desktop, spot, spot.items, `${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line({ ...item, states: undefined, value: args.action === "set_value" ? undefined : item.value }, 40)}${args.action === "set_value" ? ` to ${quote(args.value!, 60)}` : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
+      return done(`${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line({ ...item, states: undefined, value: args.action === "set_value" ? undefined : item.value }, 40)}${args.action === "set_value" ? ` to ${quote(args.value!, 60)}` : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
     });
   }
 
@@ -1010,7 +1306,9 @@ export class DesktopService {
       const wait = this.waitFor(args);
       const place = await this.place(seat, desktop, args.window);
       this.mayAct(seat, desktop, place);
-      await this.refusePaste(desktop, place.window, parts);
+      this.refuseRewrite(place, { names: parts });
+      await this.refusePaste(desktop, place, { surely: parts.some(pasteNamed), maybe: true });
+      const excel = await this.beforeAct(seat, desktop, place, wait);
       const first = (await this.read(seat, desktop, place.window)).items;
       await this.userLeaves(seat, desktop, place.window, wait);
       /** The entries opened on the way, to be closed again. */
@@ -1067,6 +1365,7 @@ export class DesktopService {
       }
       // Some programs leave the menu standing when it was not the mouse that chose.
       if (!pending && opened.length) await this.shut(desktop, place.window.hwnd, opened);
+      await this.afterAct(seat, desktop, place.window, excel, wait);
       return this.after(seat, desktop, place, first, `${said}${pending ? " It has not returned yet, as when a dialog opens." : ""}`);
     });
   }
@@ -1114,12 +1413,14 @@ export class DesktopService {
       const from = await this.visible(seat, desktop, start, start.item, "point" in parseTarget(args.target));
       const end = await this.spot(seat, desktop, { target: to, window: windowId(from.window.hwnd) });
       this.mayAct(seat, desktop, from);
+      const excel = await this.beforeAct(seat, desktop, from, wait);
       const [a, b] = [from.point, end.point];
       const count = Math.min(24, Math.max(6, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 30)));
       const path = Array.from({ length: count }, (_, i): BorrowStep[] => [{ move: [Math.round(a[0] + ((b[0] - a[0]) * (i + 1)) / count), Math.round(a[1] + ((b[1] - a[1]) * (i + 1)) / count)] }, { sleep: 9 }]).flat();
       await this.userLeaves(seat, desktop, from.window, wait, { at: a, borrowing: true });
       await this.point(seat, desktop, a, from.window, { ripple: true });
-      const { note } = await this.borrow(seat, desktop, from.window, [{ move: a }, { sleep: 20 }, { down: "left" }, { sleep: 40 }, ...path, { sleep: 40 }, { up: "left" }], wait, a);
+      const { note, looks } = await this.borrow(seat, desktop, from.window, [{ move: a }, { sleep: 20 }, { down: "left" }, { sleep: 40 }, ...path, { sleep: 40 }, { up: "left" }, ...(excel ? [{ look: EXCEL.bar }] : [])], wait, a);
+      await this.afterAct(seat, desktop, from.window, excel, wait, { looked: looks.at(-1) });
       await this.point(seat, desktop, b, from.window);
       return this.after(seat, desktop, from, from.items, `Dragged ${start.item ? line(start.item, 40) : a.join(",")} to ${end.item ? line(end.item, 40) : b.join(",")}${note}.`);
     });

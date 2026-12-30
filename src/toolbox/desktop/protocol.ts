@@ -113,6 +113,34 @@ export interface BorrowStep {
   /** In the menu the click before it opened: the entry to click ("New > Folder"); "" only reads it. */
   pick?: string;
   sleep?: number;
+  /**
+   * Looks at what has the keyboard in the window's program, once the keys before have been taken
+   * (Borrowed.looks); the value names the class of a window inside the main one whose text is read
+   * too (Excel's formula bar), "" none.
+   */
+  look?: string;
+}
+
+/**
+ * What has the keyboard in a window's program, read while the window is in front, where its focus is
+ * set: the control with the focus (its window handle, class, and the top window it is in), the
+ * window holding the caret, the program's main window (the root owner) and whether it takes input,
+ * and what the focused control and the window asked for hold, read through UI Automation (no text
+ * when it could not be read; `length` when it was cut). A password is never read.
+ */
+export interface Look {
+  hwnd: number;
+  cls?: string;
+  root?: number;
+  caret?: number;
+  caretCls?: string;
+  main?: number;
+  mainEnabled?: boolean;
+  text?: string;
+  length?: number;
+  bar?: { hwnd: number; text?: string; length?: number };
+  /** Why nothing could be read. */
+  why?: string;
 }
 
 export interface Borrowed {
@@ -121,6 +149,8 @@ export interface Borrowed {
   cut?: string | null;
   /** The entries of the menu, when `pick` read them. */
   menu?: string[];
+  /** What each `look` step saw, in order. */
+  looks?: Look[];
   pointerBack: boolean;
   frontBack: boolean;
 }

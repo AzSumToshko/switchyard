@@ -24,6 +24,16 @@ import { delimiter, isAbsolute } from "node:path";
  */
 export const LONGEST_PATH = 32_000;
 
+/**
+ * The longest name of one file or folder Windows takes. A program's bare name is looked up as
+ * folder + "\" + name (+ an extension) in each folder of PATH, so with folders of at most
+ * LONGEST_PATH and names of at most this, what is looked up stays short of the 32,767 where Bun ends.
+ */
+export const LONGEST_NAME = 255;
+
+/** A program named without a folder, which is looked up in PATH. */
+const bare = (command: string) => !/[\\/:]/.test(command);
+
 function tooLong(path: fs.PathLike): boolean {
   if (typeof path === "string") return path.length > LONGEST_PATH;
   if (path instanceof URL) return path.href.length > LONGEST_PATH;
@@ -76,25 +86,30 @@ export function copyFileSync(from: fs.PathLike, to: fs.PathLike, mode?: number):
 
 /** Bun.which; null for a program's name (or a folder to look in) longer than any file can have. */
 export function which(command: string, options?: { PATH?: string; cwd?: string }): string | null {
-  if (typeof command !== "string" || command.length > LONGEST_PATH || (options?.cwd?.length ?? 0) > LONGEST_PATH) return null;
+  if (!programName(command) || (options?.cwd?.length ?? 0) > LONGEST_PATH) return null;
   // Without a PATH given, Bun.which reads the process's own.
-  if (!searchPathFits(options?.PATH ?? process.env.PATH)) return null;
+  if (!searchPathFits(options?.PATH ?? process.env.PATH, bare(command) ? command : "")) return null;
   return options ? Bun.which(command, options) : Bun.which(command);
 }
 
-/** Whether a program's name or path may be handed to Bun.spawn: one longer than any file can have ends Bun. */
+/**
+ * Whether a program's name or path may be handed to Bun.spawn: one longer than any file can have
+ * ends Bun, and so does a bare name longer than any file's name, looked up in PATH's folders.
+ */
 export function programName(command: unknown): command is string {
-  return typeof command === "string" && command.length > 0 && command.length <= LONGEST_PATH;
+  return typeof command === "string" && command.length > 0 && command.length <= (bare(command) ? LONGEST_NAME : LONGEST_PATH);
 }
 
 /**
  * Whether a PATH may be searched for a program's bare name. Bun 1.3.14 ends the process when one of
  * its folders, with the name added, passes 32,767 characters: in Bun.which, and when Bun.spawn or
- * child_process starts a bare name with such a PATH in the child's environment. How long the
- * whole PATH is does not matter.
+ * child_process starts a bare name with such a PATH in the child's environment. So each folder is
+ * checked with the name (when it is known) added, and without it no longer than LONGEST_PATH,
+ * which leaves room for any name of LONGEST_NAME. How long the whole PATH is does not matter.
  */
-export function searchPathFits(PATH: string | undefined): boolean {
-  return !PATH || PATH.split(delimiter).every((folder) => folder.length <= LONGEST_PATH);
+export function searchPathFits(PATH: string | undefined, name = ""): boolean {
+  if (name.length > LONGEST_NAME) return false;
+  return !PATH || PATH.split(delimiter).every((folder) => folder.length <= LONGEST_PATH && folder.length + 1 + name.length <= LONGEST_PATH + 1 + LONGEST_NAME);
 }
 
 /** Every PATH of an environment: Windows does not tell Path from PATH, so there may be more than one. */
@@ -110,8 +125,9 @@ function pathsOf(env: NodeJS.ProcessEnv | Record<string, string | undefined>): (
 function refuseStart(command: unknown, rest: unknown[]): void {
   const options = rest.find((one) => one !== null && typeof one === "object" && !Array.isArray(one)) as childProcess.SpawnOptions | undefined;
   if (options?.shell) return;
-  if (typeof command === "string" && tooLong(command)) throw nameTooLong("spawn");
-  if (typeof command === "string" && !/[\\/]/.test(command) && !pathsOf(options?.env ?? process.env).every(searchPathFits)) throw nameTooLong("spawn");
+  if (typeof command !== "string") return;
+  if (tooLong(command) || (bare(command) && command.length > LONGEST_NAME)) throw nameTooLong("spawn");
+  if (bare(command) && !pathsOf(options?.env ?? process.env).every((PATH) => searchPathFits(PATH, command))) throw nameTooLong("spawn");
 }
 
 /** child_process.spawn; throws ENAMETOOLONG for a program's name, or a folder of the PATH it is looked up in, longer than any file can have. */

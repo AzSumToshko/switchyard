@@ -322,6 +322,55 @@ namespace SwitchyardDesktop {
       }
     }
 
+    /// What has the keyboard in a window's program, read while the window is in front (a borrow's "look"
+    /// step): the focused control's window, class and top window, the caret's window, the main window
+    /// (the root owner) and whether it takes input, and through UI Automation the text of the focused
+    /// control and of the first window of class `bar` inside the main one (Excel's formula bar). Read
+    /// until two readings agree, as a program takes the keys sent to it in its own time.
+    public static Out Look(IntPtr window, string bar) {
+      Out last = null; string was = null;
+      for (int i = 0; i < 8; i++) {
+        Thread.Sleep(i == 0 ? 20 : 50);
+        string now; Out o = LookOnce(window, bar, out now);
+        if (now == was) return o;
+        was = now; last = o;
+      }
+      return last;
+    }
+
+    static Out LookOnce(IntPtr window, string bar, out string said) {
+      IntPtr main = Native.GetAncestor(window, 3); if (main == IntPtr.Zero) main = window;
+      Out o = new Out().Set("main", main.ToInt64()).Set("mainEnabled", Native.IsWindowEnabled(main));
+      GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)); uint pid;
+      if (!Native.GetGUIThreadInfo(Native.GetWindowThreadProcessId(window, out pid), ref g)) { said = "?"; return o.Set("hwnd", 0L).Set("why", "the program's keyboard focus could not be read"); }
+      IntPtr f = g.hwndFocus; o.Set("hwnd", f.ToInt64());
+      if (f != IntPtr.Zero) { o.Set("cls", Native.Class(f)).Set("root", Native.GetAncestor(f, 2).ToInt64()); Held(o, f); }
+      if (g.hwndCaret != IntPtr.Zero) o.Set("caret", g.hwndCaret.ToInt64()).Set("caretCls", Native.Class(g.hwndCaret));
+      Out b = null;
+      if (!string.IsNullOrEmpty(bar)) {
+        IntPtr found = IntPtr.Zero;
+        Native.EnumChildWindows(main, delegate(IntPtr h, IntPtr l) { if (Native.Class(h) == bar) { found = h; return false; } return true; }, IntPtr.Zero);
+        if (found != IntPtr.Zero) { b = new Out().Set("hwnd", found.ToInt64()); Held(b, found); o.Set("bar", b); }
+      }
+      said = f.ToInt64() + "|" + g.hwndCaret.ToInt64() + "|" + (o.ContainsKey("text") ? o["text"] : "-") + "|" + (b != null && b.ContainsKey("text") ? b["text"] : "-");
+      return o;
+    }
+
+    /// A control's text through UI Automation, up to 40000 characters ("length" says when it held more); none when it cannot be read or is a password.
+    static void Held(Out o, IntPtr h) {
+      try {
+        IUIAutomationElement e = Auto().ElementFromHandle(h);
+        if (e == null || e.CurrentIsPassword != 0) return;
+        string v = null;
+        IUIAutomationValuePattern p = Pattern<IUIAutomationValuePattern>(e, 10002);
+        if (p != null) v = p.CurrentValue;
+        else { IUIAutomationTextPattern t = Pattern<IUIAutomationTextPattern>(e, 10014); if (t != null) v = t.DocumentRange.GetText(40001); }
+        if (v == null) return;
+        if (v.Length > 40000) { o.Set("length", v.Length); v = v.Substring(0, 40000); }
+        o.Set("text", v.Replace("\r\n", "\n").Replace('\r', '\n'));
+      } catch (COMException) { }
+    }
+
     /// The menu entries showing now, for a menu opened by a real click: in the program's popups, or drawn inside its window.
     public static List<KeyValuePair<string, POINT>> MenuItems(IntPtr window, HashSet<IntPtr> ignore) {
       List<KeyValuePair<string, POINT>> list = new List<KeyValuePair<string, POINT>>();

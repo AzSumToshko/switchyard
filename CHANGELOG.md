@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.24.1
+
+A sixteenth review's fixes for computer control and for agents' search patterns.
+
+### Computer control
+- In Excel, the text of the cell being edited is read just before a key, a click or the end of a
+  call could enter it. A formula that reaches the internet, another program or a file is cancelled
+  with Esc, and the agent is told. When the text cannot be read, Esc is pressed as well. Ordinary
+  editing works again: F2 to fix a typo, backspace in a formula, text such as "Totals (draft)".
+- In other spreadsheet programs, keys that move the caret inside a cell (f2, home, end, the arrows
+  while editing, backspace, delete) can no longer be mixed with typing letters or a formula sign in
+  the same cell. Typing values and moving between cells work as before.
+- In a spreadsheet, Replace, Text to Columns and AutoCorrect are not used on the screen; the excel
+  tool changes cells instead.
+- In a spreadsheet, a key, click or menu entry that may paste is judged by what is on the clipboard,
+  so a paste option such as "Keep Text Only" or a letter in a right-click menu is judged too. The
+  clipboard is read only for those, and again only when it has changed. More than a million
+  characters on it are not pasted.
+- The clipboard tool takes ordinary code again, such as CSS `translate(`, Python `exec(` or SQL
+  `EXEC(`. It refuses only text that would be a formula reaching the internet once pasted. Notes
+  with links, lists such as `- web`, CSS `@import url(...)` and lists of paths can be pasted.
+- Words such as "Macronutrients" or "Macroeconomics" in a cell, or 宏 in a Chinese name, no longer
+  count as Office's macro commands. On a desktop of the agent's own, "Collage", "Tempel" or "Pegar"
+  counts as Paste only as the name of a paste command, not inside a longer name.
+
+### Steadier
+- More search patterns that could run for minutes are refused, including ones that use `(?s:…)`
+  or `(?i:…)` or characters outside ASCII.
+- When searches run too long, the service ends only a few helper threads for them and then makes
+  others wait or try again, so its memory and processor use stay bounded.
+- A program's name longer than any file name is refused before it is looked up.
+
 ## 0.24.0
 
 Bulgarian voices for Catalina, a display of her own, and a thirteenth review's fixes. Phones do not need to pair again;

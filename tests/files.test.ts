@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which } from "../src/files";
+import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_NAME, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which } from "../src/files";
 import { Watcher } from "../src/ide/watch";
 import { PathError, projectPath, saveCopy } from "../src/toolbox/outputs";
 import { commit } from "../src/gitops";
@@ -131,6 +131,47 @@ describe("the guarded file functions", () => {
     expect(() => childEnv({ Path: `C:\\a;${folder}` })).not.toThrow(/xxxx/);
     expect(childEnv({ PATH: "C:\\a;C:\\b" }).PATH).toBe("C:\\a;C:\\b");
     expect(spawnSync(process.execPath, ["-e", "process.stdout.write('ok')"], { encoding: "utf8" }).stdout).toBe("ok");
+  });
+
+  // A folder that fits alone may not fit with the name added: 31,990 + 900 ended Bun, as did
+  // 20,000 + 13,000 (16/2.2). A bare name longer than any file's name is refused, and each folder
+  // is checked with the name, so a folder of LONGEST_PATH plus any name that is taken fits.
+  test("a bare program name longer than a file's name is refused, and a folder is checked with the name", () => {
+    const name = "n".repeat(LONGEST_NAME + 1);
+    expect(programName(name)).toBe(false);
+    expect(programName("n".repeat(LONGEST_NAME))).toBe(true);
+    expect(programName(`C:\tools\${name}.exe`)).toBe(true);
+    const folder = `C:\${"x".repeat(LONGEST_PATH - 3)}`;
+    expect(searchPathFits(folder)).toBe(true);
+    expect(searchPathFits(folder, "n".repeat(LONGEST_NAME))).toBe(true);
+    expect(searchPathFits(folder, name)).toBe(false);
+    expect(searchPathFits(`C:\${"x".repeat(20_000)}`, "n".repeat(13_000))).toBe(false);
+    expect(which(name, { PATH: "C:\\Windows\\System32" })).toBeNull();
+    expect(which("n".repeat(900), { PATH: `C:\${"x".repeat(31_987)}` })).toBeNull();
+    for (const call of [() => spawnSync(name, []), () => spawn(name, []), () => spawnSync("n".repeat(900), [], { env: { PATH: `C:\${"x".repeat(31_987)}` } })]) {
+      expect(call).toThrow(expect.objectContaining({ code: "ENAMETOOLONG" }));
+    }
+  });
+
+  // The guarded functions with the review's pairs, in a process of their own: none may end it.
+  test.skipIf(process.platform !== "win32")("a long folder with a long name added no longer ends the process", () => {
+    const at = JSON.stringify(join(SRC, "files.ts").replaceAll("\\", "/"));
+    const code = `
+      const f = await import(${at});
+      const out = [];
+      for (const [size, length] of [[31990, 900], [32000, 800], [20000, 13000], [31990, 5], [16000, 16000]]) {
+        const env = { PATH: "C:\\\\" + "x".repeat(size - 3) };
+        const name = "n".repeat(length);
+        const tried = (work) => { try { work(); return "ran"; } catch (e) { return e.code ?? "threw"; } };
+        out.push([size, length, f.which(name, env), tried(() => f.spawnSync(name, [], { env })), tried(() => f.spawn(name, [], { env }).on("error", () => {}))].join(":"));
+      }
+      console.log(out.join(" "));
+      console.log("survived");
+    `;
+    const child = Bun.spawnSync([process.execPath, "-e", code], { env: process.env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const said = child.stdout.toString();
+    expect(said).toContain("survived");
+    expect(said).toContain("31990:900::ENAMETOOLONG:ENAMETOOLONG 32000:800::ENAMETOOLONG:ENAMETOOLONG 20000:13000::ENAMETOOLONG:ENAMETOOLONG");
   });
 
   // The same in a process of its own, where each of these used to end Bun; and a folder more than
