@@ -11,6 +11,7 @@
 // Imports nothing of Switchyard's own, so that anything may import it.
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
 /**
  * The longest path that is handed to the file system. Windows names no file past 32,767
@@ -77,4 +78,36 @@ export function which(command: string, options?: { PATH?: string; cwd?: string }
 /** Whether a program's name or path may be handed to Bun.spawn: one longer than any file can have ends Bun. */
 export function programName(command: unknown): command is string {
   return typeof command === "string" && command.length > 0 && command.length <= LONGEST_PATH;
+}
+
+/**
+ * fs.watch on a folder, with its end taken care of. On Windows, Bun's watcher of a folder that is
+ * deleted (or renamed) gives no "error": it repeats one event without end, hundreds a second, each
+ * naming the folder's own absolute path where a change inside it names a relative one. Such an
+ * event, or an error, closes the watcher and calls `ended` once (with the error, if there was one);
+ * `changed` hears every other event, with the file's name relative to the folder ("" when none is
+ * given). Throws as fs.watch does when the folder cannot be watched.
+ */
+export function watchFolder(
+  folder: string,
+  options: { recursive?: boolean; persistent?: boolean },
+  changed: (event: string, file: string) => void,
+  ended: (error?: Error) => void,
+): fs.FSWatcher {
+  if (tooLong(folder)) throw nameTooLong("watch");
+  let over = false;
+  const end = (error?: Error) => {
+    if (over) return;
+    over = true;
+    watcher.close();
+    ended(error);
+  };
+  const watcher = fs.watch(folder, options, (event, file) => {
+    if (over) return;
+    const name = file == null ? "" : String(file);
+    if (name && isAbsolute(name)) return end();
+    changed(event, name);
+  });
+  watcher.on("error", (error: Error) => end(error));
+  return watcher;
 }

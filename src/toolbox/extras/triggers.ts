@@ -5,13 +5,13 @@
 // The rules are those of timed schedules: nothing starts while the schedule's previous task is
 // still working, and what happened meanwhile (or while Switchyard was off) is not caught up on.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { readdirSync, statSync, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { runCheck } from "../../checks";
 import { UNSEEN_MARKS } from "../../phone-marks";
 import { processNames, windowTitles } from "./winlist";
-import { existsSync } from "../../files";
+import { existsSync, watchFolder } from "../../files";
 
 /** A file that appears in a folder, or changes there. */
 export interface FileTrigger {
@@ -342,13 +342,16 @@ function watchFiles(trigger: FileTrigger, on: Watcher): Watch {
   const listen = () => {
     if (watcher || stopped) return;
     try {
-      watcher = watch(folder, { recursive: glob.includes("/"), persistent: false }, () => {
+      const mine: FSWatcher = watchFolder(folder, { recursive: glob.includes("/"), persistent: false }, () => {
         // A change made while the schedule's task works is most likely the task's own: noted now, since
         // the task may be over by the time the folder is looked at.
         if (on.busy()) duringRun = true;
         lookIn(Math.min(300, settleMs));
+      }, () => {
+        // The folder is gone or cannot be heard: the regular look finds out which, and listens again when it is back.
+        if (watcher === mine) watcher = undefined;
       });
-      watcher.on("error", unwatch);
+      watcher = mine;
     } catch {
       watcher = undefined; // the regular look still finds what changed
     }

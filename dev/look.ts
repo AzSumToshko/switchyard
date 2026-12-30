@@ -6,9 +6,9 @@
 // Steps: wait:800 (ms) · click:<css or text=Words> · dbl:<...> · right:<...> · hover:<...> · type:<words> · key:Enter (Control+A, Shift+ArrowDown)
 //        shot:<file.png> · eval:<javascript> (prints the result) · size:1000x700
 // Prints what the page's console said about errors. Each run has a browser of its own.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { browserApart, throwawayProfile } from "./throwaway-profile";
 
 const args = process.argv.slice(2);
 const url = args.shift();
@@ -24,9 +24,12 @@ const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, proce
 const places = [["Google", "Chrome", "Application", "chrome.exe"], ["Microsoft", "Edge", "Application", "msedge.exe"]];
 const browser = places.flatMap((place) => roots.map((root) => join(root, ...place))).find((path) => existsSync(path)) ?? Bun.which("chromium");
 if (!browser) { console.error("No Edge or Chrome was found."); process.exit(1); }
-const profile = mkdtempSync(join(tmpdir(), "switchyard-look-"));
-const child = Bun.spawn([browser, "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--hide-scrollbars", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
-const over = setTimeout(() => { console.error("Took longer than 90 seconds."); child.kill(); process.exit(1); }, 90_000);
+// Not signed in to the user's Windows account, and deleted when the script ends, however it ends.
+const throwaway = throwawayProfile("switchyard-look-");
+const profile = throwaway.dir;
+const child = Bun.spawn([browser, "--headless=new", "--remote-debugging-port=0", ...browserApart(), "--hide-scrollbars", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
+throwaway.started(child);
+const over = setTimeout(() => { console.error("Took longer than 90 seconds."); process.exit(1); }, 90_000);
 
 // The browser writes the port it listens on into its profile.
 const portFile = join(profile, "DevToolsActivePort");
@@ -114,7 +117,4 @@ if (problems.length) console.log(`The page reported:\n${[...new Set(problems)].s
 clearTimeout(over);
 await send("Browser.close").catch(() => {});
 await Promise.race([child.exited, pause(2000)]);
-child.kill();
-await pause(150);
-try { rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the browser lets go of it a moment later; it is in the temp folder */ }
 process.exit(failed ? 1 : 0);
