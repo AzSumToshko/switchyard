@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
-import { DESK_DIR, Jarvis, TOOL_ANSWERS, chosenOption, knownProjects, normaliseReply, routeAction, summarize, workQuestion, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
+import { DESK_DIR, Jarvis, TOOL_ANSWERS, answerNote, chosenOption, knownProjects, normaliseReply, routeAction, summarize, workQuestion, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
 import { ALLOW_ONCE, DENY } from "../src/policygate";
 import { Reminders, Spokesman, newsText } from "../src/jarvis-reminders";
 import { speakable } from "../src/jarvis-words";
@@ -212,6 +212,13 @@ describe("answering an agent's question", () => {
 });
 
 describe("pausing, going on, showing, and the desk", () => {
+  test("the question ends once, and what the app adds to every task is not in it", () => {
+    const asked = (prompt: string) => workQuestion(reply({ action: "delegate", agent: "claude", project: "desk", prompt }), "bg", "desk");
+    expect(asked("Предложи три имена за котка.")).toBe("Да пусна ли Claude: Предложи три имена за котка?");
+    expect(asked("Чакай...")).toBe("Да пусна ли Claude: Чакай...?");
+    expect(answerNote("bg")).toContain("in Bulgarian");
+  });
+
   test("a pause and going on are asked about, and going on takes the task up the way it stopped", async () => {
     const paused = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", title: "Docs build", agent: "claude", status: "paused" } } });
     expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true, question: 'Shall I pause the task "Docs build" (Claude)?', bind: { task_id: "t1" } });
@@ -241,7 +248,7 @@ describe("pausing, going on, showing, and the desk", () => {
     const { call, posts } = recorder({ "POST /tasks": { status: 200, data: { id: "new1" } } });
     const done = await routeAction(reply({ action: "delegate", project: "desk", prompt: "Find the cheapest flight to Sofia" }), "en", call, knownProjects({}, []), true);
     expect(done).toEqual({ started: "new1" });
-    expect(posts()[0]!.body).toMatchObject({ cwd: DESK_DIR, prompt: "Find the cheapest flight to Sofia" });
+    expect(posts()[0]!.body).toMatchObject({ cwd: DESK_DIR, prompt: `Find the cheapest flight to Sofia\n\n${answerNote("en")}` });
     expect(existsSync(DESK_DIR)).toBe(true);
   });
 });

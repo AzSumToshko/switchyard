@@ -11,4 +11,5 @@ import { JarvisWindow } from "./JarvisWindow";
 restoreColours();
 followColours();
 startPrefs();
+document.body.dataset.page = "jarvis"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><JarvisWindow /></ErrorBoundary>);

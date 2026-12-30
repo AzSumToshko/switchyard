@@ -18,6 +18,7 @@ const ANSWERS: Record<string, Answers> = {
   deny: { yes: "Refuse", no: "Not now" },
   answer: { yes: "Send the answer", no: "Cancel" },
   resume: { yes: "Let it go on", no: "Cancel" },
+  open: { yes: "Open it", no: "Cancel" },
 };
 
 /** The buttons under a question. An action this page does not know gets a plain yes and no. */
@@ -26,13 +27,14 @@ export const answersOf = (action: string | null | undefined): Answers => ANSWERS
 /** A yes was said but not taken (`pending.refused`): why, and that the button on the screen is needed. Null when none was refused. */
 export function refusedNote(refused: string | null | undefined, yes: string): string | null {
   if (!refused) return null;
-  const why = refused === "short" ? "That yes was too short to know your voice." : refused === "no" ? "That did not sound like your voice." : "Your voice could not be checked.";
+  const why = refused === "unlearned" ? "Your voice has not been learned yet, so a spoken yes cannot count." : refused === "short" ? "That yes was too short to know your voice." : refused === "no" ? "That did not sound like your voice." : "Your voice could not be checked.";
   return `${why} Press “${yes}” here.`;
 }
 
 const DEEDS: Record<string, string> = {
   delegate: "started a task", message_task: "told a task", stop_task: "stopped a task", stop_live: "stopped an agent", stop_all: "stopped everything", sleep: "put the computer to sleep",
   mute: "stopped listening", remind: "set a reminder", approve: "allowed it", deny: "refused it", answer: "sent the answer", resume: "let it go on",
+  look_up: "looked it up", open: "opened it", media: "changed the sound", hide: "cleared the display",
 };
 
 /**

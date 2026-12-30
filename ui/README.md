@@ -5,7 +5,8 @@ the page a paired phone opens. Bun bundles it (`ui/build.ts`); there is no other
 
 ```
 ui/
-  desktop/*.html      one page per desktop window: index (main), popup, gauge, terminal, jarvis
+  desktop/*.html      one page per desktop window: index (main), popup, gauge, terminal, jarvis,
+                      display
   phone/index.html    the phone's page
   public/             files copied beside the desktop pages as they are (illustrations)
   src/
@@ -14,9 +15,10 @@ ui/
     desktop/          the main window: state.ts, App.tsx, Sidebar.tsx, and a folder per page
                       (code/ is the editor: see docs/editor.md)
     windows/          the tray popup, the usage gauge, the terminal window, Catalina on the screen
+                      and her display
     phone/            the phone's page (see.ts and api.ts hold what its pages share)
     styles/           desktop.css (main window, popup, gauge), code.css (the editor, every rule
-                      under .code), terminal.css, phone.css, jarvis-avatar.css
+                      under .code), terminal.css, phone.css, jarvis-avatar.css, display.css
     assets/           files the bundler takes in (the logo)
   zed/                what the editor reuses from Zed, unchanged: languages, themes, icons,
                       keymap (NOTICE.md has the licences; tools/import-zed.ts renews it)
@@ -25,7 +27,9 @@ ui/
 
 `bun run build:ui` writes `ui/dist/desktop` (what the Tauri app shows) and
 `ui/dist/phone/index.html` (one file with its script and styles inside, which the daemon is
-compiled with and serves). `bun install` runs it too. `bun run typecheck` checks the daemon and
+compiled with and serves). The main window and the small ones are built apart: Bun 1.3.11 gives a
+page the wrong script when six or more are split in one build, which leaves that window empty. The
+build stops when a page's script is not its own. `bun install` runs it too. `bun run typecheck` checks the daemon and
 the interface.
 
 To work on it, use a browser: `DEMO=1 bun dev/ui-dev.ts` (desktop, made-up data) and
@@ -88,5 +92,5 @@ reloaded. `bun dev/shot.ts <url> <out.png> [WxH]` takes a picture of a page.
 ## Adding a window
 
 Add `desktop/<name>.html` with a root element and a module script, its entry under
-`src/windows/<name>/`, the window itself in `app/src/main.rs`, and a capability file naming the
+`src/windows/<name>/` (which sets `document.body.dataset.page` to the name, for the build to check), the window itself in `app/src/main.rs`, and a capability file naming the
 commands it may call.

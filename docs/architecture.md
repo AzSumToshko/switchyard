@@ -47,6 +47,10 @@ its own; every action goes through the daemon's local API.
   and says. Clicks go through it except on the places the page names as solid; the app checks
   the mouse against them a few times a second. Its position and settings are kept in
   `~/.switchyard/jarvis-window.json`.
+- **Catalina's display** (`ui/src/windows/display`, `app/src/display_window.rs`): the window with
+  the answers that do not fit in a spoken sentence. The daemon decides when it is on the screen; the
+  app waits on `GET /voice/display` and opens or closes it, without taking the keyboard. The page
+  may read the cards, close itself, stop her speaking and answer her question, and nothing else.
 - **Tray icon**: left-click for the quick look (usage rings, running tasks, approve/cancel,
   a quick-task box); right-click for the menu.
 - **Main window**: the manager/worker graph, per-task detail (prompt, model, effort, mode,

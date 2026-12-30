@@ -342,7 +342,10 @@ What Switchyard does, with the file to start reading in for each.
   in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Catalina, in a
   small window on top of the others. Each state has its own colour, face and motion (asleep,
   woken, listening, thinking, speaking with a mouth that follows the voice, waiting for yes or
-  no with the time left, doing something, done, error, muted, starting, offline). Installed from Settings > Catalina into `~/.switchyard/voice`
+  no with the time left, doing something, done, error, muted, starting, offline). What does not fit
+  in a sentence she shows on a display that opens by itself: recipes and lists, the weather or the news
+  she looked up on the web with where it came from, and what a task she started came back with. She
+  also opens web pages and programs, and controls music and sound. Installed from Settings > Catalina into `~/.switchyard/voice`
   (Python by uv, the model and two voices, about 2 GB). Why these models:
   [voice research](voice-research.md).
 - **Code page** (`src/ide/`, `ui/src/desktop/code/`, [editor.md](editor.md)): an editor in the

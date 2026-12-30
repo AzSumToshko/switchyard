@@ -142,6 +142,7 @@ const FIXED: Setting[] = [
   { key: "voice.style", group: "voice", title: "How she talks", text: "Friendly, to the point, playful or formal.", type: "choice", choices: pairs([["warm", "Warm"], ["brief", "Brief"], ["playful", "Playful"], ["formal", "Formal"]]), phone: "yes" },
   { key: "voice.volume", group: "voice", title: "Loudness", text: "Of what she says.", type: "number", min: 0, max: 100, step: 5, unit: "%", zero: "Silent", phone: "yes" },
   { key: "voice.rate", group: "voice", title: "Speed", text: "Against the voice's own speed.", type: "number", min: -50, max: 100, step: 5, unit: "%", phone: "yes" },
+  { key: "voice.display", group: "voice", title: "Show answers on her display", text: "A window on this computer for answers with more to them than a sentence.", type: "switch", phone: "yes" },
   { key: "voice.greet", group: "voice", title: "Greet me each day", text: "The first exchange of a day opens with what is waiting.", type: "switch", phone: "yes" },
   { key: "voice.chimes", group: "voice", title: "Chimes", text: "A short sound when she starts and stops listening.", type: "switch", phone: "yes" },
   { key: "voice.announce", group: "voice", title: "Say when work is done", text: "Out loud, when a task finishes, fails or needs you.", type: "switch", phone: "yes" },

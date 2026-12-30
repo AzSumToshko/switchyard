@@ -20,12 +20,14 @@ export interface VoiceStatus {
   heard?: Said | null;
   partial?: string | null;
   reply?: Said | null;
-  /** A question that waits for a yes: what it is about, and why a spoken yes was not taken (`short`, `no`, `unknown`). */
+  /** A question that waits for a yes: what it is about, and why a spoken yes was not taken (`short`, `no`, `unknown`, or `unlearned` when she never learned the owner's voice). */
   pending?: { question: string; expiresAt?: number; action?: string; refused?: string | null } | null;
   /** Something is being said that POST /voice/stop ends. */
   speaking?: boolean;
   /** The last exchanges, oldest first. `heard` is what was said or typed, `reply` what Jarvis answered. */
-  recent?: { at: number; heard: string; reply: string; action?: string | null; outcome?: "asked" | "done" | "failed" | null }[];
+  recent?: { at: number; heard: string; reply: string; action?: string | null; outcome?: "asked" | "done" | "failed" | null; /** The card on her display that went with it. */ card?: number | null }[];
+  /** Whether she has learned the owner's voice. A daemon older than this page does not say. */
+  learned?: boolean;
   /** What a command last asked to see: a page's id or "task:<id>". A window opens it when `at` is new to it (voice-show.ts). */
   show?: { at: number; target: string } | null;
   /** Why Claude answered last time instead of the custom model that was chosen. */

@@ -361,7 +361,11 @@ export function abilities(name: string): Ability[] {
       en: `${en}, tell it Postgres.`, bg: `${bg}, кажи му Postgres.`, needs: { key: "approve", part: "may", label: "Answering permission requests by voice is off" } },
     { id: "find", title: "Find out", text: "What is running, what needs you, what a task did and what it wants, and the time.",
       en: `${en}, what needs me?`, bg: `${bg}, какво ме чака?` },
-    { id: "show", title: "Show a page", text: "Opens a page of the app or a task, and brings the window to the front.",
+    { id: "ask", title: "Ask anything", text: "What she knows she answers at once. The weather, news or prices she looks up on the web, which takes about ten seconds. What does not fit in a sentence is on her display.",
+      en: `${en}, what will the weather be like tomorrow?`, bg: `${bg}, какво ще е времето утре?` },
+    { id: "open", title: "Open and play", text: "Opens a site or a program, and turns the sound up, down or off, or to the next song. An address she is not sure of she shows you first.",
+      en: `${en}, open YouTube.`, bg: `${bg}, отвори YouTube.` },
+    { id: "show", title: "Show a page", text: "Opens a page of the app or a task, and brings the window to the front. “Show me that again” and “hide it” are for her display.",
       en: `${en}, show me the map.`, bg: `${bg}, покажи ми картата.` },
     { id: "remember", title: "Remember", text: "Keeps a fact you tell her, and forgets it when you say so. She adds nothing by herself.",
       en: `${en}, remember that deploys go out on Fridays.`, bg: `${bg}, запомни, че пускаме в петък.`, needs: { key: "memory", part: "mind", label: "Memory is off" } },
@@ -429,7 +433,7 @@ export const PARTS = [
   { id: "mind", title: "Mind", text: "The model that works out what you meant, and what she remembers." },
   { id: "speaking", title: "Speaking up", text: "When she speaks without being asked: news of your tasks, and reminders." },
   { id: "may", title: "What she may do", text: "What a spoken command may start or answer, and what you can ask her." },
-  { id: "screen", title: "On screen", text: "Her own small window on top of the others, and what her face tells you." },
+  { id: "screen", title: "On screen", text: "Her display with the longer answers, her own small window, and what her face tells you." },
   { id: "activity", title: "Activity", text: "What was said lately and what came of it, and a field to write to her." },
 ] as const;
 
@@ -447,7 +451,7 @@ export const PART_FIELDS: Record<PartId, Key[]> = {
   mind: ["brain_model", "brain_custom", "brain_fallback", "memory"],
   speaking: ["announce", "quiet_from", "quiet_to", "reminders"],
   may: ["confirm_tasks", "approve"],
-  screen: [],
+  screen: ["display"],
   activity: [],
 };
 export const HEADER_FIELDS: Key[] = ["enabled"];

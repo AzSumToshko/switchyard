@@ -21,6 +21,7 @@
 // yes first, and so does starting work unless voice.confirm_tasks is off. What she is asked to
 // show is offered on the phone, and does not move the window on the computer (`forDesktop`).
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Card, CardContent } from "./jarvis-display";
 import { memoryRequest } from "./jarvis-memory";
 import { reminderIn } from "./jarvis-reminders";
 import { confirmation, instant, type Lang } from "./jarvis-words";
@@ -55,12 +56,14 @@ export interface PhoneVoiceJarvis {
     /** "thinking" while a command, from anywhere, is in hand. */
     state: string;
     show: { at: number; target: string } | null;
-    recent: { at: number; heard: string; reply: string; action: string | null; outcome: string | null }[];
+    recent: { at: number; heard: string; reply: string; action: string | null; outcome: string | null; card?: number | null }[];
     pending: { question: string; action: string; expiresAt: number; origin?: string } | null;
   };
   command(text: string, lang?: Lang, quiet?: boolean): Promise<void>;
   confirm(yes: boolean): Promise<void>;
   setMuted(muted: boolean): boolean;
+  /** The cards she made; one made for a phone's command is never on the computer's display. */
+  readonly display?: { get(id: number | undefined): Card | undefined };
 }
 
 export interface PhoneVoiceDeps {
@@ -90,6 +93,8 @@ export interface PhoneExchange {
   action?: string;
   /** What she was asked to show, when the phone has a page for it: "task:<id>", or the name of one. */
   show?: string;
+  /** What she shows beside her answer: on the computer this would be on her display. */
+  card?: CardContent;
 }
 
 export interface PhoneVoiceView {
@@ -136,6 +141,7 @@ const NOT_FROM_PHONE = {
   reminder: "A reminder is said aloud at the computer, so it is set there and not from the phone.",
   memory: "What she remembers is read and changed at the computer, not from the phone.",
   folder: "From the phone, work starts only in the projects the phone may use.",
+  computer: "That happens at the computer: its screen, its sound and its programs are not worked from the phone.",
   other: "That is not something the phone may do.",
   waiting: "She is waiting for an answer at the computer. Try again in a moment.",
   busy: "She is still on the last one. Wait for her answer.",
@@ -191,6 +197,7 @@ export class PhoneVoice {
       return typeof cwd === "string" && cwd && this.deps.mayWorkIn(cwd) ? undefined : NOT_FROM_PHONE.folder;
     }
     if (route === "/voice/reminders") return NOT_FROM_PHONE.reminder;
+    if (/^\/voice\/(display|open|media)$/.test(route)) return NOT_FROM_PHONE.computer;
     if (route === "/power/sleep") {
       // Sleep as the phone's own button asks for it: now, and never over running work.
       const asked = (body ?? {}) as Record<string, unknown>;
@@ -351,6 +358,8 @@ export class PhoneVoice {
     }
     const asked = said.outcome === "asked" && status.pending;
     if (asked) this.own = { question: status.pending!.question, expiresAt: status.pending!.expiresAt, phone };
-    this.change(exchange, { state: asked ? "asked" : said.outcome === "failed" ? "failed" : "answered", reply: said.reply, action: said.action ?? undefined, show: show?.target });
+    const shown = jarvis.display?.get(said.card ?? undefined);
+    const card = shown ? { title: shown.title, facts: shown.facts, text: shown.text, sources: shown.sources } : undefined;
+    this.change(exchange, { state: asked ? "asked" : said.outcome === "failed" ? "failed" : "answered", reply: said.reply, action: said.action ?? undefined, show: show?.target, card });
   }
 }

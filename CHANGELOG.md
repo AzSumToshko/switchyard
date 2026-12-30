@@ -2,7 +2,7 @@
 
 ## 0.24.0
 
-Bulgarian voices for Catalina, and a thirteenth review's fixes. Phones do not need to pair again;
+Bulgarian voices for Catalina, a display of her own, and a thirteenth review's fixes. Phones do not need to pair again;
 the Android app goes to 0.22.5.
 
 ### Catalina's voices and hearing
@@ -20,6 +20,20 @@ the Android app goes to 0.22.5.
 - Microsoft's voices for many languages are no longer offered for Bulgarian, which Ava and Emma
   spoke with a Russian sound. If you had chosen one, it stays until you choose another.
 
+### Catalina shows, finds and opens
+- A display of her own: she says the gist, and a recipe, a list, figures or what a task came back
+  with stand in a window that opens by itself and does not take the keyboard. "Hide it" and "show me
+  that again" work. It can be turned off in Settings, under On screen.
+- She looks things up on the web: the weather, news, a price, opening hours, with where it was found.
+- She opens web pages and programs from the Start menu. An address she does not know is asked about
+  first.
+- Play, pause, next, louder, quieter, mute, or "volume to thirty".
+- With the voice check on and no voice learned, no spoken yes could ever count, and nothing said why.
+  Now she says so and opens the place to learn it.
+- A phone that writes to her sees the same cards in the answer.
+- When she asks whether to start a task, she says it in your language and in fewer words.
+- Her 3D picture is made in the background. A page with it no longer stands still at its start, for
+  seconds on a busy computer.
 
 ### Steadier
 - The app's service is built with Bun 1.3.14. The version before could stop the service without

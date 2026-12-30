@@ -4,6 +4,8 @@ import { saved } from "../lib/storage";
 import { openDocker } from "./docker/data";
 import { openNewTask } from "./tasks/NewTask";
 import { openSettings } from "./settings/place";
+import { showPart } from "./settings/voice-parts";
+import { isPart } from "../lib/voice-panel";
 import { app, isView, select, type ViewId } from "./state";
 
 export function setView(view: ViewId): void {
@@ -20,7 +22,7 @@ export function openStartPage(): void {
 
 /**
  * Goes where a notification, the tray or another window asked: a page by its id, "new" for the
- * new-task dialog, "task:<id>" for one task, or "settings:<section>" for one section of Settings, or "docker:<part>" for
+ * new-task dialog, "task:<id>" for one task, or "settings:<section>" for one section of Settings ("settings:voice:hearing" for a part of hers), or "docker:<part>" for
  * a part of the Docker page ("docker:container:web", "docker:stack:shop", "docker:images").
  */
 export function navigate(target: string | null | undefined): void {
@@ -29,7 +31,11 @@ export function navigate(target: string | null | undefined): void {
     setView("tasks");
     openNewTask();
   } else if (isView(target)) setView(target);
-  else if (target.startsWith("settings:")) openSettings(target.slice(9));
+  else if (target.startsWith("settings:")) {
+    const [section, part] = target.slice(9).split(":");
+    if (section === "voice" && isPart(part)) showPart(part);
+    openSettings(section);
+  }
   else if (target.startsWith("docker:")) {
     app.set({ view: "docker" });
     openDocker(target.slice(7));

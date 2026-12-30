@@ -40,8 +40,10 @@ import { Dismissals, OutsideError, refuseBusySession, sessionToContinue, stopOut
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice, continuesInApp } from "./phone-voice";
+import { safeArgs } from "./actionlog";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
+import { media, mediaOf, openForUser } from "./jarvis-open";
 import { VoiceError } from "./jarvis-voices";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
@@ -1279,6 +1281,7 @@ function serve(): void {
       // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
       jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, agent: label(task.agent), detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
     }
+    if (["done", "failed", "cancelled"].includes(task.status)) jarvis.ended({ id: task.id, title: task.title, status: task.status, agent: label(task.agent), output: task.output, error: task.error });
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -1376,6 +1379,26 @@ function serve(): void {
     } else if (path === "/voice/confirm") {
       await jarvis.confirm(body.yes === true);
       return jarvis.status();
+    } else if (path === "/voice/display") {
+      // Her display: the window's own Close, or "show me that again".
+      if (body.open !== true) jarvis.display.hide();
+      else if (!jarvis.display.show(typeof body.id === "number" ? body.id : undefined)) throw new RoutingError("There is nothing to show yet.");
+      return jarvis.display.view();
+    } else if (path === "/voice/open") {
+      // For her alone (openThat in src/jarvis.ts asks first where it has to): a web page, or a program of the Start menu.
+      try {
+        return await openForUser(body, {
+          start: (program, start) => desktopService(toolbox).startForUser(program, start),
+          // Written down with what the agents do, so that the record of this computer has all of it.
+          note: (tool, args, ok, outcome) => policy.actions.add({ kind: "call", tool, caller: "you", args: safeArgs(tool, args), ok, outcome }),
+        });
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
+    } else if (path === "/voice/media") {
+      const what = mediaOf(String(body.target ?? ""));
+      if (!what || !(await media(what))) throw new RoutingError("The sound of this computer cannot be reached from here.");
+      return { ok: true };
     } else if (path === "/voice/memory") {
       // Without an id it is a new fact; with one, that fact in other words.
       const text = String(body.text ?? "");
@@ -1932,6 +1955,11 @@ function serve(): void {
           // ---- Jarvis (voice) ----
           // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
           if (path === "/voice" && !post) return json(phoneVoice.forDesktop(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status()));
+          // Her display: the app opens and closes the window by the first, the window draws the second. With ?since=<rev> both wait for the next change.
+          if ((path === "/voice/display" || path === "/voice/cards") && !post) {
+            if (url.searchParams.has("since")) await jarvis.display.after(Number(url.searchParams.get("since")));
+            return json(path === "/voice/display" ? jarvis.display.glance() : jarvis.display.view());
+          }
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());

@@ -11,4 +11,5 @@ import { Gauge } from "./Gauge";
 restoreColours();
 followColours();
 startPrefs();
+document.body.dataset.page = "gauge"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><Gauge /></ErrorBoundary>);

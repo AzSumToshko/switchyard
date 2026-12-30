@@ -211,6 +211,20 @@ describe("the assistant from a phone", () => {
     expect(phone.forDesktop(jarvis.status()).show?.target).toBe("settings");
   });
 
+  test("opening things, the sound and the display stay at the computer; what she would show there comes with the answer", async () => {
+    for (const reply of [{ action: "open", target: "youtube.com" }, { action: "media", target: "next" }, { action: "hide" }, { action: "show", target: "display" }] as const) {
+      const { tell, calls, jarvis } = setup({ brain: () => reply });
+      const said = await tell("something for the computer");
+      expect([reply.action, said.state, calls]).toEqual([reply.action, "failed", []]);
+      expect(said.reply).toContain("happens at the computer");
+      expect(jarvis.display.glance().open).toBe(false);
+    }
+    const card = { title: "Moussaka", facts: [], text: "- potatoes", sources: [] };
+    const { tell, jarvis } = setup({ brain: () => ({ say: "Here is one.", action: "none", card }) });
+    expect(await tell("a moussaka recipe")).toMatchObject({ state: "answered", reply: "Here is one.", card });
+    expect(jarvis.display.view()).toMatchObject({ open: false, cards: [] });
+  });
+
   test("turned off she takes nothing, one command at a time, and a brain that fails is said plainly", async () => {
     const off = setup({ voice: { enabled: false } });
     expect(off.phone.view().enabled).toBe(false);

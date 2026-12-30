@@ -1,10 +1,10 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as config from "../src/config";
 import {
-  Jarvis, OWNER_PATH, PHRASES, Supervisor, confirmation, sendable, findProject, knownProjects, lineReader, normaliseReply, parseEvent, plain, routeAction, summarize, workQuestion,
+  Jarvis, answerNote, OWNER_PATH, PHRASES, Supervisor, confirmation, sendable, findProject, knownProjects, lineReader, normaliseReply, parseEvent, plain, routeAction, summarize, workQuestion,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
 import { corrected, expectedNames, instant, instantAnswer, isStop, moreThanYes } from "../src/jarvis-words";
@@ -177,7 +177,7 @@ describe("understanding answers and routing actions", () => {
   test("delegating needs a project it can find", async () => {
     const { calls, call } = recorder();
     expect(await routeAction(reply({ action: "delegate", prompt: "Fix the flaky cart test", project: "Storefront", agent: "claude" }), "en", call, projects, true)).toEqual({});
-    expect(calls[0]).toEqual({ method: "POST", path: "/tasks", body: { prompt: "Fix the flaky cart test", cwd: "C:\\work\\storefront", manager: "you", agent: "claude" } });
+    expect(calls[0]).toEqual({ method: "POST", path: "/tasks", body: { prompt: `Fix the flaky cart test\n\n${answerNote("en")}`, cwd: "C:\\work\\storefront", manager: "you", agent: "claude" } });
     expect(await routeAction(reply({ action: "delegate", prompt: "x", project: "nowhere" }), "bg", call, projects)).toEqual({ say: "В кой проект да я пусна?", replace: true, failed: true });
     // An agent name that is not one of ours is left to routing.
     await routeAction(reply({ action: "delegate", prompt: "x", project: "billing", agent: "gemini" }), "en", call, projects, true);
@@ -387,7 +387,7 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     await until(() => h.jarvis.status().pending !== null);
     h.say("Yes, start it.", "en");
     await until(() => h.sent.at(-1)?.text === "Started.");
-    expect(started().map((c) => c.body)).toEqual([{ prompt: "Fix the export", cwd: "C:\\work\\billing-api", manager: "you", agent: "codex" }]);
+    expect(started().map((c) => c.body)).toEqual([{ prompt: `Fix the export\n\n${answerNote("en")}`, cwd: "C:\\work\\billing-api", manager: "you", agent: "codex" }]);
     expect(h.jarvis.status().signals.deed).toMatchObject({ kind: "delegate", ok: true, endedAt: expect.any(Number) });
     await h.jarvis.stop();
   });
@@ -632,6 +632,8 @@ describe("the owner's voice", () => {
   }
 
   test("a yes counts only when it surely was theirs; otherwise the screen answers", async () => {
+    mkdirSync(join(OWNER_PATH, ".."), { recursive: true });
+    writeFileSync(OWNER_PATH, "numbers");
     for (const [owner, words] of [["short", "too short"], ["no", "did not sound like you"], ["unknown", "can't check"], [undefined, "can't check"], ["maybe", "can't check"]] as const) {
       const h = await asked();
       expect(await h.say("yes", owner)).toContain(words);
@@ -641,6 +643,7 @@ describe("the owner's voice", () => {
       expect(h.posted).toEqual(["/tasks/t1/cancel"]);
       await h.jarvis.stop();
     }
+    rmSync(OWNER_PATH);
   });
 
   test("a longer yes in the owner's voice does it, and anyone may say no", async () => {

@@ -11,4 +11,5 @@ import { Popup } from "./Popup";
 restoreColours();
 followColours();
 startPrefs();
+document.body.dataset.page = "popup"; // ui/build.ts looks for it
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><Popup /></ErrorBoundary>);

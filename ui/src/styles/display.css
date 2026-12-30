@@ -1,0 +1,65 @@
+/*
+ * Her display (windows/display): a bar with her picture, the card, her question when she has one,
+ * and the row of buttons. The colour of what she is doing (--jarvis-state) is a line of light under
+ * the bar, the only decoration there is. Gutter 20px, 4px grid.
+ */
+html:has(body.display-body), body.display-body { height: 100%; overflow: hidden; }
+body.display-body { display: block; margin: 0; background: var(--surface); }
+.display { --jarvis-state: #7fb2ff; display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+.display.is-listening { --jarvis-state: #2fd9bd; }
+.display.is-thinking { --jarvis-state: #b07cff; }
+.display.is-speaking { --jarvis-state: #4aa3ff; }
+.display.is-confirm { --jarvis-state: #ffb020; }
+.display.is-acting { --jarvis-state: #f05fc8; }
+.display.is-done { --jarvis-state: #6fd94f; }
+.display.is-error { --jarvis-state: #ff5a5f; }
+.display.is-offline, .display.is-muted { --jarvis-state: #8b93a1; }
+
+.display-bar { position: relative; flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; background: var(--chrome); cursor: default; user-select: none; }
+.display-bar > .grow { display: flex; flex-direction: column; min-width: 0; line-height: 16px; }
+.display-bar strong { font-size: 13px; }
+.display-state { font-size: 12px; color: var(--text-2); }
+.display-bar::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: linear-gradient(90deg, transparent, var(--jarvis-state) 20%, var(--jarvis-state) 45%, transparent); transition: background 0.3s; }
+.display-turn { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+
+.display-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; }
+.display-scroll:focus-visible { outline-offset: -2px; }
+.display-empty { margin: 32px 0; text-align: center; color: var(--text-2); }
+.display-card { animation: rise 0.22s ease-out; user-select: text; font-size: 14px; line-height: 22px; }
+.display-kind { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.display-card.is-failed .display-kind { color: var(--bad); }
+.display-card h1 { margin: 4px 0 0; font: 600 20px/28px var(--display); overflow-wrap: anywhere; }
+.display-asked { margin: 4px 0 0; color: var(--text-2); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.display-card .md { margin-top: 16px; }
+.display-card .md li { margin: 4px 0; }
+
+.display-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 16px 0 0; }
+/* Four stand two by two, not three and one. */
+.display-facts:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.display-facts > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); min-width: 0; }
+.display-facts dt { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.display-facts dd { margin: 2px 0 0; font: 600 18px/24px var(--display); overflow-wrap: anywhere; }
+
+.display-sources { margin-top: 20px; }
+.display-sources h2 { margin: 0 0 4px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-3); }
+.display-sources button { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 0 8px; text-align: left; justify-content: flex-start; }
+.display-sources .truncate { flex: 1; min-width: 0; }
+.display-host { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--text-3); }
+
+/* Three lines where the answer will be. */
+.display-waiting { display: grid; gap: 12px; margin-top: 20px; }
+.display-waiting i { height: 12px; border-radius: var(--r-chip); background: linear-gradient(90deg, var(--surface-3) 25%, var(--hover) 50%, var(--surface-3) 75%) 0 0 / 200% 100%; animation: display-sweep 1.6s linear infinite; }
+.display-waiting i:nth-child(2) { width: 86%; }
+.display-waiting i:nth-child(3) { width: 58%; }
+@keyframes display-sweep { to { background-position: -200% 0; } }
+
+.display-question { flex: none; padding: 14px 20px; border-top: 1px solid var(--warn-line); background: var(--warn-bg); max-height: 60vh; overflow-y: auto; }
+/* With nothing else on the display the question has all of it. */
+.display.is-asking .display-question { flex: 1; min-height: 0; max-height: none; padding-top: 20px; border-top: none; font-size: 15px; line-height: 24px; }
+.display-question p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.display-question .display-why { font-size: 12px; line-height: 18px; color: var(--text-2); }
+.display-question .row { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.display-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); min-height: 28px; }
+
+@media (prefers-reduced-motion: reduce) { .display-card, .display-waiting i { animation: none; } }
+:root[data-motion="off"] .display-card, :root[data-motion="off"] .display-waiting i { animation: none; }

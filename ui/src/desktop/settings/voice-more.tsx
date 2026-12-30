@@ -139,7 +139,10 @@ export function MayPart() {
 export function ScreenPart() {
   return (
     <>
-      <Group title="Her window" text="On top of your other windows, on this computer only. Changes here take effect at once."><JarvisScreenRows /></Group>
+      <Group title="Her display">
+        <Ability name="display" usual title="Show answers on her display" text="A window for what does not fit in a sentence: a list, figures, what she found on the web, what a task you asked for came back with. It opens by itself and leaves the keyboard where it is. Say “hide it”, or close it." />
+      </Group>
+      <Group title="Her small window" text="On top of your other windows, on this computer only. Changes here take effect at once."><JarvisScreenRows /></Group>
       <Group title="What her face tells you" text="The same in the side bar and in her window. Each state has a colour, a face and a ring of its own." plain>
         <ul className="her-faces">
           {AVATAR_STATES.map((state) => (

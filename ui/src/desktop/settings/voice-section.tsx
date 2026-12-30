@@ -26,6 +26,7 @@ const LIVE = ["listening", "heard", "thinking", "speaking", "muted"];
 const MORE = [
   "Listening and speech recognition happen on this computer, and nothing is recorded.",
   "What you say after her name is sent as text to the model that understands it: Claude, or one of your own (Mind).",
+  "A question about the weather, news or prices goes to Claude and from there to a web search. She is told to send the question alone, with nothing about you or your tasks.",
   "What she answers is spoken on this computer, or by Microsoft where you chose an online voice (Voice).",
   "Stopping work and putting the computer to sleep always ask first.",
 ];
@@ -43,6 +44,20 @@ function Missing() {
       <span className="status warn"><Icon name="download" /></span>
       <p className="grow"><b>{status.problem ?? "Voice is not installed yet."}</b>{" Installing sets up Python on this computer and downloads the speech model and two offline voices, about 2 GB in all. It needs uv. Until then you can write to her."}</p>
       <button className="primary" onClick={() => void installVoice()}>Install voice</button>
+    </div>
+  );
+}
+
+/** The voice check without a voice to check: she then refuses every spoken yes and reminder, and nothing else on the page says why. */
+function Unlearned() {
+  const { saved } = useHer();
+  const status = useStore(voice, (s) => s.status);
+  if (saved.owner_check !== true || saved.enabled !== true || status?.learned !== false) return null;
+  return (
+    <div className="her-missing" role="alert">
+      <span className="status warn"><Icon name="alert" /></span>
+      <p className="grow"><b>She has not learned your voice yet.</b>{" The voice check is on, so until she has she takes no spoken yes, no reminder and nothing to remember. Learning takes about a minute."}</p>
+      <button className="primary" onClick={() => showPart("hearing")}>Go to Learn my voice</button>
     </div>
   );
 }
@@ -88,6 +103,7 @@ function Header({ shown }: { shown: boolean }) {
         </div>
       </div>
       <Missing />
+      <Unlearned />
       <div className="her-how">
         <button className="quiet small" aria-expanded={open} aria-controls="her-more" onClick={() => setOpen(!open)}><Icon name={open ? "chevronDown" : "chevronRight"} size={14} />Where your words go</button>
         {open ? <div id="her-more">{MORE.map((line) => <p key={line}>{line}</p>)}</div> : null}
