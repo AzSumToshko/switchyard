@@ -9,7 +9,7 @@ import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
 import { typedReaches } from "../extras/office";
-import { chords as readChords, isClose, typedText } from "./keys";
+import { chords as readChords, isClose, opensMenu, pastes, typedText } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
@@ -26,9 +26,14 @@ const SPREADSHEETS = new Set(["excel", "scalc", "soffice", "soffice.bin", "et"])
  * it on the screen is the same thing. The text is never quoted back, as it may be a secret's value.
  */
 export function refuseReachingFormula(window: Pick<WindowInfo, "process">, text: string | undefined): void {
-  if (text === undefined || !SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""))) return;
+  if (text === undefined || !isSpreadsheet(window)) return;
   if (typedReaches(text)) throw new ToolError(`That would put a formula into ${window.process} that reaches outside the workbook (the web, another program, code or a file), or start one that autocomplete finishes as such. Formulas like that are written by the user, not by agents.`);
 }
+
+const isSpreadsheet = (window: Pick<WindowInfo, "process">) => SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""));
+
+/** Words of a menu entry or button that pastes: Paste, Paste Special, and the same in the languages people here use. */
+export const PASTE_WORDS = /\b(?:paste|einfügen|coller|pegar|incolla|plakken|wklej|vložit|вставить|貼り付け|粘贴)/i;
 
 export interface DesktopHooks {
   log(message: string): void;
@@ -38,6 +43,8 @@ export interface DesktopHooks {
   frozen(): string | undefined;
   /** The desktop a caller works on when nobody chose one for it: the user's setting. Default "shared". */
   defaultMode?(key: string, client?: string): DesktopMode;
+  /** The text on the user's clipboard ("" when it holds none), read to judge a paste into a spreadsheet. */
+  clipboardText?(): Promise<string>;
 }
 
 /**
@@ -471,6 +478,31 @@ export class DesktopService {
 
   // ---- the user comes first ----
 
+  /**
+   * A paste into a spreadsheet types the clipboard's text, and Excel makes a formula of pasted text
+   * that starts with "=": so it is judged as typed text is (refuseReachingFormula), and an agent
+   * cannot put such a formula on the clipboard and paste it. The text is never quoted back. On the
+   * own desktop the clipboard is the sandbox's, which is not read from here: a paste into a
+   * spreadsheet there is refused.
+   */
+  private async pasted(desktop: DesktopBackend, window: WindowInfo, surely = true): Promise<string | undefined> {
+    if (!isSpreadsheet(window)) return undefined;
+    if (!desktop.shared && !surely) return undefined;
+    if (!desktop.shared) throw new ToolError(`What would be pasted into ${window.process} on your own desktop cannot be checked, so nothing was pasted. Type it instead (desktop_type).`);
+    try {
+      if (!this.hooks.clipboardText) throw new Error("no reader");
+      return await this.hooks.clipboardText();
+    } catch {
+      throw new ToolError(`What is on the clipboard could not be read, so nothing was pasted into ${window.process}.`);
+    }
+  }
+
+  /** Refuses a click, menu entry or button that pastes a formula reaching outside the workbook into a spreadsheet. */
+  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[]): Promise<void> {
+    if (!isSpreadsheet(window) || !words.some((word) => word !== undefined && PASTE_WORDS.test(word))) return;
+    refuseReachingFormula(window, await this.pasted(desktop, window));
+  }
+
   private mayAct(seat: Seat, desktop: DesktopBackend, { window, all, item }: Place & { item?: Item }): void {
     // A window with a dialog open takes no input; what is sent to it all the same is lost.
     if (window.disabled && !item?.popup) {
@@ -750,6 +782,7 @@ export class DesktopService {
       const item = spot.item && !byPoint ? pressable(spot.items, spot.item) : spot.item;
       if (item && has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
+      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name]);
       if (item && button === "left" && !args.real) {
         const at = byPoint ? spot.point : centre(item.box);
         await this.userLeaves(seat, desktop, spot.window, wait, { at });
@@ -845,8 +878,13 @@ export class DesktopService {
       const wait = this.waitFor(args);
       const spot: Spot = args.target ? await this.spot(seat, desktop, { target: args.target, window: args.window }, { field: true }) : await this.place(seat, desktop, args.window).then(async (place) => ({ ...place, items: (await this.read(seat, desktop, place.window)).items, point: centre(place.window.bounds) }));
       this.mayAct(seat, desktop, spot);
-      // A formula typed key by key is judged as one typed as text.
-      refuseReachingFormula(spot.window, typedText(list));
+      // A formula typed key by key is judged as one typed as text, and a paste as typing what it
+      // pastes. Keys that open a menu or the ribbon may pick Paste by its letter (alt, h, v), so
+      // with one of them what is on the clipboard is judged as well.
+      const pasting = list.some(pastes);
+      const clip = pasting || list.some(opensMenu) ? await this.pasted(desktop, spot.window, pasting) : undefined;
+      refuseReachingFormula(spot.window, typedText(list, clip));
+      if (!pasting) refuseReachingFormula(spot.window, clip);
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
         if (list.length === 1 && isClose(list[0]!)) {
@@ -884,6 +922,7 @@ export class DesktopService {
       if (has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
       if (args.action === "set_value") refuseReachingFormula(spot.window, args.value);
+      else await this.refusePaste(desktop, spot.window, [target, item.name]);
       const focusing = args.action === "focus";
       await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point, borrowing: focusing });
       await this.point(seat, desktop, spot.point, spot.window, { ripple: !focusing });
@@ -959,6 +998,7 @@ export class DesktopService {
       const wait = this.waitFor(args);
       const place = await this.place(seat, desktop, args.window);
       this.mayAct(seat, desktop, place);
+      await this.refusePaste(desktop, place.window, parts);
       const first = (await this.read(seat, desktop, place.window)).items;
       await this.userLeaves(seat, desktop, place.window, wait);
       /** The entries opened on the way, to be closed again. */
