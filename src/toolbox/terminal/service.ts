@@ -122,6 +122,11 @@ export class TerminalService {
   private termSeq = 0;
   private procSeq = 0;
 
+  /** How many terminals and processes are kept, for the hourly memory line. */
+  counts(): Record<string, number> {
+    return { terminals: this.terms.size, processes: this.procs.size };
+  }
+
   constructor(private readonly box: Pick<Toolbox, "service" | "frozen">) {}
 
   // ---- finding ----

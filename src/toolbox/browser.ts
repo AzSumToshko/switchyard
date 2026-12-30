@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import AXE from "axe-core/axe.min.js" with { type: "text" };
 import { HOME } from "../config";
 import { canonical } from "../gitops";
+import { detach } from "../memuse";
 import { inside } from "../shots";
 import { readJson, writeJson } from "../store";
 import { Attachments } from "./browser-attach";
@@ -35,6 +36,37 @@ export const BROWSER_DIR = join(HOME, "browser");
 const IDLE_MS = 30 * 60_000;
 const MAX_CONSOLE = 400;
 const MAX_REQUESTS = 600;
+/** The longest address kept for a request; a longer one is cut. */
+const MAX_URL = 2000;
+
+/**
+ * A request's address as a tab keeps it. A data: URL carries what it shows (a picture can be
+ * megabytes, and up to MAX_REQUESTS are kept for each tab), so only its type and its length are
+ * kept. Any other address is cut at MAX_URL, as a copy (src/memuse.ts says why).
+ */
+/**
+ * Removes the folder of a browser that was just closed. The browser can still hold it for a moment
+ * (Windows says EBUSY), so it is tried again a minute later, unless `free` says a new browser uses
+ * the folder by then; what is still held is left for the next start, which removes every run
+ * folder (the constructor of BrowserService).
+ */
+export function removeLater(dir: string, free: () => boolean = () => true, tries = 2, waitMs = 60_000): void {
+  if (!free()) return;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    if (tries > 1) setTimeout(() => removeLater(dir, free, tries - 1, waitMs), waitMs).unref?.();
+  }
+}
+
+export function keptUrl(url: string): string {
+  if (url.startsWith("data:")) {
+    const comma = url.indexOf(",");
+    const type = url.slice(5, comma < 0 ? Math.min(url.length, 5 + 80) : Math.min(comma, 5 + 80));
+    return detach(`data:${type},… (${url.length} characters)`);
+  }
+  return url.length > MAX_URL ? `${detach(url.slice(0, MAX_URL))}…` : url;
+}
 const MAX_FRAMES = 240;
 const MAX_TABS = 12;
 
@@ -715,7 +747,7 @@ export class BrowserService {
           earlier.status = params.redirectResponse.status;
           earlier.done = true;
         }
-        const request: NetRequest = { id: params.requestId, n: ++tab.requestCount, method: params.request.method, url: params.request.url, type: String(params.type ?? "other").toLowerCase(), at: Date.now() };
+        const request: NetRequest = { id: params.requestId, n: ++tab.requestCount, method: params.request.method, url: keptUrl(String(params.request.url ?? "")), type: String(params.type ?? "other").toLowerCase(), at: Date.now() };
         tab.byId.set(request.id, request);
         tab.requests.push(request);
         if (tab.requests.length > MAX_REQUESTS) {
@@ -2300,7 +2332,7 @@ export class BrowserService {
         proc.browser.cdp.onClose = () => {};
         proc.browser.cdp.close();
         proc.browser.kill();
-        if (proc.key === "shared") rmSync(proc.browser.dir, { recursive: true, force: true, maxRetries: 3 });
+        if (proc.key === "shared") removeLater(proc.browser.dir, () => !this.procs.has("shared") && !this.starting.has("shared"));
       }, 20_000);
     }
     return true;
@@ -2318,6 +2350,17 @@ export class BrowserService {
 
   private closeIdle(): void {
     for (const session of this.sessions.values()) if (Date.now() - session.lastAt > IDLE_MS) void this.close(session.key);
+  }
+
+  /** How many sessions, tabs and kept requests there are, for the hourly memory line. */
+  counts(): Record<string, number> {
+    let tabs = 0;
+    let requests = 0;
+    for (const session of this.sessions.values()) {
+      tabs += session.tabs.length;
+      for (const tab of session.tabs) requests += tab.requests.length;
+    }
+    return { browserSessions: this.sessions.size, browserTabs: tabs, browserRequests: requests };
   }
 
   has(key: string): boolean {

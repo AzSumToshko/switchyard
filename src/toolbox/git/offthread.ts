@@ -4,6 +4,7 @@
 // counts as a refusal: an error is thrown, and nothing is committed or pushed.
 import { knownValues } from "../../reportkit";
 import { compiled } from "../../self";
+import { endWorker, newWorker } from "../../memuse";
 import { ToolError } from "../outputs";
 import { type BlobChange, commitsHits, holdsSecret, lookThrough, type Scan, type SecretHit, secretsInPatch } from "./judge";
 import type { ScanJob } from "./scanworker";
@@ -40,63 +41,74 @@ const failed = (why: string) => {
 };
 
 function stop(): void {
-  worker?.terminate();
+  if (worker) endWorker(worker);
   worker = undefined;
 }
 
-function once<T>(job: ScanJob, size: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) return Promise.reject(failed("it was cancelled"));
+/**
+ * One reading in the worker. `answer` is what the caller is told; `settled` is when the worker is
+ * free again. A cancelled reading is told at once but left to finish: ending the worker would stop
+ * it too, but Bun does not give an ended worker's memory back (src/memuse.ts), so the next reading
+ * waits for it instead. Only a reading that runs out of time, or a worker that fails, ends it.
+ */
+function once<T>(job: ScanJob, size: number, signal?: AbortSignal): { answer: Promise<T>; settled: Promise<void> } {
+  if (signal?.aborted) return { answer: Promise.reject(failed("it was cancelled")), settled: Promise.resolve() };
   let current: Worker;
   try {
-    current = worker ??= new Worker(workerUrl());
-    (current as unknown as { unref?: () => void }).unref?.();
+    current = worker ??= newWorker(workerUrl());
   } catch (error) {
     worker = undefined;
-    return Promise.reject(failed(`its worker did not start: ${String((error as Error)?.message ?? error).slice(0, 200)}`));
+    return { answer: Promise.reject(failed(`its worker did not start: ${String((error as Error)?.message ?? error).slice(0, 200)}`)), settled: Promise.resolve() };
   }
   const id = ++seq;
   const ms = Math.min(MOST_MS, BASE_MS + Math.ceil(size / 1_000_000) * PER_MB_MS);
-  return new Promise<T>((done, fail) => {
-    const end = (error?: Error, answer?: T) => {
-      clearTimeout(timer);
+  let free!: () => void;
+  const settled = new Promise<void>((done) => (free = done));
+  const answer = new Promise<T>((done, fail) => {
+    let told = false;
+    const tell = (error?: Error, answer?: T) => {
+      if (told) return;
+      told = true;
       signal?.removeEventListener("abort", aborted);
-      current.onmessage = null;
-      current.onerror = null;
       if (error) fail(error);
       else done(answer as T);
     };
-    const aborted = () => {
-      // Only ending the worker stops a reading that is under way.
-      if (worker === current) stop();
-      end(failed("it was cancelled"));
+    const finish = (error?: Error, answer?: T) => {
+      clearTimeout(timer);
+      current.onmessage = null;
+      current.onerror = null;
+      tell(error, answer);
+      free();
     };
+    const aborted = () => tell(failed("it was cancelled"));
     const timer = setTimeout(() => {
       if (worker === current) stop();
-      end(failed("it took too long"));
+      finish(failed("it took too long"));
     }, ms);
     signal?.addEventListener("abort", aborted, { once: true });
     current.onmessage = (event: MessageEvent) => {
       const reply = event.data as { id: number; answer?: T; error?: string };
       if (reply.id !== id) return;
-      end(reply.error === undefined ? undefined : failed(reply.error.slice(0, 200)), reply.answer);
+      finish(reply.error === undefined ? undefined : failed(reply.error.slice(0, 200)), reply.answer);
     };
     current.onerror = (event) => {
       if (worker === current) stop();
-      end(failed((event as ErrorEvent).message || "its worker failed"));
+      finish(failed((event as ErrorEvent).message || "its worker failed"));
     };
     try {
       current.postMessage({ id, known: knownValues(), job });
     } catch (error) {
-      end(failed(String((error as Error)?.message ?? error).slice(0, 200)));
+      finish(failed(String((error as Error)?.message ?? error).slice(0, 200)));
     }
   });
+  return { answer, settled };
 }
 
 /** One job at a time: a second scan waits for the first rather than sharing its time limit. */
 function inWorker<T>(job: ScanJob, size: number, signal?: AbortSignal): Promise<T> {
-  const run = queue.then(() => once<T>(job, size, signal));
-  queue = run.catch(() => {});
-  return run;
+  const started = queue.then(() => once<T>(job, size, signal));
+  queue = started.then((one) => one.settled);
+  return started.then((one) => one.answer);
 }
 
 /** secretsInPatch, in the worker for a large patch. */

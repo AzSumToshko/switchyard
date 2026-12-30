@@ -70,6 +70,7 @@ import { NOT_TRUSTED } from "./ide/trust";
 // The memory bank: notes agents keep for each other (src/memory.ts), and the instructions agents get (src/prompts.ts).
 import { MemoryConflict, MemoryError, MemoryStore } from "./memory";
 import { MemoryAgent } from "./memoryagent";
+import { memoryLine } from "./memuse";
 import { memoryRoutes } from "./memoryroutes";
 import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
 import { useHomelab } from "./toolbox/system/homelab";
@@ -1265,6 +1266,17 @@ function serve(): void {
   };
   const tellSoon = setTimeout(tellPhones, 30_000);
   const tellTimer = setInterval(tellPhones, 30 * 60_000);
+  // Once an hour, one line in daemon.log about the daemon's memory and what it keeps, so that growth
+  // over a long day can be traced from the log alone. Numbers only (src/memuse.ts).
+  const memoryTimer = setInterval(() => {
+    try {
+      const turnCache = reports.turnCache();
+      console.log(`[${stamp()}] memory: ${memoryLine({ tasks: hub.list().length, sessions: insights.sessions().length, liveAgents: live.peek().length, phoneClients: remote.listeners, reportTurns: turnCache.turns, ...toolbox.counts() })}`);
+    } catch (err) {
+      console.error(`[${stamp()}] memory line: ${faultText(err)}`);
+    }
+  }, 3_600_000);
+  memoryTimer.unref?.();
   hub.onEvent = ({ type, task, text }) => {
     // A possibly stuck task is an alert like any other: the app and the phone show it, and it is pushed once from there.
     if (type === "stuck") return void alerts.add("stuck", `${label(task.agent)} may be stuck: ${task.title}`, text);
@@ -1543,6 +1555,7 @@ function serve(): void {
     notes.close(); // the memory: stops hearing its folder, and keeps how often notes were read
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
+    clearInterval(memoryTimer);
     toolchain.stop();
     usage.stop();
     customHealth.stop();

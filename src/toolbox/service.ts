@@ -170,6 +170,16 @@ export class Toolbox {
     return this.services.get(name) as T;
   }
 
+  /** How many of each kind of thing the toolbox keeps, for the hourly memory line: numbers only. */
+  counts(): Record<string, number> {
+    const out: Record<string, number> = { toolSessions: this.sessions.size, ...this.browser.counts(), ...this.serve.counts() };
+    for (const service of this.services.values()) {
+      const counts = (service as { counts?: () => Record<string, number> } | undefined)?.counts;
+      if (typeof counts === "function") Object.assign(out, counts.call(service));
+    }
+    return out;
+  }
+
   /** Runs when a task ends (done, failed, cancelled): `key` is its caller key, "task-<id>". */
   onTaskEnd(fn: (key: string, taskId: string) => void): void {
     this.taskEnders.push(fn);
