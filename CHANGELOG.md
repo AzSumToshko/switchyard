@@ -134,6 +134,8 @@ the Android app goes to 0.22.5.
 
 ## 0.23.5
 
+Not released on its own: everything below came out in 0.24.0.
+
 A twelfth review looked again at everything; this release closes what it found. Phones do not need
 to pair again.
 

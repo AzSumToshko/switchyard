@@ -6,9 +6,9 @@ name = "switchyard-voice-gpu"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "torch>=2.8,<2.9",
-  "torchaudio>=2.8,<2.9",
-  "transformers>=5.3,<6",
+  "torch>=2.13,<2.15",
+  "torchaudio>=2.11.1,<2.12",
+  "transformers>=5.25,<6",
   "omnivoice==0.2.1",
   "soundfile>=0.13",
   "numpy>=2",
@@ -17,7 +17,7 @@ dependencies = [
 [tool.uv]
 package = false
 # Nothing that was published only days ago.
-exclude-newer = "2026-12-01T00:00:00Z"
+exclude-newer = "2026-12-16T00:00:00Z"
 environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
 # OmniVoice names what its training and its demo page need too. None of it is imported to speak.
 override-dependencies = [
@@ -29,8 +29,9 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
+# torchaudio ends at 2.11.1, plain Python that works with a newer torch; OmniVoice uses only its
+# resampling. It comes from PyPI: the card's index has no 2.11.1.
 torch = { index = "pytorch-cu126" }
-torchaudio = { index = "pytorch-cu126" }
 
 [[tool.uv.index]]
 name = "pytorch-cu126"

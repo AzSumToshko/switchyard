@@ -20,7 +20,9 @@ import shutil
 import sys
 
 # Before anything imports them: these libraries read their settings when they are loaded.
-os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+# USE_HUB_KERNELS: since transformers 5.25 a model fetches faster parts of itself from the internet
+# and runs them unless told not to; both voices work without them.
+os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", USE_HUB_KERNELS="NO")
 
 SEED = 7  # the same for every sentence, or each would be said by a slightly different woman
 
@@ -53,7 +55,7 @@ def zonos(model_dir: str, _voices_dir: str):
     from transformers import AutoModel
 
     # Its own code comes with the model, at a fixed version and checked like every other file.
-    model = AutoModel.from_pretrained(model_dir, trust_remote_code=True, dtype=torch.float16).to("cuda").eval()
+    model = AutoModel.from_pretrained(model_dir, trust_remote_code=True, dtype=torch.float16, use_kernels=False).to("cuda").eval()
 
     def speak(text: str, lang: str, voice: str, _steps: int):
         with torch.inference_mode():
