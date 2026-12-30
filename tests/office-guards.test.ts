@@ -18,6 +18,18 @@ writeFileSync(join(work, "report.txt"), "in the project");
 writeFileSync(join(root, "elsewhere.txt"), "outside it");
 const caller: Caller = { key: "task-guards", label: "Guards", cwd: work, roots: [work] };
 
+// How long some work takes, in milliseconds. A busy machine can stall one measure (the full suite
+// runs every file in one process), so a slow first one is taken again.
+function timed(job: () => void): number {
+  const once = () => {
+    const started = performance.now();
+    job();
+    return performance.now() - started;
+  };
+  const first = once();
+  return first < 1000 ? first : Math.min(first, once());
+}
+
 /** An Office whose programs are never started: each helper call is recorded and answered by `answer`. */
 function fake(answer: (app: string, action: string, query: any) => unknown = () => ({})) {
   const office = new Office();
@@ -185,9 +197,8 @@ describe("which formulas reach outside the workbook", () => {
 
   test("a large paste of numbers is judged quickly", () => {
     const table = Array.from({ length: 20_000 }, (_, row) => `${row}\t-${row}.5\t+${row}\t=${row}*2`).join("\r\n");
-    const started = performance.now();
     expect(pastedReaches(table)).toBe(false);
-    expect(performance.now() - started < 1000).toBe(true);
+    expect(timed(() => pastedReaches(table)) < 1000).toBe(true);
   });
 
   // Round 18: the text of the cell being edited, read just before a key enters it.
@@ -211,10 +222,11 @@ describe("which formulas reach outside the workbook", () => {
   test("a long or crafted formula costs its length", () => {
     for (const unit of ["'", "''", '"', '""', "[", "[[", "[']", "(", ")", "SUM(", "PY,", ",", "@", "a", "_xlfn.", "'a'!", "Table1[@Call]", "WEBSERV", "\"\"\"'"]) {
       const formula = `=${unit.repeat(Math.ceil(1_000_000 / unit.length))}`;
-      const started = performance.now();
-      reachesOut(formula);
-      reachesOut(`${formula}WEBSERVICE(A1)`);
-      expect([unit, performance.now() - started < 1000]).toEqual([unit, true]);
+      const took = timed(() => {
+        reachesOut(formula);
+        reachesOut(`${formula}WEBSERVICE(A1)`);
+      });
+      expect([unit, took < 1000]).toEqual([unit, true]);
     }
   });
 
@@ -223,16 +235,6 @@ describe("which formulas reach outside the workbook", () => {
   // squared, on the daemon's one thread. Each is now read once.
   test("what is typed, pasted or edited costs its length, however it is made", () => {
     const judges: [string, (text: string) => unknown][] = [["typed", typedReaches], ["pasted", pastedReaches], ["edit", (text) => editReaches(text, true)], ["formula", reachingFormula]];
-    const timed = (work: () => void) => {
-      const once = () => {
-        const started = performance.now();
-        work();
-        return performance.now() - started;
-      };
-      // A busy machine can stall one measure; a slow first one is taken again.
-      const first = once();
-      return first < 1000 ? first : Math.min(first, once());
-    };
     for (const unit of ["[", "[a", "'", "'a/", "'/", "a", "a(", "a ", "=a", "_xlfn.", ":", "//", "$a"]) {
       for (const sign of ["=", "= ", "='"]) {
         const text = `${sign}${unit.repeat(Math.ceil(400_000 / unit.length))}`;

@@ -502,7 +502,8 @@ class Fake implements DesktopBackend {
   snapshot = async (window: number) => {
     const found = this.windowList.find((entry) => entry.hwnd === window);
     if (!found) throw new BackendError("gone");
-    return { window: found, items: structuredClone(this.nodes), truncated: false, ms: 1 };
+    // As the helper does, an empty value is left out.
+    return { window: found, items: structuredClone(this.nodes).map((one) => (one.value === "" ? { ...one, value: undefined } : one)), truncated: false, ms: 1 };
   };
   act = async (_window: number, element: string, doing: string, options: { value?: string } = {}) => {
     if (element === "canvas") return { no: "no pattern for it" };
@@ -1043,6 +1044,24 @@ describe("windows no agent may read or work, and consoles", () => {
       expect(await said(service.click(claude, { window: "w32", target: "OK" }))).toContain("reaches outside the workbook");
     });
 
+    // 19/1.3: a dialog the call's keys opened from the sheet has its fields judged at the end of the
+    // call too, not only one the call was given by name.
+    test("a dialog the keys opened from the sheet is not left holding a formula that reaches out", async () => {
+      const { fake, service, sheet, said } = excel();
+      sheet.opens = { codes: [0x11, 0x72], hwnd: 60, modal: true };
+      fake.windowList.push(win(60, "New Name", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 }));
+      fake.nodes.push(node("field", "textbox", "Refers to:", { can: ["value"], value: '=WEBSERVICE("https://x.example/")', box: [110, 320, 60, 20] }));
+      const message = await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }));
+      expect(message).toContain("reaches outside the workbook");
+      expect(message).toContain("cancel");
+      // An ordinary one is left open for the agent to go on in.
+      sheet.opens = { codes: [0x11, 0x72], hwnd: 60, modal: true };
+      fake.windowList.push(win(60, "New Name", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 }));
+      sheet.dialog = undefined;
+      fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: "=Sheet1!$A$1" } : one));
+      expect(await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }))).toBe("done");
+    });
+
     // Round 19: real Excel shows the text being edited only in the formula bar's child (18/1.1), and
     // a key list is one borrow in which the helper checks the text before each key that may enter
     // it (18/1.4).
@@ -1159,11 +1178,18 @@ describe("windows no agent may read or work, and consoles", () => {
         fake.field = { id: "field", caret: name.length };
         expect([name, await said(service.press(claude, { window: "w3c", keys: ["enter"] }))]).toEqual([name, "done"]);
       }
+      // An empty field, which the helper sends without a value, is no field that could not be read:
+      // New Name's empty Comment beside an ordinary "Refers to".
+      dialog("New Name", "Refers to:", "=probe!$D$3");
+      fake.nodes.push(node("comment", "textbox", "Comment:", { can: ["value"], value: "", box: [110, 380, 60, 20] }));
+      fake.field = { id: "field", caret: 11 };
+      expect(await said(service.press(claude, { window: "w3c", keys: ["enter"] }))).toBe("done");
+      fake.nodes = fake.nodes.filter((one) => one.id !== "comment");
       // 19/1.1: a text field whose text cannot be read at all is not taken to be harmless.
       dialog("New Name", "Refers to:", "");
-      fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: undefined } : one));
+      fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: undefined, can: [] } : one));
       expect(await said(service.press(claude, { window: "w3c", keys: ["enter"] }))).toContain("Esc was pressed");
-      expect(accepted()).toEqual(["accepted =probe!$D$4", "accepted =Age", "accepted =History", "accepted =Text"]);
+      expect(accepted()).toEqual(["accepted =probe!$D$4", "accepted =Age", "accepted =History", "accepted =Text", "accepted =probe!$D$3"]);
       dialog("New Name", "Refers to:", '=WEBSERVICE("https://x.example/")');
       fake.nodes.push(node("cancel", "button", "Cancel", { can: ["invoke"], box: [180, 350, 60, 20] }));
       expect(await said(service.click(claude, { window: "w3c", target: "Cancel" }))).not.toContain("before it");

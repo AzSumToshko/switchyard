@@ -736,6 +736,18 @@ export class DesktopService {
     }
     await this.judgeCell(seat, desktop, window, main, state, true, "at the end of the call", wait);
     await this.judgeFields(seat, desktop, window, main, "at the end of the call", wait);
+    await this.judgeOpened(seat, desktop, window, main, state, "at the end of the call", wait);
+  }
+
+  /**
+   * A dialog the call's keys opened from the sheet (ctrl+f3, alt+d l): its fields are judged as the
+   * fields of a dialog the call worked in, so it is not left holding what the keys typed for the user
+   * to accept (19/1.3).
+   */
+  private async judgeOpened(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, state: CellState, where: string, wait: { until: number; ms: number }): Promise<void> {
+    if (state.kind !== "dialog" || state.hwnd === window.hwnd) return;
+    const opened = (await desktop.windows()).find((one) => one.hwnd === state.hwnd);
+    if (opened) await this.judgeFields(seat, desktop, opened, main, where, wait);
   }
 
   /**
@@ -757,8 +769,10 @@ export class DesktopService {
     }
     // A dialog's field has no Formula AutoComplete, so it is judged as written: the start of a name
     // (=Age, =Text) is no function that autocomplete finishes (19/1.2). A text field whose text could
-    // not be read at all is not taken to be harmless (19/1.1).
-    const unread = (item: Item) => (item.role === "textbox" || item.role === "document") && item.value === undefined;
+    // not be read at all is not taken to be harmless (19/1.1). The helper leaves an empty field's value
+    // out, so one with no value is empty when its text can be read (it can take a value or text, or is
+    // read-only), and unread only when it cannot.
+    const unread = (item: Item) => (item.role === "textbox" || item.role === "document") && item.value === undefined && !item.can?.some((one) => one === "value" || one === "text") && !item.states?.includes("readonly");
     const bad = !items ? "could not be read" : items.some((item) => FIELDS.has(item.role) && (unread(item) || (item.value !== undefined && ((item.length ?? 0) > item.value.length || editReaches(item.value, false))))) ? "reaches" : undefined;
     if (!bad) return;
     let left = " Esc could not be pressed, or did not close it, so the dialog may still be open: the user should cancel it.";
@@ -1239,6 +1253,7 @@ export class DesktopService {
       const unit = all[stop]!;
       const where = `before ${unit.name}${stop ? " (what came before it was done)" : ""}`;
       await this.judgeCell(seat, desktop, spot.window, main, state, Boolean(unit.codes && completes(unit.codes)), where, wait);
+      await this.judgeOpened(seat, desktop, spot.window, main, state, where, wait);
       if (state.kind === "dialog") throw new ToolError(stop ? `Stopped ${where}: it opened another window of ${spot.window.process} (${windowId(state.hwnd)}), and the rest would have landed there. Look at it, then go on in a new call.` : `In ${spot.window.process} the keyboard is in another of its windows (${windowId(state.hwnd)}), so keys meant for the sheet would land there. Work in that window by naming it, or close it first.`);
       expected = expectedOf(state);
       at = stop;
