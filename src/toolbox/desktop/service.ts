@@ -8,8 +8,8 @@ import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from ".
 import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
-import { editedReaches, typedReaches } from "../extras/office";
-import { chords as readChords, isClose, opensMenu, pastes, spreadsheetEntries } from "./keys";
+import { editedReaches, pastedReaches, typedReaches } from "../extras/office";
+import { chords as readChords, isClose, pastes, spreadsheetEntries } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
@@ -41,6 +41,17 @@ export function refuseReachingKeys(window: Pick<WindowInfo, "process">, list: nu
     if (!entry.edited) refuseReachingFormula(window, entry.text);
     else if (editedReaches(entry)) throw new ToolError(`In ${window.process}, keys that move the caret or delete inside a cell (f2, home, end, arrows while editing, backspace, delete) were mixed with typing letters, a formula sign or a path in the same cell: the pieces could make a formula that reaches outside the workbook (the web, another program, code or a file). Type the cell's whole new content instead: select the cell and type it, or use desktop_type.`);
   }
+}
+
+/**
+ * Refuses an action in a spreadsheet that may paste the clipboard as it is (a menu entry, a button,
+ * a letter in an open menu) while the clipboard holds a formula that reaches outside the workbook.
+ * Pasted text is a formula only when it starts with a sign, so plain text that names such a
+ * function goes through; an "=" put in front of it later is judged as typing. Never quoted back.
+ */
+function refusePastedFormula(window: Pick<WindowInfo, "process">, clip: string | undefined): void {
+  if (clip === undefined || !isSpreadsheet(window)) return;
+  if (pastedReaches(clip)) throw new ToolError(`The clipboard holds a formula that reaches outside the workbook (the web, another program, code or a file), and in ${window.process} this could paste it, so nothing was done. Formulas like that are written by the user, not by agents.`);
 }
 
 const isSpreadsheet = (window: Pick<WindowInfo, "process">) => SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""));
@@ -516,16 +527,16 @@ export class DesktopService {
   }
 
   /**
-   * Refuses a click, menu entry or button that pastes a formula reaching outside the workbook into a
-   * spreadsheet. With `anyEntry`, the call chooses from a menu whose paste entries may be named for
-   * what they do ("Values (V)", "Match Destination Formatting (M)"), so whatever is chosen is judged
-   * as a paste; on the own desktop, where the clipboard cannot be read, only a named paste is refused.
+   * Refuses a click, menu entry or button that may paste a formula reaching outside the workbook
+   * into a spreadsheet. Excel's paste entries are often named for what they do ("Values (V)",
+   * "Keep Text Only (T)"), and one may be chosen in a menu that an earlier call opened, so in a
+   * spreadsheet every such call is judged as a paste, whatever it is named. On the own desktop,
+   * where the clipboard cannot be read, only a named paste is refused.
    */
-  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[], anyEntry = false): Promise<void> {
+  private async refusePaste(desktop: DesktopBackend, window: WindowInfo, words: (string | undefined)[]): Promise<void> {
     if (!isSpreadsheet(window)) return;
     const named = words.some((word) => word !== undefined && PASTE_WORDS.test(word));
-    if (!named && !anyEntry) return;
-    refuseReachingFormula(window, await this.pasted(desktop, window, named));
+    refusePastedFormula(window, await this.pasted(desktop, window, named));
   }
 
   private mayAct(seat: Seat, desktop: DesktopBackend, { window, all, item }: Place & { item?: Item }): void {
@@ -807,7 +818,7 @@ export class DesktopService {
       const item = spot.item && !byPoint ? pressable(spot.items, spot.item) : spot.item;
       if (item && has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
-      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name], args.choose !== undefined);
+      await this.refusePaste(desktop, spot.window, [args.target, args.choose, item?.name]);
       if (item && button === "left" && !args.real) {
         const at = byPoint ? spot.point : centre(item.box);
         await this.userLeaves(seat, desktop, spot.window, wait, { at });
@@ -904,12 +915,13 @@ export class DesktopService {
       const spot: Spot = args.target ? await this.spot(seat, desktop, { target: args.target, window: args.window }, { field: true }) : await this.place(seat, desktop, args.window).then(async (place) => ({ ...place, items: (await this.read(seat, desktop, place.window)).items, point: centre(place.window.bounds) }));
       this.mayAct(seat, desktop, spot);
       // A formula typed key by key is judged as one typed as text, and a paste as typing what it
-      // pastes. Keys that open a menu or the ribbon may pick Paste by its letter (alt, h, v), so
-      // with one of them what is on the clipboard is judged as well.
+      // pastes. Any key may also pick a paste from a menu: one these keys open (alt, h, v), or one
+      // an earlier call left open (a right-click, then "t" for Keep Text Only). So in a spreadsheet
+      // what is on the clipboard is judged for every list as well.
       const pasting = list.some(pastes);
-      const clip = pasting || list.some(opensMenu) ? await this.pasted(desktop, spot.window, pasting) : undefined;
+      const clip = await this.pasted(desktop, spot.window, pasting);
       refuseReachingKeys(spot.window, list, clip);
-      if (!pasting) refuseReachingFormula(spot.window, clip);
+      if (!pasting) refusePastedFormula(spot.window, clip);
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
         if (list.length === 1 && isClose(list[0]!)) {
@@ -947,7 +959,8 @@ export class DesktopService {
       if (has(item, "disabled")) throw new ToolError(`${line(item, 40)} is disabled, so nothing was done.`);
       this.mayAct(seat, desktop, spot);
       if (args.action === "set_value") refuseReachingFormula(spot.window, args.value);
-      else await this.refusePaste(desktop, spot.window, [target, item.name]);
+      // Invoking or selecting an entry of a menu may paste ("Values (V)", "Keep Text Only (T)").
+      else if (args.action !== "focus" && args.action !== "collapse") await this.refusePaste(desktop, spot.window, [target, item.name]);
       const focusing = args.action === "focus";
       await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point, borrowing: focusing });
       await this.point(seat, desktop, spot.point, spot.window, { ripple: !focusing });
