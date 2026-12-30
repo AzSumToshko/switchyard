@@ -10,6 +10,7 @@ import { HOME } from "./config";
 import { canonical, remotePath } from "./gitops";
 import { guard, release } from "./procguard";
 import { copyFileSync, existsSync, rmSync, which as findProgram } from "./files";
+import { APART_FLAGS, offFeatures } from "./toolbox/browser-flags";
 
 export const SHOTS_DIR = join(HOME, "shots");
 const CAPTURE_TIMEOUT_MS = 40_000;
@@ -43,7 +44,8 @@ export async function capturePage(url: string, out: string, size = "1280,800"): 
   rmSync(out, { force: true });
   try {
     const child = Bun.spawn(
-      [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--window-size=${size}`, `--user-data-dir=${join(SHOTS_DIR, ".profile")}`, `--screenshot=${out}`, url],
+      // Its own profile, not signed in to the user's Windows account and not synced (browser-flags.ts).
+      [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", ...APART_FLAGS, offFeatures(), `--window-size=${size}`, `--user-data-dir=${join(SHOTS_DIR, ".profile")}`, `--screenshot=${out}`, url],
       { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true },
     );
     guard(child.pid, "page capture");
