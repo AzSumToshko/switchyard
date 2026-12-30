@@ -527,6 +527,18 @@ const CATCH_UP_MS = 2 * 3_600_000;
 const BEAT_MS = 45_000;
 /** Small changes (an agent's latest step) reach the phone's widgets at most this often; anything that needs the user goes at once. */
 const QUIET_CHANGE_MS = 30_000;
+/**
+ * The most a phone's event stream is sent while the phone gives no sign that it is there (a request
+ * of its own). Bun takes whatever a response stream is given at once and keeps it itself until the
+ * phone reads it, so the stream's desiredSize and the server's idle time never say that a phone
+ * stopped reading (measured on Bun 1.3.14: a reader that never read had 75 MB kept for it within
+ * 20 s, with desiredSize at its highest throughout). A phone whose app Android froze would have
+ * hours of glances kept for it. Past this much the stream is ended and its connection cut; a phone
+ * that is still there reconnects at once and catches up from the feed.
+ */
+export const STREAM_UNREAD_BYTES = 1_000_000;
+/** How long an ended stream's connection may stay quiet before it is cut, which frees what Bun kept for it. */
+const CUT_SECONDS = 2;
 
 /** Something worth a notification on the phone. Kept briefly, so a phone that was away can catch up. */
 export interface PhoneEvent {
@@ -739,6 +751,8 @@ interface Stream {
   hash: string;
   /** The paired phone listening (its id in the list of phones). */
   phone?: string;
+  /** Bytes sent since the phone last made a request of its own (STREAM_UNREAD_BYTES). */
+  unread?: number;
   send: (text: string) => void;
   close: () => void;
 }
@@ -1172,25 +1186,47 @@ export class Remote {
     return open;
   }
 
-  /** Opens an event stream for a paired phone: the glance now, missed events since `after`, then everything as it happens. */
-  private listen(token: string, after: number, phone?: string): Response {
+  /**
+   * Opens an event stream for a paired phone: the glance now, missed events since `after`, then
+   * everything as it happens. `cut` ends its connection soon, once the stream was ended because the
+   * phone stopped reading.
+   */
+  private listen(token: string, after: number, phone?: string, cut?: () => void): Response {
     const encoder = new TextEncoder();
     let stream: Stream | undefined;
     let beat: ReturnType<typeof setInterval> | undefined;
+    /** Set once what is sent on opening has gone: the limit counts from there. */
+    let opened = false;
     const end = () => {
       if (beat) clearInterval(beat);
       if (stream) this.streams.delete(stream);
     };
     const body = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        const send = (text: string) => {
+        const close = () => {
+          end();
           try {
-            controller.enqueue(encoder.encode(text));
+            controller.close();
+          } catch {
+            // already closed
+          }
+        };
+        const send = (text: string) => {
+          if (!stream || !this.streams.has(stream)) return;
+          const bytes = encoder.encode(text);
+          if (opened && (stream.unread ?? 0) + bytes.byteLength > STREAM_UNREAD_BYTES) {
+            close();
+            cut?.();
+            return;
+          }
+          stream.unread = (stream.unread ?? 0) + bytes.byteLength;
+          try {
+            controller.enqueue(bytes);
           } catch {
             end();
           }
         };
-        stream = { hash: hash(token), phone, send, close: () => { end(); try { controller.close(); } catch { /* already closed */ } } };
+        stream = { hash: hash(token), phone, unread: 0, send, close };
         this.streams.add(stream);
         send(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ seq: this.seq, glance: this.glance() })}\n\n`);
         // Events missed while away, except those ntfy delivered to this phone, none that are stale by
@@ -1208,11 +1244,24 @@ export class Remote {
         }
         // Says the missed events are all here: the app then answers them in one go and tidies what it shows.
         send(`event: caught-up\ndata: ${JSON.stringify({ seq: this.seq })}\n\n`);
+        opened = true;
         beat = setInterval(() => send(`: ${Date.now()}\n\n`), BEAT_MS);
       },
       cancel: end,
     });
     return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
+  }
+
+  /** A request from the phone with this token: what its streams were sent so far has been read, or soon will be. */
+  private heardFrom(token: string | undefined): void {
+    if (!token || !this.streams.size) return;
+    const digest = hash(token);
+    for (const stream of this.streams) if (sameText(stream.hash, digest)) stream.unread = 0;
+  }
+
+  /** How many phones (and pages) are listening right now. */
+  get listeners(): number {
+    return this.streams.size;
   }
 
   /** Makes a new pairing code, replacing any earlier one. */
@@ -2477,6 +2526,8 @@ export class Remote {
             return json({ error: known === "again" ? "Pair this phone again." : "unauthorized", ...(known === "again" ? { again: true } : {}) }, 401);
           }
           const phone = known;
+          // Any request of the phone's own says it is there: its streams may be sent another STREAM_UNREAD_BYTES.
+          if (url.pathname !== "/api/events") this.heardFrom(this.tokenOf(req));
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
           if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
@@ -2488,7 +2539,7 @@ export class Remote {
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
             server.timeout(req, 0);
-            const stream = this.listen(this.tokenOf(req)!, Number(url.searchParams.get("after")) || 0, phone.id);
+            const stream = this.listen(this.tokenOf(req)!, Number(url.searchParams.get("after")) || 0, phone.id, () => server.timeout(req, CUT_SECONDS));
             if (native) for (const [name, value] of Object.entries(this.renewal(phone, this.tokenOf(req)!, maxAge))) stream.headers.set(name, value);
             return stream;
           }

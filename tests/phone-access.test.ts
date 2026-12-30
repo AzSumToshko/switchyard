@@ -7,10 +7,11 @@ import "./home";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { HOME, defaultConfig, ensureHome, type Config } from "../src/config";
 import { commit, inspect } from "../src/gitops";
-import { Remote, hideGlance, readTailscaleName } from "../src/remote";
+import { Remote, STREAM_UNREAD_BYTES, hideGlance, readTailscaleName } from "../src/remote";
 import { PhoneVoice } from "../src/phone-voice";
 import { changeSettings, routeOf, SettingError } from "../src/settings";
 import { Hub } from "../src/hub";
@@ -273,6 +274,59 @@ describe("the phone page over the network", () => {
       expect((await get("/api/glance", { host: `evil.example:${port}` })).status).toBe(421);
       expect((await get("/api/glance", { host: `mypc.tail1234.ts.net:1` })).status).toBe(421);
     } finally {
+      phone.unpair();
+      phone.stop();
+      delete process.env.SWITCHYARD_TAILNET_ADDRESS;
+      delete process.env.SWITCHYARD_TAILNET_NAME;
+    }
+  });
+
+  test("a phone that stopped reading its event stream has it ended and its connection cut", async () => {
+    process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";
+    process.env.SWITCHYARD_TAILNET_NAME = "mypc.tail1234.ts.net";
+    const port = 47972;
+    const config = withHiding("show");
+    const phone = new Remote(hubWith(config, []), none);
+    let socket: Socket | undefined;
+    try {
+      phone.apply({ ...config, remote: { ...config.remote, enabled: true, port } });
+      const base = phone.status.url!;
+      const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
+      const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      const { key } = (await paired.json()) as { key: string };
+      // A reader that sends its request and then never reads, as an app Android froze.
+      let closed = false;
+      socket = connect(port, "127.0.0.1");
+      socket.on("close", () => (closed = true));
+      socket.on("error", () => {});
+      await new Promise<void>((done) => socket!.once("connect", () => done()));
+      socket.write(`GET /api/events HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncookie: ${cookie}\r\nx-switchyard-key: ${key}\r\n\r\n`);
+      socket.pause();
+      const streams = (phone as any).streams as Set<{ send: (text: string) => void }>;
+      for (let i = 0; i < 100 && !streams.size; i++) await Bun.sleep(50);
+      expect(phone.listeners).toBe(1);
+      const sendKB = (kb: number) => {
+        for (let i = 0; i < kb / 50; i++) for (const stream of [...streams]) stream.send(`event: glance\ndata: ${"x".repeat(50 * 1000 - 30)}\n\n`);
+      };
+      sendKB(600);
+      expect(phone.listeners).toBe(1);
+      // A request of the phone's own says it is there: the stream may be sent as much again.
+      expect((await fetch(`${base}/api/glance`, { headers: { cookie, "x-switchyard-key": key } })).status).toBe(200);
+      sendKB(600);
+      expect(phone.listeners).toBe(1);
+      // Past STREAM_UNREAD_BYTES with no word from it, the stream is ended...
+      sendKB(600);
+      expect(phone.listeners).toBe(0);
+      expect(STREAM_UNREAD_BYTES).toBe(1_000_000);
+      // ...and its connection cut a moment later, which frees what was kept for it though it never
+      // read. (Left open, it would stay for the server's idle time, two minutes.) This reader sees the
+      // cut once it reads again.
+      await Bun.sleep(3000);
+      socket.resume();
+      for (let i = 0; i < 100 && !closed; i++) await Bun.sleep(50);
+      expect(closed).toBe(true);
+    } finally {
+      socket?.destroy();
       phone.unpair();
       phone.stop();
       delete process.env.SWITCHYARD_TAILNET_ADDRESS;
