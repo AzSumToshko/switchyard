@@ -137,6 +137,10 @@ test("paste and macro words are found in Office's languages", () => {
   const code = ["Visual Basic", "Macros", "Record Macro", "View Code", "Makros", "Makra", "Makrolar", "Ver código", "Макросы", "Запись макроса", "Макроси", "Μακροεντολές", "マクロ", "マクロの記録", "宏", "录制宏", "매크로"];
   for (const word of code) expect([word, OFFICE_CODE_WORDS.test(word)]).toEqual([word, true]);
   for (const word of ["Bold", "Save", "Format Cells", "Macaroni", "Вставить", "コピー"]) expect([word, OFFICE_CODE_WORDS.test(word)]).toEqual([word, false]);
+  // Only the words Office uses for a macro, not every word that starts with macro- (16/1.4).
+  const more = ["Macro Security", "Makrosicherheit", "Makro aufzeichnen", "Macro's", "Macrobeveiliging", "Makrot", "Makron", "Makroer", "Makrosäkerhet", "Zarejestruj makro", "Bezpieczeństwo makr", "Makrók", "Makrórögzítés", "Macrocomenzi", "Înregistrare macrocomandă", "Makronaredbe", "Makro Güvenliği", "Безопасность макросов", "Запис макросу", "Записване на макрос", "Безпека макросів", "Μακροεντολή", "マクロのセキュリティ", "宏安全性", "查看宏", "錄製巨集", "매크로 보안", "Assign Macro..."];
+  for (const word of more) expect([word, OFFICE_CODE_WORDS.test(word)]).toEqual([word, true]);
+  for (const word of ["Macronutrients", "Macroeconomics", "Macrae", "Makroekonomie", "Makroökonomie", "Макроэкономика", "Макроикономика", "宏观经济", "宏觀經濟", "宏伟", "宽宏大量", "マクロ経済", "マクロレンズ", "Coffee Maker", "macrocosm"]) expect([word, OFFICE_CODE_WORDS.test(word)]).toEqual([word, false]);
   // Office's list of macros (alt+f8) by its title: typing there runs a macro.
   for (const title of ["Macro", "Makro", "Makra", "Макросы", "Макроси", "マクロ", "宏", "매크로"]) expect([title, typingRuns({ process: "EXCEL", title, cls: "bosa_sdm_XL9" })]).toEqual([title, true]);
   expect(typingRuns({ process: "EXCEL", title: "Format Cells", cls: "bosa_sdm_XL9" })).toBe(false);

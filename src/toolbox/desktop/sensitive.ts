@@ -103,11 +103,32 @@ export const isOffice = (window: Pick<WindowInfo, "process">): boolean => OFFICE
 
 /**
  * Words of a menu entry or button in Office that reach its macros: Developer > Visual Basic, View
- * Code on a sheet's tab, Macros, Record Macro, Assign Macro, in Office's languages. A click on one
- * is a command there. Whole words, told by letters of any script (\b knows only ASCII letters);
- * Chinese, Japanese and Korean are matched anywhere, as their words are not set apart by spaces.
+ * Code on a sheet's tab, Macros, Record Macro, Macro Security, Assign Macro, in Office's languages.
+ * A click on one is a command there. Whole words, told by letters of any script (\b knows only
+ * ASCII letters), and only the word forms Office uses for a macro, so Macroeconomics, Macronutrients
+ * or Makroekonomie in a cell are no command. Chinese, Japanese and Korean are matched anywhere, as
+ * their words are not set apart by spaces, but 宏 not in 宏观 (macro-, as in macroeconomics) and
+ * other words it starts, and マクロ not in マクロ経済 (macroeconomics) or マクロレンズ.
  */
-export const OFFICE_CODE_WORDS = /(?<![\p{L}\p{N}_])(?:visual basic|vba|ma[ck]r[oóa]\p{L}*|view code|code anzeigen|ver código|exibir código|visualiser le code|visualizza codice|libreoffice basic|basic ide|beanshell|макро\p{L}*|μακροεντολ\p{L}*)(?![\p{L}\p{N}_])|マクロ|宏|매크로/iu;
+export const OFFICE_CODE_WORDS = new RegExp(
+  [
+    `(?<![\\p{L}\\p{N}_])(?:${[
+      "visual basic", "vba", "view code", "code anzeigen", "ver código", "exibir código", "visualiser le code", "visualizza codice", "libreoffice basic", "basic ide", "beanshell",
+      // Macro and its forms: English, the Romance languages, Dutch, Vietnamese, Romanian.
+      "macro", "macros", "macro's", "macrocomenzi", "macrocomand\\p{L}*",
+      // German, the Nordic and Slavic languages, Turkish, Hungarian, Finnish, Estonian, Croatian, Lithuanian.
+      "makro", "makros", "makra", "makrá", "makr", "makrod", "makroer", "makron", "makrona", "makrot", "makrojen", "makrolar", "makroları", "makrosu", "makroi", "makró\\p{L}*", "makronaredb\\p{L}*", "makrokomand\\p{L}*",
+      "makrosicherheit", "macrobeveiliging", "makrosäkerhet", "makrosikkerhed", "makrosikkerhet",
+      // Russian, Ukrainian, Bulgarian, Serbian; Greek.
+      "макрос(?:а|у|ом|е|ы|ов|ам|ами|ах|и|ів|ите|ът)?", "макрои", "μακροεντολ\\p{L}*",
+    ].join("|")})(?![\\p{L}\\p{N}_])`,
+    "マクロ(?!経済|レンズ|撮影)",
+    "(?<![宽寬恢])宏(?![观觀伟偉大图圖亮愿願])",
+    "巨集",
+    "매크로",
+  ].join("|"),
+  "iu",
+);
 
 /** A window where what is typed or clicked runs code, whatever else it is: a program of OPEN_ENDED, a macro editor, Office's list of macros. */
 function runsCode(program: string, window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
