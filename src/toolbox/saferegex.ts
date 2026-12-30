@@ -2,7 +2,9 @@
 // a line of a few dozen characters, and the daemon's one thread would wait with it: every agent and
 // the app would stop. So the shapes that backtrack without end are refused before they run, and the
 // text a pattern runs on is kept short. A wildcard (*.ts) is matched without a regular expression.
-import { KeptWorker, WorkerStopped } from "../memuse";
+import { dirname, join } from "node:path";
+import { KeptProcess, WorkerStopped } from "../memuse";
+import { compiled, selfCommand } from "../self";
 import { ToolError } from "./outputs";
 import { charsOf, joinRanges, meet, newCheck, type Ranges } from "./regexchars";
 
@@ -112,9 +114,9 @@ export function agentRegex(source: string, flags = "i", options: { loose?: boole
 
 // ---- repeats in a row ----
 //
-// Ending a Worker does not stop a regular expression that is running in it (measured on Bun
-// 1.3.14: the core stays busy until the search ends by itself, and the Worker's memory stays), so
-// a search has to end by itself in good time. Each search reads at most MAX_LINE characters of a
+// A search runs in a process of its own that is stopped at its deadline (below), so one the shape
+// check misjudges costs no more than that; still, every agent's waits share two such processes, so
+// a search should end by itself in good time. Each search reads at most MAX_LINE characters of a
 // line and MAX_SUBJECT in all. On that, one repeat such as .* costs time that grows with the square
 // of the line (about half a second for 64 KB of the worst text on a fast computer), and that is the
 // most a pattern is allowed. Two repeats that can trade characters between them (.*.*x, .*a.*x,
@@ -390,47 +392,30 @@ export const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g,
 
 /** How long one search may take before the pattern counts as one that never ends. */
 export const MATCH_MS = 1500;
-/**
- * How long a search may wait for a worker of the pool while both are busy with searches that ran
- * out of time and no more may be ended (limits). It is then refused, and
- * the agent can try again. A pattern that passed the shape check ends by itself well before this
- * (half a second on the worst text on a fast computer, so this covers one twenty times slower).
- */
-export const WAIT_MS = 10_000;
 
 /**
- * Ending a worker does not stop the search in it (memuse.ts): its core stays busy until the search
- * ends by itself, and its memory (about 22 MB resident, 37 MB private on Bun 1.3.14) is never given
- * back. So a worker is ended only when a search is waiting for one, and only within two limits:
- * at most mostEndedRunning ended workers may still be running at once (each holds a core), and
- * at most mostEnded are ended in the daemon's life (about 220 MB). Past either, a late worker is
- * kept until its search ends, and a search waits for it up to WAIT_MS and is then refused. So a
- * pattern the shape check misjudges costs at most four cores (two in the pool, two ended) and a
- * bounded amount of memory, and never more as it is sent again and again.
+ * The searches run in helper processes (searchchild.ts), never on the daemon's thread. A search
+ * that runs longer than MATCH_MS is answered as too slow, and its process is stopped at once, which
+ * gives back its core and its memory; the next search starts a new one.
+ *
+ * Why processes and not Workers: a regular expression cannot be stopped while it runs. Ending a
+ * Worker leaves its thread running until the search ends by itself (Bun 1.3.14), which for a
+ * pattern the shape check misjudges can be hours, with a core and about 30 MB held all that time.
+ * So a pool of Workers either grows without bound or, capped, makes every other agent's waits fail
+ * while its workers are held. A process is really stopped (measured: 16 ms from kill to exit,
+ * nothing left running). The cost is about 120 ms to start one, once, and again only after a
+ * search ran out of time; a search in a started one takes about a third of a millisecond, the same
+ * as in a Worker. Keeping a Worker for the first short part of a search would not help: a search
+ * that outlives that part keeps the Worker's thread until it ends by itself, so it is the same
+ * runaway, only in a thread that cannot be stopped.
  */
-const limits = { mostEnded: 6, mostEndedRunning: 2, waitMs: WAIT_MS };
+const POOL = 2;
 
 /**
- * The searches run in a worker, so the daemon's thread never waits for one. A search that runs
- * longer than MATCH_MS is answered as too slow at once, and its worker is given back to the pool
- * when it is done, or ended when another search waits for it (within the limits above). A search
- * in an ended worker may run on, which is why the shape check has to keep every search short.
- * The worker's code is a string, which also works inside the one compiled executable.
+ * How a helper is started: this same build with "search-child" (src/cli.ts), in its own folder, so
+ * that nothing in the daemon's or an agent's folder (a bunfig.toml or .env from source) is read.
  */
-const WORKER_CODE = `self.onmessage = (event) => {
-  const { id, source, flags, texts } = event.data;
-  try {
-    const regex = new RegExp(source, flags.replace(/[gy]/g, ""));
-    for (let i = 0; i < texts.length; i++) {
-      const found = regex.exec(texts[i]);
-      if (found) return postMessage({ id, index: i, at: found.index, text: found[0] });
-    }
-    postMessage({ id, index: -1 });
-  } catch (err) {
-    postMessage({ id, error: String((err && err.message) || err) });
-  }
-};
-postMessage({ ready: true });`;
+const searchCommand = () => ({ argv: selfCommand("search-child"), cwd: compiled ? dirname(process.execPath) : join(import.meta.dir, "..") });
 
 export interface Found {
   /** Which of the texts matched. */
@@ -442,84 +427,51 @@ export interface Found {
 
 /** Patterns that already ran out of time, in any lane: refused at once from then on, by everyone. */
 const slow = new Set<string>();
-let workerUrl: string | undefined;
 
 /**
- * The workers every lane shares. Bun does not give back a worker's memory when it ends
- * (src/memuse.ts), so there are two for the whole daemon rather than one per agent: two, so that
- * one agent's slow search does not hold up another's. Each runs one search at a time, so a
- * search's time is its own. A worker is ended only when a search in it ran out of time and another
- * search waits (endLate), and the next search starts its replacement. The second is started only when two searches meet.
+ * The helpers every lane shares: two, so that one agent's slow search does not hold up another's.
+ * Each runs one search at a time, so a search's time is its own. A search waits for the first one
+ * free (waitingForHelper); as every search ends or is stopped by its deadline, no search waits for
+ * one that runs on. The second is started only when two searches meet.
  */
-const POOL = 2;
-const idle: KeptWorker[] = Array.from({ length: POOL }, () => new KeptWorker(() => (workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" })))));
-const waitingForWorker: ((worker: KeptWorker) => void)[] = [];
-/** Workers whose search ran out of time and is left to finish, the oldest first. */
-const late: KeptWorker[] = [];
-/** Workers ended so far, and how many of them still run a search. */
-let ended = 0;
-let endedRunning = 0;
+const helpers = Array.from({ length: POOL }, () => new KeptProcess(searchCommand));
+const idle: KeptProcess[] = [...helpers];
+/**
+ * Searches waiting for a helper, in turn; but a search from a lane whose search ran out of time in
+ * the last LATE_LANE_MS waits behind every other: an agent that sends pattern after pattern that
+ * never ends then holds up only itself, and another agent's wait gets the next helper freed.
+ */
+const waitingForHelper: { take: (helper: KeptProcess) => void; late: boolean }[] = [];
+const LATE_LANE_MS = 60_000;
+/** Searches stopped at their deadline so far. */
+let stopped = 0;
 
-/** A worker of the pool for one search: a free one, the last used first, or the first one freed. */
-function takeWorker(): Promise<KeptWorker> {
-  const free = idle.pop();
+/**
+ * A helper of the pool for one search: a free one whose process is ready (the last used first),
+ * else any free one, else the first one freed. One just stopped at a deadline takes a moment to
+ * start again, so a ready one is taken before it.
+ */
+function takeHelper(late: boolean): Promise<KeptProcess> {
+  let at = idle.length - 1;
+  while (at > 0 && !idle[at]!.listening) at--;
+  const free = idle.splice(at, 1)[0];
   if (free) return Promise.resolve(free);
-  const waiting = new Promise<KeptWorker>((done, fail) => {
-    const timer = setTimeout(() => {
-      const at = waitingForWorker.indexOf(take);
-      if (at >= 0) waitingForWorker.splice(at, 1);
-      fail(new ToolError("Pattern searches are busy with earlier ones that took too long. Try again in a minute, or wait without a pattern."));
-    }, limits.waitMs);
-    const take = (worker: KeptWorker) => {
-      clearTimeout(timer);
-      done(worker);
-    };
-    waitingForWorker.push(take);
-  });
-  endLate();
-  return waiting;
+  return new Promise<KeptProcess>((take) => waitingForHelper.push({ take, late }));
 }
 
-/**
- * A search waits for a worker: the oldest one past its time is ended, which settles its search,
- * and the next search in it starts a fresh one. Only within the limits (mostEnded and
- * mostEndedRunning); otherwise the search waits for a worker to finish.
- */
-function endLate(): void {
-  if (!late.length || !waitingForWorker.length) return;
-  if (ended >= limits.mostEnded || endedRunning >= limits.mostEndedRunning) return;
-  ended++;
-  endedRunning++;
-  void late
-    .shift()!
-    .end()
-    .then(() => {
-      endedRunning--;
-      endLate();
-    });
+function giveBack(helper: KeptProcess): void {
+  const at = waitingForHelper.findIndex((one) => !one.late);
+  const next = waitingForHelper.splice(at >= 0 ? at : 0, 1)[0]?.take;
+  if (next) next(helper);
+  else idle.push(helper);
 }
 
-/** How many workers the pool has ended and how many of those still run, for tests and the record. */
-export function regexPool(): { ended: number; endedRunning: number; late: number; waiting: number } {
-  return { ended, endedRunning, late: late.length, waiting: waitingForWorker.length };
+/** How many searches were stopped at their deadline, how many wait for a helper, and how many helpers run, for tests and the record. */
+export function regexPool(): { stopped: number; waiting: number; running: number } {
+  return { stopped, waiting: waitingForHelper.length, running: helpers.filter((one) => one.running).length };
 }
 
-/** Changes the pool's limits, for tests only; gives back the old ones. */
-export function setRegexPoolLimits(next: Partial<typeof limits>): typeof limits {
-  const old = { ...limits };
-  Object.assign(limits, next);
-  return old;
-}
-
-function giveBack(worker: KeptWorker): void {
-  const at = late.indexOf(worker);
-  if (at >= 0) late.splice(at, 1);
-  const next = waitingForWorker.shift();
-  if (next) next(worker);
-  else idle.push(worker);
-}
-
-/** One lane's searches, one at a time, in whichever worker of the pool is free. */
+/** One lane's searches, one at a time, in whichever helper of the pool is free. */
 class Matcher {
   private queue: Promise<unknown> = Promise.resolve();
   /** When it was last given work, to forget the least used when there are too many. */
@@ -527,6 +479,8 @@ class Matcher {
   /** Searches given and not yet done. */
   busy = 0;
   readonly slow = slow;
+  /** When a search of this lane last ran out of time. */
+  private lateAt = 0;
 
   /** The first of `texts` the pattern matches, one search at a time. */
   find(source: string, flags: string, texts: string[], ms = MATCH_MS): Promise<Found | undefined> {
@@ -540,30 +494,29 @@ class Matcher {
   private async once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
     if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
     if (!texts.length) return undefined;
-    const worker = await takeWorker();
-    let busy: Promise<void> | undefined;
+    const helper = await takeHelper(Date.now() - this.lateAt < LATE_LANE_MS);
     try {
-      // Another lane may have found it slow while this one waited for a worker.
+      // Another lane may have found it slow while this one waited for a helper.
       if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
-      // The pool, not the worker, decides when a late one is ended (endLate).
-      const answer = await worker.send<{ index?: number; at?: number; text?: string; error?: string }>({ source, flags, texts }, ms, Infinity);
+      const answer = await helper.send<{ index?: number; at?: number; text?: string; error?: string }>({ source, flags, texts }, ms);
       if (answer.error) throw new ToolError(`The pattern could not be used: ${answer.error}.`);
       return answer.index! >= 0 ? { index: answer.index!, at: answer.at!, text: answer.text! } : undefined;
     } catch (error) {
       if (error instanceof WorkerStopped && error.why === "timeout") {
-        // The search goes on in its worker until it ends; the pattern is refused from now on.
-        busy = error.settled;
+        // Its helper was stopped, and the pattern is refused from now on.
+        stopped++;
+        this.lateAt = Date.now();
         if (this.slow.size > 200) this.slow.clear();
         this.slow.add(`${flags}/${source}`);
-        late.push(worker);
-        endLate();
         throw new ToolError(slowSaid(source));
       }
       if (error instanceof WorkerStopped) throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);
       throw error;
     } finally {
-      if (busy) void busy.then(() => giveBack(worker));
-      else giveBack(worker);
+      // One stopped at a deadline is started again at once: the next search, often another agent's
+      // wait, then does not wait for it to start.
+      if (!helper.running) helper.warm();
+      giveBack(helper);
     }
   }
 }
@@ -572,7 +525,7 @@ const slowSaid = (source: string) => `The pattern /${source.slice(0, 80)}${sourc
 
 /**
  * One queue of searches per lane: per agent (its caller key), so the patterns one agent writes
- * wait for each other and not for another agent's. A lane holds only its queue; the workers are
+ * wait for each other and not for another agent's. A lane holds only its queue; the helpers are
  * shared. What has no lane shares one.
  */
 const MAX_LANES = 64;
@@ -592,7 +545,7 @@ function matcherFor(lane = ""): Matcher {
   return found;
 }
 
-/** A pattern an agent wrote, checked, and searched with in a worker that is stopped when it takes too long. */
+/** A pattern an agent wrote, checked, and searched with in a helper process that is stopped when it takes too long. */
 export interface AgentPattern {
   source: string;
   flags: string;

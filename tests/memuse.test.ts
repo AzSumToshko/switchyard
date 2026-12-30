@@ -1,8 +1,8 @@
 // What keeps the daemon's memory from growing (src/memuse.ts): copies of pieces of big texts,
 // Workers kept and shared instead of made per use (Bun does not give an ended Worker's memory
-// back), and the hourly line that says where the memory is.
+// back), helper processes that can be stopped, and the hourly line that says where the memory is.
 import { describe, expect, test } from "bun:test";
-import { KeptWorker, WorkerStopped, detach, memoryLine, workerCounts } from "../src/memuse";
+import { KeptProcess, KeptWorker, WorkerStopped, detach, memoryLine, processCounts, workerCounts } from "../src/memuse";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,27 +94,115 @@ describe("a kept worker", () => {
   });
 });
 
+describe("a kept process", () => {
+  // Speaks as a helper does: ready, then one answer a line. A job with forever runs a regular
+  // expression that takes longer than anyone will wait, which no Worker could be made to stop.
+  const dir = mkdtempSync(join(tmpdir(), "sy-kept-"));
+  const helper = join(dir, "helper.ts");
+  writeFileSync(
+    helper,
+    `process.stdout.write('{"ready":true}\\n');
+for await (const line of console) {
+  const { id, ms, value, forever, ask } = JSON.parse(line);
+  if (forever) /(a*)*b/.test("a".repeat(60));
+  const until = Date.now() + (ms ?? 0);
+  while (Date.now() < until) {}
+  const answer = ask === "env" ? Object.keys(process.env).sort() : ask === "cwd" ? process.cwd() : value;
+  process.stdout.write(JSON.stringify({ id, value: answer }) + "\\n");
+}
+`,
+  );
+  const start = () => new KeptProcess(() => ({ argv: [process.execPath, helper], cwd: dir }));
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test("answers each job by its id, all in one process", async () => {
+    const kept = start();
+    const before = processCounts();
+    const answers = await Promise.all([1, 2, 3, 4, 5].map((value) => kept.send<{ value: number }>({ value }, 15_000)));
+    expect(answers.map((answer) => answer.value)).toEqual([1, 2, 3, 4, 5]);
+    expect(processCounts().started - before.started).toBe(1);
+    kept.end();
+  }, 60_000);
+
+  // The point of it: a job that runs out of time ends its process at once, with the search still
+  // running in it, and gives back its core and memory.
+  test("a job that runs out of time stops its process at once, and the next job starts a new one", async () => {
+    const kept = start();
+    await kept.send({ value: 0 }, 15_000);
+    const pid = kept.pid!;
+    const before = processCounts();
+    const started = Date.now();
+    const error = await kept.send({ forever: true }, 300).then(
+      () => undefined,
+      (failed: unknown) => failed,
+    );
+    expect(error).toBeInstanceOf(WorkerStopped);
+    expect((error as WorkerStopped).why).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(5000);
+    const until = Date.now() + 5000;
+    while (alive(pid) && Date.now() < until) await Bun.sleep(20);
+    expect(alive(pid)).toBe(false);
+    expect(processCounts().stopped - before.stopped).toBe(1);
+    expect(await kept.send<{ value: number }>({ value: 7 }, 15_000)).toMatchObject({ value: 7 });
+    expect(kept.pid).not.toBe(pid);
+    expect(processCounts().started - before.started).toBe(1);
+    kept.end();
+  }, 60_000);
+
+  // It starts in the folder it is given, with only what Windows needs: nothing of the daemon's own
+  // environment (no BUN_OPTIONS or NODE_OPTIONS that could load code into it, no secrets). Bun on
+  // Windows adds the user's name, profile folder and PATH to any child's; those are not secret.
+  test("starts in its own folder, with nothing of the daemon's environment", async () => {
+    process.env.SY_KEPT_PROBE = "x";
+    process.env.BUN_OPTIONS = "--smol";
+    const kept = start();
+    try {
+      const env = (await kept.send<{ value: string[] }>({ ask: "env" }, 15_000)).value.map((name) => name.toUpperCase());
+      expect(env).toContain("SYSTEMROOT");
+      for (const name of ["SY_KEPT_PROBE", "BUN_OPTIONS", "SWITCHYARD_HOME"]) expect(env).not.toContain(name);
+      expect((await kept.send<{ value: string }>({ ask: "cwd" }, 15_000)).value.toLowerCase()).toBe(dir.toLowerCase());
+    } finally {
+      delete process.env.SY_KEPT_PROBE;
+      delete process.env.BUN_OPTIONS;
+      kept.end();
+    }
+  }, 60_000);
+
+  test("a helper that cannot start says so, and is tried again on the next job", async () => {
+    const kept = new KeptProcess(() => ({ argv: [process.execPath, join(dir, "missing.ts")], cwd: dir }));
+    expect(await failure(kept.send({}, 5000))).toMatch(/ended|start/);
+    expect(await failure(kept.send({}, 5000))).toMatch(/ended|start/);
+  }, 60_000);
+});
+
 describe("agents' patterns", () => {
-  test("searches from many agents share at most two workers", async () => {
-    const before = workerCounts();
+  test("searches from many agents share at most two helper processes", async () => {
+    const before = processCounts();
     const found = await Promise.all(Array.from({ length: 20 }, (_, n) => agentPattern(`ready ${n}$`, "i", { lane: `session-many-${n}` }).test(`READY ${n}`)));
     expect(found.every(Boolean)).toBe(true);
-    // Again, from twenty more: the same workers.
+    // Again, from twenty more: the same helpers.
     await Promise.all(Array.from({ length: 20 }, (_, n) => agentPattern("x", "i", { lane: `session-more-${n}` }).test("x")));
-    expect(workerCounts().made - before.made).toBeLessThanOrEqual(2);
-    expect(workerCounts().ended).toBe(before.ended);
-  });
+    expect(processCounts().started - before.started).toBeLessThanOrEqual(2);
+    expect(processCounts().stopped).toBe(before.stopped);
+  }, 60_000);
 
-  // Ending a Worker does not stop a regular expression running in it, and costs its memory for good:
-  // a search that runs too long is answered at once and left to finish, and its worker is kept.
-  test("a search that runs too long is left to finish, and no worker is ended", async () => {
-    const before = workerCounts();
+  // A search that runs too long is answered at once, and its helper is stopped with it: nothing goes
+  // on running, and the searches after it get a new one.
+  test("a search that runs too long stops its helper, and later searches work", async () => {
+    const before = processCounts();
     const lines = Array.from({ length: 16 }, () => "a".repeat(MAX_LINE));
     expect(await failure(agentPattern(".*z", "", { lane: "session-slow-one", ms: 5 }).find(lines))).toMatch(/took too long/);
-    expect(workerCounts().ended).toBe(before.ended);
+    expect(processCounts().stopped - before.stopped).toBe(1);
     for (let n = 0; n < 10; n++) expect(await agentPattern("ok", "i", { lane: `session-after-${n}` }).test("OK")).toBe(true);
-    expect(workerCounts().made - before.made).toBeLessThanOrEqual(2);
-  });
+    expect(processCounts().started - before.started).toBeLessThanOrEqual(2);
+  }, 60_000);
 });
 
 describe("the agent's browser", () => {
@@ -147,6 +235,7 @@ describe("the hourly memory line", () => {
     expect(line).toMatch(/\brssMB=\d+/);
     expect(line).toMatch(/\bheapUsedMB=\d+/);
     expect(line).toMatch(/\bworkersMade=\d+/);
+    expect(line).toMatch(/\bhelpersStarted=\d+ helpersStopped=\d+/);
     expect(line).toContain("tasks=3");
     expect(line).toContain("phoneClients=0");
     expect(line).not.toContain("skipped");

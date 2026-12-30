@@ -1,6 +1,8 @@
 // What keeps the daemon's memory from growing over a long day: copies of pieces of big texts,
-// Workers that are kept instead of made again, and one line in daemon.log an hour that says
-// where the memory is, so growth in the field can be traced without a debugger.
+// Workers and helper processes that are kept instead of made again, and one line in daemon.log an
+// hour that says where the memory is, so growth in the field can be traced without a debugger.
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "./files";
 
 /**
  * A copy of a string that shares nothing with the text it was cut from. In Bun (JSC) a slice, a
@@ -56,7 +58,7 @@ export function workerCounts(): { made: number; ended: number } {
 /** How long a new Worker may take to load its code. */
 const START_MS = 15_000;
 
-/** Why a job in a KeptWorker did not get its answer. */
+/** Why a job in a KeptWorker or a KeptProcess did not get its answer. */
 export class WorkerStopped extends Error {
   constructor(
     readonly why: "timeout" | "failed",
@@ -187,6 +189,183 @@ export class KeptWorker {
   }
 }
 
+// ---------------- helper processes ----------------
+
+/** Helper processes started and stopped so far, for the hourly line. */
+let processesStarted = 0;
+let processesStopped = 0;
+
+/** How many helper processes this process has started and stopped so far. */
+export function processCounts(): { started: number; stopped: number } {
+  return { started: processesStarted, stopped: processesStopped };
+}
+
+/** The most an answer line may be before the helper is taken to be broken. */
+const MAX_ANSWER = 4 * 1024 * 1024;
+
+/**
+ * What a helper process is started with: only what Windows needs to start a program. Nothing of the
+ * user's (no BUN_OPTIONS or NODE_OPTIONS, which could load code into it).
+ */
+function helperEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of ["SystemRoot", "windir", "TEMP", "TMP"]) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+/**
+ * One helper process kept for the life of the daemon and given jobs by id, as KeptWorker gives a
+ * Worker: it must print `{"ready":true}` on a line once it reads its input, and answer each
+ * `{ id, ... }` line with a line that carries the same id. Unlike a Worker, a process can be stopped
+ * while its code runs (Bun 1.3.14: terminate leaves a Worker's regular expression running, while
+ * killing a process ends it at once and gives back its core and memory), so a job that runs out of
+ * time stops the process, every job in it fails, and the next job starts a new one. On Windows Bun
+ * also ends its child processes when it ends itself, even when it is killed, so none is left behind.
+ */
+export class KeptProcess {
+  private child: ChildProcess | undefined;
+  private ready: Promise<ChildProcess> | undefined;
+  private waiting = new Map<number, { done: (answer: unknown) => void; fail: (error: Error) => void; timer?: ReturnType<typeof setTimeout> }>();
+  private seq = 0;
+  /** The process that said it is ready. */
+  private readyChild: ChildProcess | undefined;
+
+  /** `command` gives the program and its arguments, and the folder it starts in: its own, so that nothing in an agent's folder is read. */
+  constructor(private readonly command: () => { argv: string[]; cwd: string }) {}
+
+  /** Jobs sent and not answered yet. */
+  get load(): number {
+    return this.waiting.size;
+  }
+
+  /** Whether its process is started. */
+  get running(): boolean {
+    return this.child !== undefined;
+  }
+
+  /** Whether its process is started and has said it is ready for jobs. */
+  get listening(): boolean {
+    return this.child !== undefined && this.child === this.readyChild;
+  }
+
+  /** Its process's id, while it is started. */
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
+  private start(): Promise<ChildProcess> {
+    const { argv, cwd } = this.command();
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: helperEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    processesStarted++;
+    this.child = child;
+    // Not unref'd: on Bun 1.3.14 for Windows that does not let the process end anyway while the
+    // pipes are open, and unref'ing the pipes stops their data. The daemon and every command end with
+    // process.exit, and Bun ends its child processes with it.
+    return new Promise<ChildProcess>((resolve, reject) => {
+      const startTimer = setTimeout(() => {
+        reject(new WorkerStopped("failed", "the helper did not start"));
+        if (this.child === child) this.end();
+      }, START_MS);
+      const failed = (why: string) => {
+        clearTimeout(startTimer);
+        const error = new WorkerStopped("failed", why);
+        // Before it was ready nothing has been sent; the caller of send is told through reject.
+        reject(error);
+        if (this.child === child) this.end(error);
+      };
+      let buffer = "";
+      child.stdout!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk: string) => {
+        if (this.child !== child) return;
+        buffer += chunk;
+        for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+          const line = buffer.slice(0, end);
+          buffer = buffer.slice(end + 1);
+          let data: { ready?: boolean; id?: number } | null;
+          try {
+            data = JSON.parse(line) as { ready?: boolean; id?: number } | null;
+          } catch {
+            return failed("the helper answered something that is not JSON");
+          }
+          if (data?.ready) {
+            clearTimeout(startTimer);
+            this.readyChild = child;
+            resolve(child);
+            continue;
+          }
+          const job = data?.id === undefined ? undefined : this.waiting.get(data.id);
+          if (!job) continue;
+          this.waiting.delete(data!.id!);
+          clearTimeout(job.timer);
+          job.done(data);
+        }
+        if (buffer.length > MAX_ANSWER) failed("the helper's answer was too long");
+      });
+      child.stdin!.on("error", () => failed("the helper stopped reading"));
+      child.on("error", (error: Error) => failed(error.message || "the helper could not be started"));
+      child.on("exit", () => failed("the helper ended"));
+    });
+  }
+
+  /** Starts its process now, if it is not started, so that the next job does not wait for it. */
+  warm(): void {
+    if (this.ready) return;
+    this.ready = this.start();
+    this.ready.catch(() => {
+      this.ready = undefined;
+    });
+  }
+
+  /**
+   * Sends one job and waits up to `ms` for its answer, counted from when the process is ready, so
+   * starting it does not eat into the first job's time. When the time is over the process is
+   * stopped (end) and the job fails with why "timeout".
+   */
+  async send<T>(message: Record<string, unknown>, ms: number): Promise<T> {
+    let child: ChildProcess;
+    try {
+      child = await (this.ready ??= this.start());
+    } catch (error) {
+      this.ready = undefined;
+      throw error;
+    }
+    const id = ++this.seq;
+    return new Promise<T>((done, fail) => {
+      const timer = setTimeout(() => {
+        if (this.child === child) this.end(new WorkerStopped("timeout", "it took too long"));
+      }, ms);
+      this.waiting.set(id, { done: done as (answer: unknown) => void, fail, timer });
+      try {
+        child.stdin!.write(`${JSON.stringify({ ...message, id })}\n`);
+      } catch (error) {
+        this.waiting.delete(id);
+        clearTimeout(timer);
+        fail(new WorkerStopped("failed", String((error as Error)?.message ?? error)));
+      }
+    });
+  }
+
+  /** Stops the process, at once, and fails every job waiting in it. The next job starts a new one. */
+  end(error: Error = new WorkerStopped("failed", "the helper was stopped")): void {
+    const child = this.child;
+    this.child = undefined;
+    this.ready = undefined;
+    if (child) {
+      processesStopped++;
+      child.kill();
+    }
+    const waiting = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const job of waiting) {
+      clearTimeout(job.timer);
+      job.fail(error);
+    }
+  }
+}
+
 // ---------------- the hourly line ----------------
 
 interface Kernel {
@@ -238,7 +417,8 @@ const mb = (bytes: number) => Math.round(bytes / 1048576);
 
 /**
  * One line about the process's memory, for daemon.log: the sizes Windows and the JS engine give,
- * the Workers made and ended, and how many of each kind of thing the daemon keeps (`counts`).
+ * the Workers made and ended, the helper processes started and stopped, and how many of each kind
+ * of thing the daemon keeps (`counts`).
  * Only numbers go in it, never a name, a path or a text.
  */
 export function memoryLine(counts: Record<string, number | undefined>): string {
@@ -250,6 +430,9 @@ export function memoryLine(counts: Record<string, number | undefined>): string {
   const workers = workerCounts();
   figures.workersMade = workers.made;
   figures.workersEnded = workers.ended;
+  const helpers = processCounts();
+  figures.helpersStarted = helpers.started;
+  figures.helpersStopped = helpers.stopped;
   const all = { ...figures, ...counts };
   return Object.entries(all)
     .filter(([, value]) => typeof value === "number" && Number.isFinite(value))

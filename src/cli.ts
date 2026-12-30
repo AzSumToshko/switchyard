@@ -12,6 +12,13 @@ if (command === "hook") {
   await runHook(argv[0] ?? "", argv[1]);
   process.exit(0);
 }
+// The daemon runs agents' pattern searches in processes of this kind (src/toolbox/searchchild.ts),
+// which it can stop at a search's deadline; nothing else is loaded for them.
+if (command === "search-child") {
+  const { runSearchChild } = await import("./toolbox/searchchild");
+  await runSearchChild();
+  process.exit(0);
+}
 const { CONFIG_PATH, DAEMON_LOG_PATH } = await import("./config");
 
 /** Flags that take a value; every other flag is a switch. */

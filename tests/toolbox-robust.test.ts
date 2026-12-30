@@ -7,8 +7,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "../src/toolbox/outputs";
-import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, setRegexPoolLimits, wildcard } from "../src/toolbox/saferegex";
-import { workerCounts } from "../src/memuse";
+import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, wildcard } from "../src/toolbox/saferegex";
+import { processCounts } from "../src/memuse";
 import { charsOf, rangesOf } from "../src/toolbox/regexchars";
 import { ServeService, looseRegex } from "../src/toolbox/serve";
 import { globRule } from "../src/toolbox/system/files";
@@ -299,6 +299,8 @@ describe("patterns agents write", () => {
   });
 
   test("one agent's slow search does not hold up another's: each has a queue of its own", async () => {
+    // Both helpers started first: this is about the queues, not how long a process takes to start.
+    await Promise.all([agentPattern("a", "", { lane: "session-warm-1" }), agentPattern("b", "", { lane: "session-warm-2" })].map((one) => one.test("ab")));
     const slow = agentPattern(".*y", "", { lane: "session-slow", ms: 5 });
     const going = failure(slow.find(longest));
     await Bun.sleep(50);
@@ -310,51 +312,45 @@ describe("patterns agents write", () => {
     expect(await failure(agentPattern(".*y", "", { lane: "session-other" }).test("y"))).toMatch(/took too long/);
   });
 
-  // A worker whose search ran out of time is not held for the other agents' searches: when one
-  // waits for a worker, the late one is ended and a fresh one started.
-  test("a search waiting for a worker gets a fresh one when the pool's are past their time", async () => {
-    const before = workerCounts().ended;
+  // A search that runs out of time stops its helper process at once, so no core is left busy with
+  // it, and the next search starts a new one.
+  test("a search that runs out of time stops its helper, and the next search starts a new one", async () => {
+    const before = { pool: regexPool(), helpers: processCounts() };
     const slowOnes = [agentPattern(".*q", "", { lane: "late-a", ms: 5 }), agentPattern(".*z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
     await Bun.sleep(1);
     const waiting = agentPattern("ready", "i", { lane: "late-c" }).test("READY");
     expect(await waiting).toBe(true);
     expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
-    expect(workerCounts().ended).toBeGreaterThan(before);
+    expect(regexPool().stopped).toBe(before.pool.stopped + 2);
+    expect(processCounts().stopped).toBe(before.helpers.stopped + 2);
+    expect(regexPool().running).toBeLessThanOrEqual(2);
   });
 
-  // Ending a worker does not stop its search, and costs its memory for good, so the pool ends at
-  // most a few, and only so many may still be running at once. Past that, a waiting search is
-  // refused after a while, and no new worker is started for it.
-  test("past the pool's limit on ended workers, a waiting search is refused and nothing more is ended", async () => {
-    const before = { pool: regexPool(), workers: workerCounts() };
-    const old = setRegexPoolLimits({ mostEnded: before.pool.ended, waitMs: 50 });
-    try {
-      const slowOnes = [agentPattern(".*k", "", { lane: "capped-a", ms: 5 }), agentPattern(".*j", "", { lane: "capped-b", ms: 5 })].map((one) => failure(one.find(longest)));
-      await Bun.sleep(1);
-      expect(await failure(agentPattern("ready", "i", { lane: "capped-c" }).test("READY"))).toMatch(/busy/);
-      expect(regexPool().ended).toBe(before.pool.ended);
-      expect(workerCounts().ended).toBe(before.workers.ended);
-      expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
-      // The same with room in all, but as many ended workers still running as are allowed.
-      setRegexPoolLimits({ mostEnded: 1000, mostEndedRunning: 0 });
-      const more = [agentPattern(".*m", "", { lane: "capped-d", ms: 5 }), agentPattern(".*n", "", { lane: "capped-e", ms: 5 })].map((one) => failure(one.find(longest)));
-      await Bun.sleep(1);
-      expect(await failure(agentPattern("ready", "i", { lane: "capped-f" }).test("READY"))).toMatch(/busy/);
-      expect(regexPool().ended).toBe(before.pool.ended);
-      await Promise.all(more);
-    } finally {
-      setRegexPoolLimits(old);
+  // The 17th review's probe, shortened: two agents send search after search that runs past its
+  // time (each a new pattern, given 50 ms on text that takes about half a second), while a third
+  // waits for "ready". Ended Workers used to keep running, and once a cap on them was reached, every other
+  // agent's wait failed as "busy" for as long as the searches ran. Now each is stopped at its
+  // deadline, and the third agent's waits all succeed.
+  test("searches that never end by themselves do not make another agent's waits fail", async () => {
+    const before = processCounts();
+    const attack = async (lane: string) => {
+      const said: string[] = [];
+      for (let n = 0; n < 4; n++) said.push(await failure(agentPattern(`.*${lane}${n}`, "", { lane, ms: 50 }).find(longest)));
+      return said;
+    };
+    const attackers = Promise.all([attack("attack-a"), attack("attack-b")]);
+    const waits: Promise<boolean>[] = [];
+    for (let n = 0; n < 6; n++) {
+      await Bun.sleep(150);
+      waits.push(agentPattern("ready", "i", { lane: "victim" }).test(`starting\nREADY ${n}`));
     }
-    // Once the late searches are done, the workers are free again.
-    expect(await agentPattern("ready", "i", { lane: "capped-g" }).test("READY")).toBe(true);
-  });
-
-  test("an ended worker counts as running until its search is over", async () => {
-    const until = Date.now() + 50_000;
-    while (regexPool().endedRunning > 0 && Date.now() < until) await Bun.sleep(50);
-    expect(regexPool().endedRunning).toBe(0);
-    expect(regexPool().ended).toBeGreaterThan(0);
-  });
+    expect(await Promise.all(waits)).toEqual(Array(6).fill(true));
+    expect((await attackers).flat().every((said) => /took too long/.test(said))).toBe(true);
+    // Every one of them was stopped, and at most the two helpers run now.
+    expect(processCounts().stopped - before.stopped).toBe(8);
+    expect(regexPool().running).toBeLessThanOrEqual(2);
+    expect(regexPool().waiting).toBe(0);
+  }, 120_000);
 
   test("only the end of a long output is searched, and lines are cut", async () => {
     const lines = Array.from({ length: 50_000 }, (_, n) => `line ${n}`);
