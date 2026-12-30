@@ -153,18 +153,28 @@ describe("the guarded file functions", () => {
     }
   });
 
-  // The guarded functions with the review's pairs, in a process of their own: none may end it.
+  // The guarded functions with the review's pairs, in a process of their own: none may end it. A
+  // relative program path with a folder part is looked up in the folder it starts in, which Bun
+  // ended on as well when the two passed 32,767 (17/2.4: 31,990 + sub\ + 900, 20,000 + 13,000).
   test.skipIf(process.platform !== "win32")("a long folder with a long name added no longer ends the process", () => {
     const at = JSON.stringify(join(SRC, "files.ts").replaceAll("\\", "/"));
     const code = `
       const f = await import(${at});
       const out = [];
+      const tried = (work) => { try { work(); return "ran"; } catch (e) { return e.code ?? "threw"; } };
       for (const [size, length] of [[31990, 900], [32000, 800], [20000, 13000], [31990, 5], [16000, 16000]]) {
         const env = { PATH: "C:\\\\" + "x".repeat(size - 3) };
         const name = "n".repeat(length);
-        const tried = (work) => { try { work(); return "ran"; } catch (e) { return e.code ?? "threw"; } };
         out.push([size, length, f.which(name, env), tried(() => f.spawnSync(name, [], { env })), tried(() => f.spawn(name, [], { env }).on("error", () => {}))].join(":"));
       }
+      for (const [size, length, slash] of [[31990, 900, "\\\\"], [20000, 13000, "\\\\"], [31990, 900, "/"], [32600, 104, "\\\\"]]) {
+        const cwd = "C:\\\\" + "x".repeat(size - 3);
+        const program = "sub" + slash + "n".repeat(length);
+        out.push(["cwd", size, length, f.which(program, { cwd }), tried(() => f.spawnSync(program, [], { cwd })), tried(() => f.spawn(program, [], { cwd }).on("error", () => {}))].join(":"));
+      }
+      // A short one is still started, and fails only as a missing program does.
+      const short = f.spawnSync("sub\\\\missing.exe", [], { cwd: ${JSON.stringify(tmpdir())} });
+      out.push("short:" + (short.error?.code ?? short.status));
       console.log(out.join(" "));
       console.log("survived");
     `;
@@ -172,6 +182,7 @@ describe("the guarded file functions", () => {
     const said = child.stdout.toString();
     expect(said).toContain("survived");
     expect(said).toContain("31990:900::ENAMETOOLONG:ENAMETOOLONG 32000:800::ENAMETOOLONG:ENAMETOOLONG 20000:13000::ENAMETOOLONG:ENAMETOOLONG");
+    expect(said).toContain("cwd:31990:900::ENAMETOOLONG:ENAMETOOLONG cwd:20000:13000::ENAMETOOLONG:ENAMETOOLONG cwd:31990:900::ENAMETOOLONG:ENAMETOOLONG cwd:32600:104::ENAMETOOLONG:ENAMETOOLONG short:ENOENT");
   });
 
   // The same in a process of its own, where each of these used to end Bun; and a folder more than

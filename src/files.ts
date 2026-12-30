@@ -84,9 +84,21 @@ export function copyFileSync(from: fs.PathLike, to: fs.PathLike, mode?: number):
   fs.copyFileSync(from, to, mode);
 }
 
+/**
+ * Whether a program's path still fits once Bun puts the folder it starts in before it: a relative
+ * path with a folder part (sub\tool.exe) is looked up there, and Bun 1.3.14 ends the process when
+ * that folder, a "\" and the path pass 32,767 characters (31,990 + 900 did, and 20,000 + 13,000).
+ * A bare name is looked up in PATH instead (searchPathFits), and an absolute path stands alone.
+ */
+function fitsInFolder(command: string, cwd: unknown): boolean {
+  if (bare(command) || isAbsolute(command)) return true;
+  const folder = typeof cwd === "string" ? cwd : cwd instanceof URL ? cwd.href : process.cwd();
+  return folder.length + 1 + command.length <= LONGEST_PATH;
+}
+
 /** Bun.which; null for a program's name (or a folder to look in) longer than any file can have. */
 export function which(command: string, options?: { PATH?: string; cwd?: string }): string | null {
-  if (!programName(command) || (options?.cwd?.length ?? 0) > LONGEST_PATH) return null;
+  if (!programName(command) || (options?.cwd?.length ?? 0) > LONGEST_PATH || !fitsInFolder(command, options?.cwd)) return null;
   // Without a PATH given, Bun.which reads the process's own.
   if (!searchPathFits(options?.PATH ?? process.env.PATH, bare(command) ? command : "")) return null;
   return options ? Bun.which(command, options) : Bun.which(command);
@@ -119,14 +131,15 @@ function pathsOf(env: NodeJS.ProcessEnv | Record<string, string | undefined>): (
 
 /**
  * Throws ENAMETOOLONG for a start child_process would end Bun in: a program's name longer than
- * any file can have, or a bare name looked up in a PATH that does not fit. Through a shell, the
- * program is the shell, which Bun finds without the PATH, and the command line is an argument.
+ * any file can have, a relative path that does not fit with the folder it starts in, or a bare name
+ * looked up in a PATH that does not fit. Through a shell, the program is the shell, which Bun finds
+ * without the PATH, and the command line is an argument.
  */
 function refuseStart(command: unknown, rest: unknown[]): void {
   const options = rest.find((one) => one !== null && typeof one === "object" && !Array.isArray(one)) as childProcess.SpawnOptions | undefined;
   if (options?.shell) return;
   if (typeof command !== "string") return;
-  if (tooLong(command) || (bare(command) && command.length > LONGEST_NAME)) throw nameTooLong("spawn");
+  if (tooLong(command) || (bare(command) && command.length > LONGEST_NAME) || !fitsInFolder(command, options?.cwd)) throw nameTooLong("spawn");
   if (bare(command) && !pathsOf(options?.env ?? process.env).every((PATH) => searchPathFits(PATH, command))) throw nameTooLong("spawn");
 }
 

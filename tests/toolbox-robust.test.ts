@@ -7,8 +7,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "../src/toolbox/outputs";
-import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, setRegexPoolLimits, wildcard } from "../src/toolbox/saferegex";
-import { workerCounts } from "../src/memuse";
+import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, wildcard } from "../src/toolbox/saferegex";
+import { processCounts } from "../src/memuse";
+import { charsOf, rangesOf } from "../src/toolbox/regexchars";
 import { ServeService, looseRegex } from "../src/toolbox/serve";
 import { globRule } from "../src/toolbox/system/files";
 
@@ -99,6 +100,108 @@ describe("patterns agents write", () => {
     }
   });
 
+  // Under i a negated class also leaves out what folds into it: [^\0-Ⓩ] leaves out ⓐ-ⓩ, whose
+  // capitals are in the range, so its run starts at U+24EA. The sample of characters missed that
+  // edge, and these were taken; the three-repeat one runs for hours on a line of "─".
+  test("repeats that share characters only past an edge made by case folding are refused", () => {
+    const risky: [string, string][] = [
+      ["[^\\0-\\u24cf]*[^\\0-@B-`b-\\u24cf\\u2c30-\\uffff]*!", "i"],
+      ["[^\\0-\\u24cf]*[^\\0-@B-`b-\\u24cf\\u2c30-\\uffff]*[^\\0-AC-ac-\\u24cf\\u2c30-\\uffff]*!", "i"],
+      ["[^\\0-\\u24cf]+[^\\0-@B-`b-\\u24cf\\u2c30-\\uffff]+!", "i"],
+      ["(?i:[^\\0-\\u24cf])*(?i:[^\\0-@B-`b-\\u24cf\\u2c30-\\uffff])*!", ""],
+      ["[^\\0-\\u24cf]*(?i:[^\\0-@B-`b-\\u24cf\\u2c30-\\uffff])*!", "i"],
+      // The same around other letters with a case: Roman numerals, fullwidth Latin, Cyrillic, Greek.
+      ["[^\\0-\\u216f]*[^\\0-\\u216f\\u2190-\\uffff]*!", "i"],
+      ["[^\\0-\\uff3a]*[^\\0-\\uff40\\uff60-\\uffff]*!", "i"],
+      ["[^\\0-\\u042f]*[^\\0-\\u03ff\\u0410-\\u042f\\u0480-\\uffff]*!", "i"],
+      ["[^\\0-\\u03a9]*[^\\0-\\u03a9\\u03d0-\\uffff]*!", "i"],
+    ];
+    for (const [pattern, flags] of risky) {
+      expect([pattern, flags, riskyPattern(pattern, flags)]).toEqual([pattern, flags, expect.stringContaining("same text")]);
+      expect(() => agentRegex(pattern, flags)).toThrow(/refused/);
+    }
+    // Without i the folding leaves nothing out, and these share nothing.
+    expect(riskyPattern("[^\\0-\\u24cf]*[\\u24b6-\\u24cf]*!", "")).toBeUndefined();
+    expect(riskyPattern("[^\\0-\\u24cf]*[\\u24b6-\\u24cf]*!", "i")).toBeUndefined();
+  });
+
+  // With u, the escapes of a surrogate pair are one character, U+1F600, and a repeat after them
+  // repeats all of it; they were read as two, so the repeat seemed apart from [\u{1F600}]*. Without
+  // u a pair is two characters, and a repeat after it repeats the second half only.
+  test("a character past FFFF is read as JavaScript reads it, with and without u", () => {
+    expect(riskyPattern("\\uD83D\\uDE00*[\\u{1F600}]*x", "u")).toMatch(/same text/);
+    expect(riskyPattern("😀*[\\u{1F600}]*x", "u")).toMatch(/same text/);
+    expect(riskyPattern(".*.*😀*", "")).toMatch(/same text/);
+    expect(riskyPattern("😀+[\\uDE00]+x", "")).toMatch(/same text/);
+    expect(riskyPattern("😀+[\\uDE00]+x", "u")).toBeUndefined();
+    expect(riskyPattern("\\uD83D\\uDE00+[a]*x", "u")).toBeUndefined();
+  });
+
+  // Each piece's characters, against JavaScript's own answer for every one of the 65,536 units, as
+  // the agents' patterns run (without u): letters, escapes, classes and the dot, with and without i.
+  test("the characters each piece matches are exactly those JavaScript matches", () => {
+    let seed = 29;
+    const random = (below: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % below);
+    const hex = (n: number) => `\\u${n.toString(16).padStart(4, "0")}`;
+    const near = [0x41, 0x7a, 0x3000, 0x1680, 0x0400, 0x0130, 0x0131, 0x017f, 0x212a, 0x24b6, 0x24d0, 0x2c00, 0x03c2, 0x1fbe, 0x0390, 0xfb05, 0xff21, 0xab70, 0x13a0, 0xdf, 0x1e9e, 0xd800, 0xfeff];
+    const escapes = ["\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\t", "\\cA", "\\x41", "\\012", "\\0", "\\b", "\\-", "\\]", "\\c_", "\\c1", "\\8", "\\u"];
+    const one = () => (random(4) ? escapes[random(escapes.length)]! : hex(random(3) ? Math.max(0, near[random(near.length)]! - 2 + random(5)) : random(0x10000)));
+    const somePiece = (): string => {
+      if (random(8) === 0) return ".";
+      if (random(4) === 0) return random(2) ? hex(Math.max(0, near[random(near.length)]! - 2 + random(5))) : ["\\d", "\\W", "\\s", "\\x41", "\\cZ"][random(5)]!;
+      const parts = Array.from({ length: 1 + random(3) }, () => {
+        const from = one();
+        if (!from.startsWith("\\u") || from.length !== 6 || random(2)) return from;
+        return `${from}-${hex(Math.min(0xffff, parseInt(from.slice(2), 16) + random(random(3) ? 6 : 900)))}`;
+      });
+      return `[${random(3) ? "" : "^"}${parts.join("")}]`;
+    };
+    const units = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code));
+    let tried = 0;
+    for (let round = 0; round < 70; round++) {
+      const piece = somePiece();
+      for (const flags of piece === "." ? ["", "s"] : ["", "i"]) {
+        let regex: RegExp;
+        try {
+          regex = new RegExp(`^(?:${piece})$`, flags);
+        } catch {
+          continue;
+        }
+        tried++;
+        const pairs: number[] = [];
+        for (let code = 0; code <= 0xffff; code++) if (regex.test(units[code]!)) pairs.push(code, code);
+        expect([piece, flags, charsOf(piece, flags)]).toEqual([piece, flags, rangesOf(pairs)]);
+      }
+    }
+    expect(tried).toBeGreaterThan(100);
+  });
+
+  // The check runs on the daemon's one thread when a tool call starts: deep nesting used to take a
+  // second there, as every group's characters were worked out again for each group around it. It is
+  // measured twice when slow, so that a busy computer does not fail it.
+  test("the check takes milliseconds, deep nesting and long patterns included", () => {
+    riskyPattern("ready", "i");
+    const patterns: [string, string][] = [
+      [`${"(|".repeat(166)}${")".repeat(166)}`, "i"],
+      [`${"(a|".repeat(124)}${")".repeat(124)}`, "i"],
+      [`${"(a|".repeat(100)}${")x".repeat(100)}`, "i"],
+      [`${"(|".repeat(166)}${")".repeat(166)}`, ""],
+      ["\\[\\d{2}:\\d{2}:\\d{2}\\] (?:INFO|WARN|ERROR) [a-z]+=\\d+ ".repeat(9).slice(0, 498), "i"],
+      [Array.from({ length: 40 }, (_, n) => `ready${n}`).join("|").slice(0, 490), "i"],
+      [`${"[^\\0-\\u24cf]x".repeat(38)}!`, "i"],
+    ];
+    for (const [pattern, flags] of patterns) {
+      const time = () => {
+        const started = performance.now();
+        riskyPattern(pattern, flags);
+        return performance.now() - started;
+      };
+      let ms = time();
+      if (ms >= 100) ms = time();
+      expect([pattern.slice(0, 30), ms < 100]).toEqual([pattern.slice(0, 30), true]);
+    }
+  });
+
   // The sets two classes match, tried for every character of the plane against what the checker
   // says: two repeats that share one character must be refused, and two that share none taken.
   test("whether two classes share a character is judged as the whole plane says", () => {
@@ -107,15 +210,16 @@ describe("patterns agents write", () => {
     const hex = (n: number) => `\\u${n.toString(16).padStart(4, "0")}`;
     const someClass = (): string => {
       const ranges = Array.from({ length: 1 + random(3) }, () => {
-        // Mostly near the characters that are spaces, cased or wide, sometimes anywhere.
-        const near = [0x3000, 0x1680, 0x2000, 0x0400, 0x0100, 0x4e00, 0xfeff, 0xd800, 0x10a0, 0x1e00][random(10)]!;
+        // Mostly near the characters that are spaces, cased (and what case folding takes out of a
+        // negated class next to them) or wide, sometimes anywhere.
+        const near = [0x3000, 0x1680, 0x2000, 0x0400, 0x0100, 0x4e00, 0xfeff, 0xd800, 0x10a0, 0x1e00, 0x24b6, 0x24d0, 0x24ea, 0x2c00, 0x2c30, 0xff21, 0xff41, 0x017f, 0x212a][random(19)]!;
         const lo = random(4) ? Math.max(0, near - 40 + random(80)) : random(0x10000);
         return [lo, Math.min(0xffff, lo + random(random(4) ? 4 : 600))];
       });
-      return `[${random(6) ? "" : "^"}${ranges.map(([lo, hi]) => `${hex(lo!)}-${hex(hi!)}`).join("")}${random(6) ? "" : "\\s"}]`;
+      return `[${random(3) ? "" : "^"}${ranges.map(([lo, hi]) => `${hex(lo!)}-${hex(hi!)}`).join("")}${random(6) ? "" : "\\s"}]`;
     };
     let shared = 0;
-    const rounds = 80;
+    const rounds = 160;
     for (let round = 0; round < rounds; round++) {
       const [a, b] = [someClass(), someClass()];
       const flags = random(2) ? "i" : "";
@@ -195,6 +299,8 @@ describe("patterns agents write", () => {
   });
 
   test("one agent's slow search does not hold up another's: each has a queue of its own", async () => {
+    // Both helpers started first: this is about the queues, not how long a process takes to start.
+    await Promise.all([agentPattern("a", "", { lane: "session-warm-1" }), agentPattern("b", "", { lane: "session-warm-2" })].map((one) => one.test("ab")));
     const slow = agentPattern(".*y", "", { lane: "session-slow", ms: 5 });
     const going = failure(slow.find(longest));
     await Bun.sleep(50);
@@ -206,51 +312,45 @@ describe("patterns agents write", () => {
     expect(await failure(agentPattern(".*y", "", { lane: "session-other" }).test("y"))).toMatch(/took too long/);
   });
 
-  // A worker whose search ran out of time is not held for the other agents' searches: when one
-  // waits for a worker, the late one is ended and a fresh one started.
-  test("a search waiting for a worker gets a fresh one when the pool's are past their time", async () => {
-    const before = workerCounts().ended;
+  // A search that runs out of time stops its helper process at once, so no core is left busy with
+  // it, and the next search starts a new one.
+  test("a search that runs out of time stops its helper, and the next search starts a new one", async () => {
+    const before = { pool: regexPool(), helpers: processCounts() };
     const slowOnes = [agentPattern(".*q", "", { lane: "late-a", ms: 5 }), agentPattern(".*z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
     await Bun.sleep(1);
     const waiting = agentPattern("ready", "i", { lane: "late-c" }).test("READY");
     expect(await waiting).toBe(true);
     expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
-    expect(workerCounts().ended).toBeGreaterThan(before);
+    expect(regexPool().stopped).toBe(before.pool.stopped + 2);
+    expect(processCounts().stopped).toBe(before.helpers.stopped + 2);
+    expect(regexPool().running).toBeLessThanOrEqual(2);
   });
 
-  // Ending a worker does not stop its search, and costs its memory for good, so the pool ends at
-  // most a few, and only so many may still be running at once. Past that, a waiting search is
-  // refused after a while, and no new worker is started for it.
-  test("past the pool's limit on ended workers, a waiting search is refused and nothing more is ended", async () => {
-    const before = { pool: regexPool(), workers: workerCounts() };
-    const old = setRegexPoolLimits({ mostEnded: before.pool.ended, waitMs: 50 });
-    try {
-      const slowOnes = [agentPattern(".*k", "", { lane: "capped-a", ms: 5 }), agentPattern(".*j", "", { lane: "capped-b", ms: 5 })].map((one) => failure(one.find(longest)));
-      await Bun.sleep(1);
-      expect(await failure(agentPattern("ready", "i", { lane: "capped-c" }).test("READY"))).toMatch(/busy/);
-      expect(regexPool().ended).toBe(before.pool.ended);
-      expect(workerCounts().ended).toBe(before.workers.ended);
-      expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
-      // The same with room in all, but as many ended workers still running as are allowed.
-      setRegexPoolLimits({ mostEnded: 1000, mostEndedRunning: 0 });
-      const more = [agentPattern(".*m", "", { lane: "capped-d", ms: 5 }), agentPattern(".*n", "", { lane: "capped-e", ms: 5 })].map((one) => failure(one.find(longest)));
-      await Bun.sleep(1);
-      expect(await failure(agentPattern("ready", "i", { lane: "capped-f" }).test("READY"))).toMatch(/busy/);
-      expect(regexPool().ended).toBe(before.pool.ended);
-      await Promise.all(more);
-    } finally {
-      setRegexPoolLimits(old);
+  // The 17th review's probe, shortened: two agents send search after search that runs past its
+  // time (each a new pattern, given 50 ms on text that takes about half a second), while a third
+  // waits for "ready". Ended Workers used to keep running, and once a cap on them was reached, every other
+  // agent's wait failed as "busy" for as long as the searches ran. Now each is stopped at its
+  // deadline, and the third agent's waits all succeed.
+  test("searches that never end by themselves do not make another agent's waits fail", async () => {
+    const before = processCounts();
+    const attack = async (lane: string) => {
+      const said: string[] = [];
+      for (let n = 0; n < 4; n++) said.push(await failure(agentPattern(`.*${lane}${n}`, "", { lane, ms: 50 }).find(longest)));
+      return said;
+    };
+    const attackers = Promise.all([attack("attack-a"), attack("attack-b")]);
+    const waits: Promise<boolean>[] = [];
+    for (let n = 0; n < 6; n++) {
+      await Bun.sleep(150);
+      waits.push(agentPattern("ready", "i", { lane: "victim" }).test(`starting\nREADY ${n}`));
     }
-    // Once the late searches are done, the workers are free again.
-    expect(await agentPattern("ready", "i", { lane: "capped-g" }).test("READY")).toBe(true);
-  });
-
-  test("an ended worker counts as running until its search is over", async () => {
-    const until = Date.now() + 50_000;
-    while (regexPool().endedRunning > 0 && Date.now() < until) await Bun.sleep(50);
-    expect(regexPool().endedRunning).toBe(0);
-    expect(regexPool().ended).toBeGreaterThan(0);
-  });
+    expect(await Promise.all(waits)).toEqual(Array(6).fill(true));
+    expect((await attackers).flat().every((said) => /took too long/.test(said))).toBe(true);
+    // Every one of them was stopped, and at most the two helpers run now.
+    expect(processCounts().stopped - before.stopped).toBe(8);
+    expect(regexPool().running).toBeLessThanOrEqual(2);
+    expect(regexPool().waiting).toBe(0);
+  }, 120_000);
 
   test("only the end of a long output is searched, and lines are cut", async () => {
     const lines = Array.from({ length: 50_000 }, (_, n) => `line ${n}`);
