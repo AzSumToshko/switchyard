@@ -128,7 +128,7 @@ export const spawnSync = ((command: string, ...rest: unknown[]) => {
 
 /**
  * fs.watch on a folder, with its end taken care of. On Windows, Bun's watcher of a folder that is
- * deleted (or renamed) gives no "error": it repeats one event without end, hundreds a second, each
+ * deleted gives no "error": it repeats one event without end, hundreds a second, each
  * naming the folder's own absolute path where a change inside it names a relative one. Such an
  * event, or an error, closes the watcher and calls `ended` once (with the error, if there was one);
  * `changed` hears every other event, with the file's name relative to the folder ("" when none is
