@@ -14,6 +14,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync } from "./files";
+import { localPath } from "./ide/netlink";
 
 /**
  * Commands that never pass a file of the working tree through its filters: they read commits and
@@ -165,9 +166,12 @@ export function configKey(cwd: string, env: Record<string, string | undefined>):
   };
   /** A git folder's own config files, and those of the folder it shares its settings with. */
   const gitFolder = (dir: string): boolean => {
+    // A git folder that a .git file or a commondir file names on another computer is not read:
+    // reading it makes Windows sign in there (localPath). The key is then not known.
+    if (!localPath(dir)) return false;
     if (!add(join(dir, "config")) || !add(join(dir, "config.worktree")) || !add(join(dir, "commondir"))) return false;
     const common = textOf(join(dir, "commondir"))?.trim();
-    return !common || common === "\0folder" || (add(join(resolve(dir, common), "config")) && add(join(resolve(dir, common), "config.worktree")));
+    return !common || common === "\0folder" || (localPath(resolve(dir, common)) && add(join(resolve(dir, common), "config")) && add(join(resolve(dir, common), "config.worktree")));
   };
   // A git folder named in the environment is read instead of the one found from cwd, and a shared
   // one beside it; GIT_CONFIG names the file git config reads. Their text is in the key, not only

@@ -11,6 +11,7 @@ import { wildcard } from "../saferegex";
 import { ago, bytes, clamp, count, limited, stamp, table } from "./format";
 import { cli, list, program, type Shell } from "./ps";
 import { existsSync } from "../../files";
+import { localPath } from "../../ide/netlink";
 
 export interface SearchArgs {
   name?: string;
@@ -180,6 +181,8 @@ const GET_EVERYTHING = 'Everything would search whole disks in an instant; the u
 export async function fileSearch(shell: Shell, caller: Caller, args: SearchArgs): Promise<ToolResult> {
   const base = caller.cwd ?? caller.roots[0];
   const folder = args.folder ? (isAbsolute(args.folder) || /^~/.test(args.folder) || base ? resolve(args.folder.startsWith("~") ? join(homedir(), args.folder.slice(1)) : isAbsolute(args.folder) ? args.folder : join(base!, args.folder)) : undefined) : undefined;
+  // A folder on another computer is not looked at: looking makes Windows sign in there (localPath).
+  if (folder && !localPath(folder)) throw new ToolError(`${folder.slice(0, 300)} is not a folder on this computer's drives.`);
   if (args.folder && (!folder || !existsSync(folder))) throw new ToolError(`There is no folder ${folder ?? args.folder}.`);
   const query: Query = {
     name: args.name?.trim() || undefined, exts: (args.ext ?? "").split(/[\s,;]+/).filter(Boolean).map((ext) => `.${ext.replace(/^\*?\./, "").toLowerCase()}`), folder, content: args.content?.trim() || undefined,

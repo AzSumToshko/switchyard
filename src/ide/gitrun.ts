@@ -23,6 +23,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { commandOf, guardedEnv } from "../gitguard";
+import { localPath } from "./netlink";
 import { commandLines, deleteUnlessOpen, descendants, killTree, listProcesses, processCwd, processStartTime } from "../procs";
 import { NotTrustedError, type Trust } from "./trust";
 import { IdeError, within, type Workspace } from "./workspace";
@@ -50,7 +51,12 @@ export function gitDirOf(cwd: string): string | undefined {
       if (facts?.isDirectory()) return dot;
       if (facts?.isFile()) {
         const named = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, "utf8"))?.[1];
-        if (named) return isAbsolute(named) ? named : resolve(at, named);
+        // The file is the repository's own text: a git folder it names on another computer is not
+        // taken, since looking there makes Windows sign in (localPath).
+        if (named) {
+          const dir = isAbsolute(named) ? named : resolve(at, named);
+          return localPath(dir) ? dir : undefined;
+        }
       }
     } catch {
       // not readable: look further up
@@ -63,7 +69,7 @@ export function gitDirOf(cwd: string): string | undefined {
 export function commonDirOf(gitDir: string): string {
   try {
     const named = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-    if (named) return resolve(gitDir, named);
+    if (named && localPath(resolve(gitDir, named))) return resolve(gitDir, named);
   } catch {
     // not a linked worktree
   }

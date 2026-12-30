@@ -13,6 +13,7 @@ import { agentPattern, type AgentPattern } from "./saferegex";
 import { programLine } from "./scopes";
 import { judged } from "./tooldef";
 import { existsSync } from "../files";
+import { localPath } from "../ide/netlink";
 
 const MAX_LINES = 2000;
 const MAX_PER_CALLER = 8;
@@ -93,6 +94,9 @@ export function folderFor(caller: Caller, given?: string): string {
   const base = caller.cwd ?? caller.roots[0];
   if (!base && !(given && isAbsolute(given))) throw new ToolError("Say which folder to run it in (cwd, an absolute path): Switchyard does not know which project you are in.");
   const cwd = given ? resolve(isAbsolute(given) ? given : join(base!, given)) : resolve(base!);
+  // A folder on another computer is refused before it is looked at: looking makes Windows sign in
+  // there, and nothing runs in such a folder anyway (localPath).
+  if (!localPath(cwd)) throw new ToolError(`${cwd.slice(0, 300)} is not a folder on this computer's drives.`);
   if (!existsSync(cwd)) throw new ToolError(`There is no folder ${cwd}.`);
   return cwd;
 }

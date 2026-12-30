@@ -1,16 +1,24 @@
-// Very long paths. On Windows, Bun ends the whole process (past any catch) when some of its file
-// functions are handed a path of tens of thousands of characters; src/files.ts holds the guarded
-// ones, and every file of src/ uses those.
+// Very long paths, and paths from untrusted text that name another computer. On Windows, Bun ends
+// the whole process (past any catch) when some of its file functions are handed a path of tens of
+// thousands of characters; src/files.ts holds the guarded ones, and every file of src/ uses those.
+// A path that names a share makes Windows sign in to that computer: where the path is anyone's
+// text, it is refused before the file system is asked. Host names end in .invalid, which never
+// resolves, so no computer is contacted even if a check were missing.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { access, accessSync, copyFileSync, exists, existsSync, LONGEST_PATH, programName, rmSync, which } from "../src/files";
-import { localFolder } from "../src/roots";
+import { localPath } from "../src/ide/netlink";
+import { localFolder, projectRoot } from "../src/roots";
+import { folderFor } from "../src/toolbox/serve";
+import { fileSearch } from "../src/toolbox/system/files";
 
 const SRC = resolve(import.meta.dir, "..", "src");
 const LONG = `${tmpdir()}\\missing\\${"x".repeat(60_000)}`;
+const SHARE = "\\\\nohost.invalid\\share";
+const caller = (cwd: string) => ({ key: "test", label: "test", cwd, roots: [cwd] });
 
 describe("the guarded file functions", () => {
   test("a path longer than any file can have is answered without the file system", async () => {
@@ -20,7 +28,6 @@ describe("the guarded file functions", () => {
     expect(await exists(LONG)).toBe(false);
     expect(which(LONG)).toBeNull();
     expect(programName(LONG)).toBe(false);
-    expect(localFolder(LONG)).toBe(false);
     for (const call of [() => accessSync(LONG), () => rmSync(LONG, { force: true }), () => copyFileSync(join(TEST_HOME, "a"), LONG), () => copyFileSync(LONG, join(TEST_HOME, "a"))]) {
       expect(call).toThrow(expect.objectContaining({ code: "ENAMETOOLONG" }));
     }
@@ -73,6 +80,34 @@ describe("the guarded file functions", () => {
     expect(said).toContain("survived");
     expect(child.exitCode).toBe(0);
     expect(said).toContain("existsSync=false accessSync!ENAMETOOLONG access!ENAMETOOLONG exists=false rmSync!ENAMETOOLONG copyFileSync!ENAMETOOLONG which=null stackRows=[true,true] localFolder=false");
+  });
+});
+
+describe("paths from untrusted text", () => {
+  test("only a plain path on this computer's drives, and not too long, is taken", () => {
+    for (const path of [`${SHARE}\\a`, "//nohost.invalid/share/a", "\\/nohost.invalid/share/a", "\\\\?\\UNC\\nohost.invalid\\share\\a", "\\\\.\\pipe\\a", "\\??\\UNC\\nohost.invalid\\a", "\\\\?\\C:\\a", "\\a", "a", LONG]) {
+      expect(localPath(path)).toBe(false);
+    }
+    expect(localPath(`C:\\${"x".repeat(1100)}`, 1024)).toBe(false);
+    expect(localPath(tmpdir())).toBe(true);
+    expect(localFolder(LONG)).toBe(false);
+    expect(localFolder(tmpdir())).toBe(true);
+  });
+  test("a folder a tool is asked to run or search in is refused when it is on another computer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "files-"));
+    expect(() => folderFor(caller(dir), `${SHARE}\\app`)).toThrow("not a folder on this computer's drives");
+    expect(() => folderFor(caller(dir), "//nohost.invalid/share/app")).toThrow("not a folder on this computer's drives");
+    expect(() => folderFor(caller(dir), LONG)).toThrow("not a folder on this computer's drives");
+    expect(folderFor(caller(dir), ".")).toBe(dir);
+    // Refused before the search starts, so no search program is needed.
+    expect(fileSearch({} as never, caller(dir), { folder: `${SHARE}\\docs` })).rejects.toThrow("not a folder on this computer's drives");
+  });
+  test("a .git file that names a git folder on another computer is not followed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "files-"));
+    const copy = join(dir, "copy");
+    mkdirSync(copy);
+    writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
+    expect(projectRoot(copy).toLowerCase()).toBe(resolve(copy).toLowerCase());
   });
 });
 

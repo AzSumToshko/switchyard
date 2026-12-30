@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, LONGEST_PATH } from "./files";
+import { localPath } from "./ide/netlink";
 
 /**
  * Whether a folder a request names is on a drive of this computer (C:\code, D:/work), told by its
@@ -96,6 +97,9 @@ function linkedMain(dir: string, marker: string): string | undefined {
   const target = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
   if (!target) return undefined;
   const admin = resolve(dir, target);
+  // The file is the folder's own text: a place on another computer that it names is not looked
+  // at, since looking makes Windows sign in there (localPath).
+  if (!localPath(admin)) return undefined;
   const main = admin.replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "");
   if (main === admin || !existsSync(main)) return undefined;
   try {
