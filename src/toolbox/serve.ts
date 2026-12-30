@@ -9,7 +9,7 @@ import { detach } from "../memuse";
 import { guardTree, type ProcessTree } from "../procguard";
 import type { Wait } from "../waits";
 import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outputs";
-import { agentPattern, type AgentPattern } from "./saferegex";
+import { MAX_LINE, MAX_SUBJECT, agentPattern, type AgentPattern } from "./saferegex";
 import { programLine } from "./scopes";
 import { judged } from "./tooldef";
 import { existsSync } from "../files";
@@ -193,10 +193,16 @@ export async function pickMatching(out: Launched, options: { since?: number; con
   const want = Math.min(Math.max(options.count ?? 40, 1), 400);
   let rows = pickLines(out, { since: options.since, count: MAX_LINES });
   const found: { n: number; text: string }[] = [];
-  // One search finds the newest line that matches; the next goes on before it.
+  // One search finds the newest line that matches; the next goes on before it. Each reads only as
+  // many of the newest lines as one search may (MAX_SUBJECT), so none of them is left out.
   while (rows.length && found.length < want) {
-    const hit = await rule.find(rows.map((row) => row.text).reverse());
-    if (!hit) break;
+    let take = 0;
+    for (let size = 0; take < rows.length && (take === 0 || size + Math.min(rows[rows.length - 1 - take]!.text.length, MAX_LINE) < MAX_SUBJECT); take++) size += Math.min(rows[rows.length - 1 - take]!.text.length, MAX_LINE) + 1;
+    const hit = await rule.find(rows.slice(-take).map((row) => row.text).reverse());
+    if (!hit) {
+      rows = rows.slice(0, rows.length - take);
+      continue;
+    }
     const at = rows.length - 1 - hit.index;
     found.unshift(rows[at]!);
     rows = rows.slice(0, at);

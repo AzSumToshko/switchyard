@@ -404,13 +404,14 @@ export class TerminalService {
       const ended = term.state !== "running";
       if (pattern && (ended || term.pty.lastData !== looked || Date.now() - term.sentAt < 1200)) {
         looked = term.pty.lastData;
-        // The end of a long screen is searched, in a worker that is stopped when it takes too long.
+        // The end of a long screen is searched line by line, so a search never reads more than
+        // MAX_LINE of a line, in a worker, and a search that takes too long is answered as such.
         const whole = this.answer(term) ?? "";
-        const text = whole.length > MAX_SUBJECT ? whole.slice(-MAX_SUBJECT) : whole;
-        const match = await pattern.find([text]);
+        const lines = (whole.length > MAX_SUBJECT ? whole.slice(-MAX_SUBJECT) : whole).split("\n");
+        const match = await pattern.find(lines);
         if (match) {
           // The whole line, as it may have been shown already and then is not among what is new.
-          const line = text.slice(text.lastIndexOf("\n", match.at - 1) + 1, text.indexOf("\n", match.at + match.text.length) >>> 0).trim();
+          const line = (lines[match.index] ?? "").trim();
           outcome = `Found /${args.for}/ after ${took()}${line ? `: ${line.slice(0, 300)}` : ""}\n`;
           // The next wait is for something that comes after this.
           term.waitMark = term.screen.mark(term.waitMark);
