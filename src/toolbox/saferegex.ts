@@ -2,6 +2,7 @@
 // a line of a few dozen characters, and the daemon's one thread would wait with it: every agent and
 // the app would stop. So the shapes that backtrack without end are refused before they run, and the
 // text a pattern runs on is kept short. A wildcard (*.ts) is matched without a regular expression.
+import { KeptWorker, WorkerStopped } from "../memuse";
 import { ToolError } from "./outputs";
 
 /** The longest pattern taken from an agent. */
@@ -104,9 +105,9 @@ export const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g,
 export const MATCH_MS = 1500;
 
 /**
- * The searches run in a worker of their own, so a pattern that slipped past the shape check (.*.*x
- * on a long line takes minutes) is stopped after MATCH_MS instead of stopping the daemon. The
- * worker's code is a string, which also works inside the one compiled executable.
+ * The searches run in a worker, so a pattern that slipped past the shape check (.*.*x on a long
+ * line takes minutes) is stopped after MATCH_MS instead of stopping the daemon. The worker's code
+ * is a string, which also works inside the one compiled executable.
  */
 const WORKER_CODE = `self.onmessage = (event) => {
   const { id, source, flags, texts } = event.data;
@@ -120,7 +121,8 @@ const WORKER_CODE = `self.onmessage = (event) => {
   } catch (err) {
     postMessage({ id, error: String((err && err.message) || err) });
   }
-};`;
+};
+postMessage({ ready: true });`;
 
 export interface Found {
   /** Which of the texts matched. */
@@ -134,23 +136,37 @@ export interface Found {
 const slow = new Set<string>();
 let workerUrl: string | undefined;
 
+/**
+ * The workers every lane shares. Bun does not give back a worker's memory when it ends
+ * (src/memuse.ts), so there are two for the whole daemon rather than one per agent: two, so that
+ * one agent's slow search does not hold up another's. Each runs one search at a time, so a
+ * search's time is its own. A worker is ended only when a search in it runs out of time, and the
+ * next search starts its replacement. The second is started only when two searches meet.
+ */
+const POOL = 2;
+const idle: KeptWorker[] = Array.from({ length: POOL }, () => new KeptWorker(() => (workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" })))));
+const waitingForWorker: ((worker: KeptWorker) => void)[] = [];
+
+/** A worker of the pool for one search: a free one, the last used first, or the first one freed. */
+function takeWorker(): Promise<KeptWorker> {
+  const free = idle.pop();
+  return free ? Promise.resolve(free) : new Promise((done) => waitingForWorker.push(done));
+}
+
+function giveBack(worker: KeptWorker): void {
+  const next = waitingForWorker.shift();
+  if (next) next(worker);
+  else idle.push(worker);
+}
+
+/** One lane's searches, one at a time, in whichever worker of the pool is free. */
 class Matcher {
-  private worker: Worker | undefined;
   private queue: Promise<unknown> = Promise.resolve();
-  private seq = 0;
-  /** When it was last given work, to close the least used when there are too many. */
+  /** When it was last given work, to forget the least used when there are too many. */
   used = Date.now();
   /** Searches given and not yet done. */
   busy = 0;
   readonly slow = slow;
-
-  private start(): Worker {
-    workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" }));
-    const worker = new Worker(workerUrl);
-    // A worker waiting for work does not keep the daemon (or a test) alive.
-    (worker as unknown as { unref?: () => void }).unref?.();
-    return worker;
-  }
 
   /** The first of `texts` the pattern matches, one search at a time. */
   find(source: string, flags: string, texts: string[], ms = MATCH_MS): Promise<Found | undefined> {
@@ -161,62 +177,48 @@ class Matcher {
     return run;
   }
 
-  close(): void {
-    this.worker?.terminate();
-    this.worker = undefined;
-  }
-
-  private once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
-    if (this.slow.has(`${flags}/${source}`)) return Promise.reject(new ToolError(slowSaid(source)));
-    if (!texts.length) return Promise.resolve(undefined);
-    const worker = (this.worker ??= this.start());
-    const id = ++this.seq;
-    return new Promise((done, fail) => {
-      const timer = setTimeout(() => {
-        // The only way to stop a search that runs on is to end the worker it runs in.
-        worker.terminate();
-        if (this.worker === worker) this.worker = undefined;
+  private async once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
+    if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
+    if (!texts.length) return undefined;
+    const worker = await takeWorker();
+    try {
+      // Another lane may have found it slow while this one waited for a worker.
+      if (this.slow.has(`${flags}/${source}`)) throw new ToolError(slowSaid(source));
+      const answer = await worker.send<{ index?: number; at?: number; text?: string; error?: string }>({ source, flags, texts }, ms);
+      if (answer.error) throw new ToolError(`The pattern could not be used: ${answer.error}.`);
+      return answer.index! >= 0 ? { index: answer.index!, at: answer.at!, text: answer.text! } : undefined;
+    } catch (error) {
+      if (error instanceof WorkerStopped && error.why === "timeout") {
+        // The search was stopped by ending its worker; the pattern is refused from now on.
         if (this.slow.size > 200) this.slow.clear();
         this.slow.add(`${flags}/${source}`);
-        fail(new ToolError(slowSaid(source)));
-      }, ms);
-      worker.onmessage = (event: MessageEvent) => {
-        const answer = event.data as { id: number; index?: number; at?: number; text?: string; error?: string };
-        if (answer.id !== id) return;
-        clearTimeout(timer);
-        if (answer.error) fail(new ToolError(`The pattern could not be used: ${answer.error}.`));
-        else done(answer.index! >= 0 ? { index: answer.index!, at: answer.at!, text: answer.text! } : undefined);
-      };
-      worker.onerror = (event) => {
-        clearTimeout(timer);
-        worker.terminate();
-        if (this.worker === worker) this.worker = undefined;
-        fail(new ToolError(`The pattern could not be used: ${(event as ErrorEvent).message ?? "the search failed"}.`));
-      };
-      worker.postMessage({ id, source, flags, texts });
-    });
+        throw new ToolError(slowSaid(source));
+      }
+      if (error instanceof WorkerStopped) throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);
+      throw error;
+    } finally {
+      giveBack(worker);
+    }
   }
 }
 
 const slowSaid = (source: string) => `The pattern /${source.slice(0, 80)}${source.length > 80 ? "…" : ""}/ took too long to search with and was stopped. Write a simpler one: a plain word, or fewer repeats such as .* next to each other.`;
 
 /**
- * One queue of searches per lane: per agent (its caller key), so the patterns one agent writes,
- * each allowed to run for MATCH_MS, never make another agent's wait. What has no lane shares one.
+ * One queue of searches per lane: per agent (its caller key), so the patterns one agent writes
+ * wait for each other and not for another agent's. A lane holds only its queue; the workers are
+ * shared. What has no lane shares one.
  */
-const MAX_LANES = 16;
+const MAX_LANES = 64;
 const lanes = new Map<string, Matcher>();
 function matcherFor(lane = ""): Matcher {
   let found = lanes.get(lane);
   if (!found) {
     if (lanes.size >= MAX_LANES) {
-      const idle = [...lanes.entries()].filter(([, one]) => !one.busy).sort((a, b) => a[1].used - b[1].used)[0];
-      if (idle) {
-        idle[1].close();
-        lanes.delete(idle[0]);
-      }
+      const idleLane = [...lanes.entries()].filter(([, one]) => !one.busy).sort((a, b) => a[1].used - b[1].used)[0];
+      if (idleLane) lanes.delete(idleLane[0]);
     }
-    // Too many busy at once: the newest shares the queue of what has no lane, rather than a worker of its own.
+    // Too many busy at once: the newest shares the queue of what has no lane.
     if (lanes.size >= MAX_LANES) return lanes.get("") ?? [...lanes.values()][0]!;
     found = new Matcher();
     lanes.set(lane, found);

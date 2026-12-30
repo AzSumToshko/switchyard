@@ -14,6 +14,7 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, currentAdapter, forgetAdapterChoice, managedRoot, newestFirst, packageIn, parseVersion, readAdapterPrefs, switchyardHome, zedRegistry, type AdapterPrefs, type AdapterSpec } from "./adapters";
 import { newestSubdir, viaShell, type Launch, type UpdatesConfig } from "./config";
 import { catalog as defaultCatalog, probeModels, type ModelCatalog } from "./models";
+import { KeptWorker, WorkerStopped } from "./memuse";
 import { writeJson } from "./store";
 
 // ---------------- the tools ----------------
@@ -330,17 +331,19 @@ export function readReleases(doc: { "dist-tags"?: { latest?: unknown }; time?: R
  * Fetches and reads a registry document in a thread of its own: Codex's is over 20 MB, and parsing
  * it on the daemon's own thread would hold up every request meanwhile. Only what readReleases needs
  * comes back: the newest version, and each plain release's time and whether it was withdrawn.
+ * The thread is kept for the daemon's life (src/memuse.ts says why) and answers each look by its id;
+ * after a big document it asks for a collection, so the parsed text does not wait in its heap.
  */
 const REGISTRY_WORKER = `self.onmessage = async (event) => {
-  const { url, etag, modified, timeoutMs } = event.data;
+  const { id, url, etag, modified, timeoutMs } = event.data;
   try {
     const headers = { accept: "application/json" };
     if (etag) headers["if-none-match"] = etag;
     if (modified) headers["if-modified-since"] = modified;
     const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (response.status === 304) return postMessage({ unchanged: true });
-    if (!response.ok) return postMessage({ error: "The npm registry answered " + response.status + "." });
-    const doc = await response.json();
+    if (response.status === 304) return postMessage({ id, unchanged: true });
+    if (!response.ok) return postMessage({ id, error: "The npm registry answered " + response.status + "." });
+    let doc = await response.json();
     const versions = {};
     const time = {};
     for (const [version, manifest] of Object.entries((doc && doc.versions) || {})) {
@@ -348,32 +351,31 @@ const REGISTRY_WORKER = `self.onmessage = async (event) => {
       versions[version] = manifest && manifest.deprecated ? { deprecated: true } : {};
       if (doc.time && doc.time[version] !== undefined) time[version] = doc.time[version];
     }
-    postMessage({ doc: { "dist-tags": { latest: doc && doc["dist-tags"] ? doc["dist-tags"].latest : undefined }, time, versions }, etag: response.headers.get("etag"), modified: response.headers.get("last-modified") });
+    const latest = doc && doc["dist-tags"] ? doc["dist-tags"].latest : undefined;
+    doc = undefined;
+    postMessage({ id, doc: { "dist-tags": { latest }, time, versions }, etag: response.headers.get("etag"), modified: response.headers.get("last-modified") });
+    if (typeof Bun !== "undefined") Bun.gc(false);
   } catch (err) {
-    postMessage({ error: String((err && err.message) || err) });
+    postMessage({ id, error: String((err && err.message) || err) });
   }
-};`;
+};
+postMessage({ ready: true });`;
 let registryWorkerUrl: string | undefined;
+const registryWorker = new KeptWorker(() => (registryWorkerUrl ??= URL.createObjectURL(new Blob([REGISTRY_WORKER], { type: "application/javascript" }))));
 
 /** The last answer for each registry document, with what the registry needs to say it has not changed. */
 const registryCache = new Map<string, { etag?: string; modified?: string; releases: NpmReleases }>();
 
 type RegistryAnswer = { unchanged?: true; error?: string; doc?: Parameters<typeof readReleases>[0]; etag?: string | null; modified?: string | null };
 
-function fetchRegistry(url: string, etag: string | undefined, modified: string | undefined, timeoutMs: number): Promise<RegistryAnswer> {
-  registryWorkerUrl ??= URL.createObjectURL(new Blob([REGISTRY_WORKER], { type: "application/javascript" }));
-  const worker = new Worker(registryWorkerUrl);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return new Promise<RegistryAnswer>((done, fail) => {
+async function fetchRegistry(url: string, etag: string | undefined, modified: string | undefined, timeoutMs: number): Promise<RegistryAnswer> {
+  try {
     // The thread's own fetch has the time limit; this stops a thread that never answers at all.
-    timer = setTimeout(() => fail(new Error("The npm registry timed out.")), timeoutMs + 10_000);
-    worker.onmessage = (event: MessageEvent<RegistryAnswer>) => done(event.data);
-    worker.onerror = (event) => fail(new Error((event as ErrorEvent).message || "The registry could not be read."));
-    worker.postMessage({ url, etag, modified, timeoutMs });
-  }).finally(() => {
-    clearTimeout(timer);
-    worker.terminate();
-  });
+    return await registryWorker.send<RegistryAnswer>({ url, etag, modified, timeoutMs }, timeoutMs + 10_000);
+  } catch (error) {
+    if (error instanceof WorkerStopped && error.why === "timeout") throw new Error("The npm registry timed out.");
+    throw new Error((error as Error)?.message || "The registry could not be read.");
+  }
 }
 
 /**

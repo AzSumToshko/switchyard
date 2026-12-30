@@ -1,0 +1,223 @@
+// What keeps the daemon's memory from growing over a long day: copies of pieces of big texts,
+// Workers that are kept instead of made again, and one line in daemon.log an hour that says
+// where the memory is, so growth in the field can be traced without a debugger.
+
+/**
+ * A copy of a string that shares nothing with the text it was cut from. In Bun (JSC) a slice, a
+ * substring or a regular expression's match keeps the whole string it came from alive: a
+ * 100-character piece of a 20 MB tool output holds all 20 MB for as long as the piece is kept.
+ * Measured on Bun 1.3.14: JSON round trip and a Buffer copy both let the big string go, while
+ * slice and string concatenation do not. JSON keeps every UTF-16 unit as it was (a Buffer copy
+ * would turn a lone surrogate into U+FFFD).
+ */
+export function detach(text: string): string {
+  return text.length ? (JSON.parse(JSON.stringify(text)) as string) : "";
+}
+
+// ---------------- Workers ----------------
+
+/**
+ * Bun does not give a Worker's memory back to Windows when it ends: each one costs 30 to 40 MB
+ * that stays for the life of the process (measured on Bun 1.3.11 and 1.3.14). So Workers are
+ * kept and reused, and only one that has to be stopped (it ran too long or failed) is ended.
+ * These counts go into the hourly memory line.
+ */
+let made = 0;
+let ended = 0;
+
+/** A new Worker, counted. It does not keep the process alive while it waits for work. */
+export function newWorker(url: string): Worker {
+  const worker = new Worker(url);
+  made++;
+  (worker as unknown as { unref?: () => void }).unref?.();
+  return worker;
+}
+
+/** Ends a Worker, counted. */
+export function endWorker(worker: Worker): void {
+  ended++;
+  worker.terminate();
+}
+
+/** How many Workers this process has made and ended so far. */
+export function workerCounts(): { made: number; ended: number } {
+  return { made, ended };
+}
+
+/** How long a new Worker may take to load its code. */
+const START_MS = 15_000;
+
+/** Why a job in a KeptWorker did not get its answer. */
+export class WorkerStopped extends Error {
+  constructor(
+    readonly why: "timeout" | "failed",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * One Worker kept for the life of the daemon and given jobs by id. Its code must post
+ * `{ ready: true }` once it is listening, and answer each `{ id, ... }` with a message that carries
+ * the same id. A job's time is counted from when the Worker is ready, so starting it does not eat
+ * into the first job's time. A job that runs out of time ends the Worker (in JS the only way to
+ * stop code that runs on), every job in it fails, and the next job starts a new one.
+ */
+export class KeptWorker {
+  private worker: Worker | undefined;
+  private ready: Promise<Worker> | undefined;
+  private waiting = new Map<number, { done: (answer: unknown) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private seq = 0;
+
+  constructor(private readonly url: () => string) {}
+
+  /** Jobs sent and not answered yet. */
+  get load(): number {
+    return this.waiting.size;
+  }
+
+  private start(): Promise<Worker> {
+    const worker = newWorker(this.url());
+    this.worker = worker;
+    return new Promise<Worker>((resolve, reject) => {
+      // A Worker that never gets ready (its code hangs while loading) is not waited for forever.
+      const startTimer = setTimeout(() => {
+        reject(new WorkerStopped("failed", "the worker did not start"));
+        if (this.worker === worker) this.end();
+      }, START_MS);
+      worker.onmessage = (event: MessageEvent) => {
+        const data = event.data as { ready?: boolean; id?: number } | null;
+        if (data?.ready) {
+          clearTimeout(startTimer);
+          return resolve(worker);
+        }
+        const job = data?.id === undefined ? undefined : this.waiting.get(data.id);
+        if (!job) return;
+        this.waiting.delete(data!.id!);
+        clearTimeout(job.timer);
+        job.done(data);
+      };
+      worker.onerror = (event) => {
+        const error = new WorkerStopped("failed", (event as ErrorEvent).message || "the worker failed");
+        clearTimeout(startTimer);
+        // Before it was ready nothing has been sent; the caller of send is told through reject.
+        reject(error);
+        if (this.worker === worker) this.end(error);
+      };
+    });
+  }
+
+  /** Sends one job and waits up to `ms` for its answer, counted from when the Worker is ready. */
+  async send<T>(message: Record<string, unknown>, ms: number): Promise<T> {
+    let worker: Worker;
+    try {
+      worker = await (this.ready ??= this.start());
+    } catch (error) {
+      this.ready = undefined;
+      throw error;
+    }
+    const id = ++this.seq;
+    return new Promise<T>((done, fail) => {
+      const timer = setTimeout(() => {
+        if (this.worker === worker) this.end(new WorkerStopped("timeout", "it took too long"));
+      }, ms);
+      this.waiting.set(id, { done: done as (answer: unknown) => void, fail, timer });
+      try {
+        worker.postMessage({ ...message, id });
+      } catch (error) {
+        this.waiting.delete(id);
+        clearTimeout(timer);
+        fail(new WorkerStopped("failed", String((error as Error)?.message ?? error)));
+      }
+    });
+  }
+
+  /** Ends the Worker and fails every job waiting in it. The next job starts a new one. */
+  end(error: Error = new WorkerStopped("failed", "the worker was stopped")): void {
+    const worker = this.worker;
+    this.worker = undefined;
+    this.ready = undefined;
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      endWorker(worker);
+    }
+    const waiting = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const job of waiting) {
+      clearTimeout(job.timer);
+      job.fail(error);
+    }
+  }
+}
+
+// ---------------- the hourly line ----------------
+
+interface Kernel {
+  GetCurrentProcess(): unknown;
+  K32GetProcessMemoryInfo(process: unknown, counters: unknown, size: number): number;
+  GetProcessHandleCount(process: unknown, count: unknown): number;
+}
+let kernel: Kernel | undefined;
+let kernelTried = false;
+let pointer: ((view: Uint8Array) => unknown) | undefined;
+
+/** Private bytes (what Windows has committed for the process) and the handle count, where Windows says. */
+function windowsFigures(): { privateMB?: number; handles?: number } {
+  if (!kernelTried) {
+    kernelTried = true;
+    if (process.platform === "win32") {
+      try {
+        // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+        const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
+        kernel = dlopen("kernel32.dll", {
+          GetCurrentProcess: { args: [], returns: FFIType.ptr },
+          K32GetProcessMemoryInfo: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+          GetProcessHandleCount: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+        }).symbols as unknown as Kernel;
+        pointer = (view) => ptr(view);
+      } catch {
+        kernel = undefined;
+      }
+    }
+  }
+  if (!kernel || !pointer) return {};
+  try {
+    const self = kernel.GetCurrentProcess();
+    // PROCESS_MEMORY_COUNTERS_EX is 80 bytes on x64; PrivateUsage is its last field, at 72.
+    const counters = new Uint8Array(80);
+    const view = new DataView(counters.buffer);
+    view.setUint32(0, 80, true);
+    const out: { privateMB?: number; handles?: number } = {};
+    if (kernel.K32GetProcessMemoryInfo(self, pointer(counters), 80)) out.privateMB = mb(Number(view.getBigUint64(72, true)));
+    const count = new Uint8Array(4);
+    if (kernel.GetProcessHandleCount(self, pointer(count))) out.handles = new DataView(count.buffer).getUint32(0, true);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const mb = (bytes: number) => Math.round(bytes / 1048576);
+
+/**
+ * One line about the process's memory, for daemon.log: the sizes Windows and the JS engine give,
+ * the Workers made and ended, and how many of each kind of thing the daemon keeps (`counts`).
+ * Only numbers go in it, never a name, a path or a text.
+ */
+export function memoryLine(counts: Record<string, number | undefined>): string {
+  const usage = process.memoryUsage();
+  // The heap figures come from process.memoryUsage, which takes well under a millisecond. bun:jsc's
+  // heapStats walks the whole heap (about half a second with 3 million objects) and would hold up
+  // every request meanwhile.
+  const figures: Record<string, number | undefined> = { rssMB: mb(usage.rss), ...windowsFigures(), heapUsedMB: mb(usage.heapUsed), heapTotalMB: mb(usage.heapTotal), externalMB: mb(usage.external) };
+  const workers = workerCounts();
+  figures.workersMade = workers.made;
+  figures.workersEnded = workers.ended;
+  const all = { ...figures, ...counts };
+  return Object.entries(all)
+    .filter(([, value]) => typeof value === "number" && Number.isFinite(value))
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ");
+}

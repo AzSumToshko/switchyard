@@ -8,6 +8,7 @@ import { delimiter, join } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, forgetAdapterChoice, nodeSatisfies, parseVersion, pickAdapter, type AdapterCopy } from "../src/adapters";
 import { managesClaudeUpdates, newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
 import { ModelCatalog, probeModels, readSessionChoices } from "../src/models";
+import { workerCounts } from "../src/memuse";
 import { ToolchainService, automaticTargets, classifyInstall, npmBefore, npmReleases, planAutomatic, readReleases, settledLongEnough, settledVersion, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
@@ -224,6 +225,24 @@ describe("automatic updates", () => {
       const again = await npmReleases("some-tool", 10_000, registry);
       expect(again).toEqual(first);
       expect({ full, conditional }).toEqual({ full: 1, conditional: 1 });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("registry looks share one kept thread: Bun does not give an ended one's memory back", async () => {
+    const doc = JSON.stringify({ "dist-tags": { latest: "2.0.0" }, time: { "2.0.0": "2021-01-01T00:00:00.000Z" }, versions: { "2.0.0": {} } });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(doc, { headers: { "content-type": "application/json" } }) });
+    try {
+      const registry = `http://127.0.0.1:${server.port}`;
+      await npmReleases("warm-up", 10_000, registry);
+      const before = workerCounts();
+      // Several at once, as a check of every tool does, and then again.
+      for (let round = 0; round < 3; round++) {
+        const found = await Promise.all(["a", "b", "c", "d"].map((name) => npmReleases(`tool-${round}-${name}`, 10_000, registry)));
+        expect(found.map((one) => one.latest)).toEqual(["2.0.0", "2.0.0", "2.0.0", "2.0.0"]);
+      }
+      expect(workerCounts()).toEqual(before);
     } finally {
       server.stop(true);
     }
