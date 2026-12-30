@@ -25,18 +25,27 @@ export function detach(text: string): string {
 let made = 0;
 let ended = 0;
 
+/**
+ * When each Worker's thread has really stopped. Ending a Worker does not stop code that is running
+ * in it (Bun 1.3.14: a regular expression runs on to its end), and its "close" event comes only
+ * then, so this tells an ended Worker that still keeps a core busy from one that is gone.
+ */
+const stopped = new WeakMap<Worker, Promise<void>>();
+
 /** A new Worker, counted. It does not keep the process alive while it waits for work. */
 export function newWorker(url: string): Worker {
   const worker = new Worker(url);
   made++;
+  stopped.set(worker, new Promise<void>((done) => worker.addEventListener("close", () => done(), { once: true })));
   (worker as unknown as { unref?: () => void }).unref?.();
   return worker;
 }
 
-/** Ends a Worker, counted. */
-export function endWorker(worker: Worker): void {
+/** Ends a Worker, counted. Settles when its thread has stopped, which may be long after. */
+export function endWorker(worker: Worker): Promise<void> {
   ended++;
   worker.terminate();
+  return stopped.get(worker) ?? Promise.resolve();
 }
 
 /** How many Workers this process has made and ended so far. */
@@ -69,7 +78,7 @@ export class WorkerStopped extends Error {
 export class KeptWorker {
   private worker: Worker | undefined;
   private ready: Promise<Worker> | undefined;
-  private waiting = new Map<number, { done: (answer: unknown) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private waiting = new Map<number, { done: (answer: unknown) => void; fail: (error: Error) => void; timer?: ReturnType<typeof setTimeout> }>();
   private seq = 0;
 
   constructor(private readonly url: () => string) {}
@@ -113,7 +122,8 @@ export class KeptWorker {
   /**
    * Sends one job and waits up to `ms` for its answer, counted from when the Worker is ready. When
    * it runs out of time the Worker is ended, unless `lateMs` is given: then the job fails at once,
-   * the Worker is left to finish it and ended only if it is still at it `lateMs` later.
+   * the Worker is left to finish it and ended only if it is still at it `lateMs` later (never, with
+   * Infinity: then whoever sent it decides when to end it).
    * Ending a Worker does not stop a regular expression that runs in it (Bun 1.3.14: its core stays
    * busy until the search ends by itself, and its memory is never given back), so for work that
    * ends by itself, waiting for it costs less than ending it.
@@ -134,9 +144,11 @@ export class KeptWorker {
         // The job stays in the list until its answer comes, so the Worker counts as busy.
         let settle!: () => void;
         const settled = new Promise<void>((resolve) => (settle = resolve));
-        const last = setTimeout(() => {
-          if (this.worker === worker) this.end();
-        }, lateMs);
+        const last = Number.isFinite(lateMs)
+          ? setTimeout(() => {
+              if (this.worker === worker) this.end();
+            }, lateMs)
+          : undefined;
         this.waiting.set(id, { done: settle, fail: settle, timer: last });
         fail(new WorkerStopped("timeout", "it took too long", settled));
       }, ms);
@@ -151,15 +163,19 @@ export class KeptWorker {
     });
   }
 
-  /** Ends the Worker and fails every job waiting in it. The next job starts a new one. */
-  end(error: Error = new WorkerStopped("failed", "the worker was stopped")): void {
+  /**
+   * Ends the Worker and fails every job waiting in it. The next job starts a new one. Settles when
+   * the ended Worker's thread has stopped (endWorker).
+   */
+  end(error: Error = new WorkerStopped("failed", "the worker was stopped")): Promise<void> {
     const worker = this.worker;
     this.worker = undefined;
     this.ready = undefined;
+    let gone = Promise.resolve();
     if (worker) {
       worker.onmessage = null;
       worker.onerror = null;
-      endWorker(worker);
+      gone = endWorker(worker);
     }
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
@@ -167,6 +183,7 @@ export class KeptWorker {
       clearTimeout(job.timer);
       job.fail(error);
     }
+    return gone;
   }
 }
 

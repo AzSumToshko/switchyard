@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "../src/toolbox/outputs";
-import { MAX_LINE, agentPattern, agentRegex, riskyPattern, wildcard } from "../src/toolbox/saferegex";
+import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, setRegexPoolLimits, wildcard } from "../src/toolbox/saferegex";
 import { workerCounts } from "../src/memuse";
 import { ServeService, looseRegex } from "../src/toolbox/serve";
 import { globRule } from "../src/toolbox/system/files";
@@ -56,6 +56,109 @@ describe("patterns agents write", () => {
     expect(riskyPattern("\\p{L}*\\p{L}*x", "u")).toMatch(/same text/);
     // What cannot be read as a pattern is refused, not taken.
     expect(riskyPattern("a)")).toMatch(/could not be read/);
+  });
+
+  // Which characters two repeats share used to be judged on a sample: ASCII and a few others. A class
+  // that leaves out all but a character the sample missed (U+3000, which \s matches too), or a group
+  // that turns a flag on ((?s:.*) matches \r), was judged apart from its neighbour; such patterns ran
+  // for 38 s on one line, and the three-repeat form for hours.
+  test("repeats that share a character outside ASCII, or under a group's own flags, are refused", () => {
+    const risky: [string, string][] = [
+      ["(?s:.*)\\r*!", ""],
+      ["(?s:.*)\\r*!", "i"],
+      ["\\s*[^\\x01-\\u2fff\\u3001-\\uffff]*!", "i"],
+      ["\\s*[^\\x01-\\u2fff\\u3001-\\uffff]*[^\\x00\\x02-\\u2fff\\u3001-\\uffff]*!", "i"],
+      ["\\s*[^\\x01-\\u2fff\\u3001-\\uffff]*\\s*[^\\x01-\\u2fff\\u3001-\\uffff]*!", ""],
+      ["(?s:.)*\\u2028*x", ""],
+      ["(?s:[^a])*\\n+x", ""],
+      ["(?s-i:.)*\\n*x", "i"],
+      ["(?-s:.*)\\x85*x", "s"],
+      ["(?i:a)*A*x", ""],
+      ["(?i:[\\u0400-\\u042f])*[\\u0450-\\u045f]*x", ""],
+      ["[\\u0400-\\u042f]*[\\u0450-\\u045f]*x", "i"],
+      ["(?i:[\\u0100])*\\u0101*y", ""],
+      ["[^\\x00-\\u0500\\u0502-\\uffff]*[\\u0400-\\u0600]*x", ""],
+      ["[\\u4e00-\\u4e10]*[\\u4e05-\\u4e20]+x", ""],
+      ["\\S*[^\\x00-\\uffef]*x", ""],
+      ["[^\\x00-\\ud7ff]*[\\ue000-\\uffff]*x", ""],
+    ];
+    // Every character \s matches past ASCII, alone in a negated class.
+    for (const code of [0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]) {
+      const hex = (n: number) => n.toString(16).padStart(4, "0");
+      risky.push([`\\s*[^\\x01-\\u${hex(code - 1)}\\u${hex(code + 1)}-\\uffff]*!`, "i"]);
+      risky.push([`[\\s\\d]*[^\\x00-\\u${hex(code - 1)}\\u${hex(code + 1)}-\\uffff]+!`, ""]);
+    }
+    for (const [pattern, flags] of risky) {
+      expect([pattern, flags, riskyPattern(pattern, flags)]).toEqual([pattern, flags, expect.stringContaining("same text")]);
+      expect(() => agentRegex(pattern, flags)).toThrow(/refused/);
+    }
+    // Groups that turn a flag on or off where the repeats then share nothing, and classes that only
+    // seem to meet, are taken.
+    for (const [fine, flags] of [["(?-s:.*)\\n*x", "s"], ["(?i:ready)|done", ""], ["(?s:.*)done", ""], ["\\s*[^\\s]*!", "i"], ["[^\\x01-\\u2fff\\u3001-\\uffff]*x", ""], ["(?-i:a)*(?-i:A)*x", "i"], ["[\\u4e00-\\u4e10]*[\\u4e11-\\u4e20]+x", ""], ["(?i:k)*\\u212a*!", ""], ["\\d+(?i:[a-f])+x", ""]] as const) {
+      expect([fine, flags, riskyPattern(fine, flags)]).toEqual([fine, flags, undefined]);
+    }
+  });
+
+  // The sets two classes match, tried for every character of the plane against what the checker
+  // says: two repeats that share one character must be refused, and two that share none taken.
+  test("whether two classes share a character is judged as the whole plane says", () => {
+    let seed = 17;
+    const random = (below: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % below);
+    const hex = (n: number) => `\\u${n.toString(16).padStart(4, "0")}`;
+    const someClass = (): string => {
+      const ranges = Array.from({ length: 1 + random(3) }, () => {
+        // Mostly near the characters that are spaces, cased or wide, sometimes anywhere.
+        const near = [0x3000, 0x1680, 0x2000, 0x0400, 0x0100, 0x4e00, 0xfeff, 0xd800, 0x10a0, 0x1e00][random(10)]!;
+        const lo = random(4) ? Math.max(0, near - 40 + random(80)) : random(0x10000);
+        return [lo, Math.min(0xffff, lo + random(random(4) ? 4 : 600))];
+      });
+      return `[${random(6) ? "" : "^"}${ranges.map(([lo, hi]) => `${hex(lo!)}-${hex(hi!)}`).join("")}${random(6) ? "" : "\\s"}]`;
+    };
+    let shared = 0;
+    const rounds = 80;
+    for (let round = 0; round < rounds; round++) {
+      const [a, b] = [someClass(), someClass()];
+      const flags = random(2) ? "i" : "";
+      const [one, two] = [new RegExp(`^${a}$`, flags), new RegExp(`^${b}$`, flags)];
+      let meet = false;
+      for (let code = 0; code <= 0xffff && !meet; code++) meet = one.test(String.fromCharCode(code)) && two.test(String.fromCharCode(code));
+      if (meet) shared++;
+      const said = riskyPattern(`${a}*${b}*!`, flags);
+      expect([a, b, flags, said === undefined ? "taken" : "refused"]).toEqual([a, b, flags, meet ? "refused" : "taken"]);
+    }
+    // Both kinds were tried.
+    expect(shared).toBeGreaterThan(10);
+    expect(rounds - shared).toBeGreaterThan(10);
+  });
+
+  // Ordinary patterns, built at random from the parts agents write when they wait for output, are
+  // all taken, and each is judged quickly.
+  test("a fuzz of ordinary patterns is taken", () => {
+    let seed = 7;
+    const random = (below: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % below);
+    const pick = <T>(list: readonly T[]): T => list[random(list.length)]!;
+    const words = ["ready", "listening", "Local", "compiled", "server", "port", "error", "done", "Started", "build", "\\[INFO\\]", "v\\d+\\.\\d+", "\\u2713", "\\u2728 ok", "(?:ok|OK)", "(?i:warn)", "\\bhttp"];
+    // A repeat, and a character it cannot match that follows it.
+    const repeats = [["\\d+", ":"], ["\\d+", " ms"], ["[a-z]+", "="], ["\\w+", " "], ["\\s+", "at"], ["[^,]*", ","], ["[^\\s]+", " "], ["\\d{2,4}", "-"], ["[0-9a-f]+", "\\)"], ["\\S+", "\\s"], ["[^\\u3000]*", "\\u3000"]] as const;
+    for (let round = 0; round < 300; round++) {
+      const parts: string[] = [];
+      if (random(4) === 0) parts.push("^");
+      const count = 1 + random(4);
+      for (let n = 0; n < count; n++) {
+        parts.push(pick(words));
+        if (random(2)) {
+          const [repeat, stop] = pick(repeats);
+          parts.push(random(2) ? " " : "", repeat, stop);
+        } else parts.push(pick([" ", ": ", "\\s*", " on "]));
+      }
+      if (random(3) === 0) parts.push(".*");
+      if (random(5) === 0) parts.push("$");
+      const pattern = parts.join("");
+      const flags = pick(["", "i", "im"]);
+      const started = performance.now();
+      expect([pattern, flags, riskyPattern(pattern, flags)]).toEqual([pattern, flags, undefined]);
+      expect(performance.now() - started).toBeLessThan(2000);
+    }
   });
 
   test("repeats that cannot trade characters, or that end the pattern, are taken", () => {
@@ -113,6 +216,40 @@ describe("patterns agents write", () => {
     expect(await waiting).toBe(true);
     expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
     expect(workerCounts().ended).toBeGreaterThan(before);
+  });
+
+  // Ending a worker does not stop its search, and costs its memory for good, so the pool ends at
+  // most a few, and only so many may still be running at once. Past that, a waiting search is
+  // refused after a while, and no new worker is started for it.
+  test("past the pool's limit on ended workers, a waiting search is refused and nothing more is ended", async () => {
+    const before = { pool: regexPool(), workers: workerCounts() };
+    const old = setRegexPoolLimits({ mostEnded: before.pool.ended, waitMs: 50 });
+    try {
+      const slowOnes = [agentPattern(".*k", "", { lane: "capped-a", ms: 5 }), agentPattern(".*j", "", { lane: "capped-b", ms: 5 })].map((one) => failure(one.find(longest)));
+      await Bun.sleep(1);
+      expect(await failure(agentPattern("ready", "i", { lane: "capped-c" }).test("READY"))).toMatch(/busy/);
+      expect(regexPool().ended).toBe(before.pool.ended);
+      expect(workerCounts().ended).toBe(before.workers.ended);
+      expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
+      // The same with room in all, but as many ended workers still running as are allowed.
+      setRegexPoolLimits({ mostEnded: 1000, mostEndedRunning: 0 });
+      const more = [agentPattern(".*m", "", { lane: "capped-d", ms: 5 }), agentPattern(".*n", "", { lane: "capped-e", ms: 5 })].map((one) => failure(one.find(longest)));
+      await Bun.sleep(1);
+      expect(await failure(agentPattern("ready", "i", { lane: "capped-f" }).test("READY"))).toMatch(/busy/);
+      expect(regexPool().ended).toBe(before.pool.ended);
+      await Promise.all(more);
+    } finally {
+      setRegexPoolLimits(old);
+    }
+    // Once the late searches are done, the workers are free again.
+    expect(await agentPattern("ready", "i", { lane: "capped-g" }).test("READY")).toBe(true);
+  });
+
+  test("an ended worker counts as running until its search is over", async () => {
+    const until = Date.now() + 50_000;
+    while (regexPool().endedRunning > 0 && Date.now() < until) await Bun.sleep(50);
+    expect(regexPool().endedRunning).toBe(0);
+    expect(regexPool().ended).toBeGreaterThan(0);
   });
 
   test("only the end of a long output is searched, and lines are cut", async () => {
