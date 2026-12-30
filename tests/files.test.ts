@@ -6,7 +6,7 @@
 // resolves, so no computer is contacted even if a check were missing.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { access, accessSync, copyFileSync, exists, existsSync, LONGEST_PATH, programName, rmSync, which } from "../src/files";
@@ -107,7 +107,8 @@ describe("paths from untrusted text", () => {
     const copy = join(dir, "copy");
     mkdirSync(copy);
     writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
-    expect(projectRoot(copy).toLowerCase()).toBe(resolve(copy).toLowerCase());
+    // The temporary folder can be named short (RUNNER~1) where projectRoot gives the long name.
+    expect(projectRoot(copy).toLowerCase()).toBe(realpathSync.native(copy).toLowerCase());
   });
 });
 
