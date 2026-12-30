@@ -11,7 +11,11 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, which } from "../src/files";
 import { PathError, projectPath, saveCopy } from "../src/toolbox/outputs";
-import { localPath } from "../src/ide/netlink";
+import { commit } from "../src/gitops";
+import { guardedEnv, guardedEnvSync } from "../src/gitguard";
+import { GitRunner } from "../src/ide/gitrun";
+import { awayGitDir, localPath } from "../src/ide/netlink";
+import { git } from "../src/toolbox/git/run";
 import { localFolder, projectRoot } from "../src/roots";
 import { folderFor } from "../src/toolbox/serve";
 import { fileSearch } from "../src/toolbox/system/files";
@@ -151,6 +155,42 @@ describe("paths from untrusted text", () => {
     writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
     // The temporary folder can be named short (RUNNER~1) where projectRoot gives the long name.
     expect(projectRoot(copy).toLowerCase()).toBe(realpathSync.native(copy).toLowerCase());
+  });
+  // Git itself follows a .git file (and a git folder's commondir) as it starts, so no git is
+  // started in such a folder: by the editor, the git tools, the commit dialog, or anything that
+  // takes its settings from src/gitguard.ts (14th review).
+  test.skipIf(process.platform !== "win32")("git is not started where a .git file or commondir names a place on another computer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "files-"));
+    const copy = join(dir, "copy");
+    mkdirSync(join(copy, "src"), { recursive: true });
+    writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\\worktrees\\copy\n`);
+    expect(awayGitDir(copy)).toBe(`${SHARE}\\shop\\.git\\worktrees\\copy`);
+    expect(awayGitDir(join(copy, "src"))).toBeString();
+    // A linked worktree's own git folder here, whose commondir names a share.
+    const linked = join(dir, "linked");
+    const gitdir = join(dir, "main.git", "worktrees", "linked");
+    mkdirSync(gitdir, { recursive: true });
+    mkdirSync(linked);
+    writeFileSync(join(linked, ".git"), `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), `${SHARE}\\main.git\n`);
+    expect(awayGitDir(linked)).toBe(`${SHARE}\\main.git`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    expect(awayGitDir(linked)).toBeUndefined();
+    // Device forms count as another computer too.
+    writeFileSync(join(copy, ".git"), "gitdir: \\\\?\\UNC\\nohost.invalid\\share\\x\n");
+    expect(awayGitDir(copy)).toBeString();
+    // A .git folder, or no .git at all, starts git as before.
+    expect(awayGitDir(dir)).toBeUndefined();
+    const plain = join(dir, "plain");
+    mkdirSync(join(plain, ".git"), { recursive: true });
+    expect(awayGitDir(plain)).toBeUndefined();
+    writeFileSync(join(copy, ".git"), `gitdir: ${SHARE}\\shop\\.git\n`);
+    expect(() => guardedEnvSync(copy, ["status"])).toThrow(/not on this computer's drives/);
+    await expect(guardedEnv(copy, ["log"])).rejects.toThrow(/not on this computer's drives/);
+    await expect(git(copy, ["status"])).rejects.toThrow(/not on this computer's drives/);
+    await expect(commit(copy, ["a.txt"], { message: "x" })).rejects.toThrow();
+    const runner = new GitRunner({ paths: () => [copy] } as never, { of: () => ({ trusted: true }) } as never, async () => false);
+    expect(await runner.run(copy, copy, ["status"]).then((ran) => ran.err, (err: Error) => err.message)).toMatch(/not on this computer's drives/);
   });
 });
 

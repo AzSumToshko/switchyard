@@ -14,6 +14,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { filterGuard, GitGuardError, touchesFiles } from "../../gitguard";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
+import { awayGitDir, awaySaid } from "../../ide/netlink";
 import { killTree } from "../../procs";
 import { redact, redactCut } from "../../reportkit";
 import { inside } from "../../shots";
@@ -142,6 +143,9 @@ export interface GitOptions {
  * not there before it started, and never while another git works in the same repository.
  */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
+  // Git follows a .git file to another computer as it starts, so it is not started there at all.
+  const away = awayGitDir(cwd);
+  if (away) throw new ToolError(awaySaid(away));
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}), ...(options.index ? { GIT_INDEX_FILE: options.index } : {}) };
   if (options.reading && touchesFiles(args)) Object.assign(env, await readGuard(cwd, env));
   const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
