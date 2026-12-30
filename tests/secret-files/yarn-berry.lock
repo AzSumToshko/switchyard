@@ -67,16 +67,16 @@ __metadata:
   version: 9.0.2
   resolution: "jsonwebtoken@npm:9.0.2"
   dependencies:
-    jws: "npm:^3.2.2"
+    jws: "npm:^3.2.3"
     ms: "npm:^2.1.1"
     semver: "npm:^7.5.4"
   checksum: 10c0/498a904c7a2ef7cea55b18e0431c9c27354f305628819dc74c240c6814f2fd8d373e77740bd037b52227d710341f70722a160fa03c89ef61d1ba13969c1f9c4c
   languageName: node
   linkType: hard
 
-"jws@npm:^3.2.2":
-  version: 3.2.2
-  resolution: "jws@npm:3.2.2"
+"jws@npm:^3.2.3":
+  version: 3.2.3
+  resolution: "jws@npm:3.2.3"
   checksum: 10c0/b5c48c09ab52c47272041cc7559b247f6a5cd3a598b2f8341d38a00cb8df0cdbc417e6d338d8ba2969c78e2bce7e9b08743d3d3d81f218e2251fc1c79d705d6d
   languageName: node
   linkType: hard

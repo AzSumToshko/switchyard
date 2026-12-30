@@ -68,8 +68,8 @@ packages:
     resolution: {integrity: sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA==}
     engines: {node: '>= 0.6'}
 
-  jws@3.2.2:
-    resolution: {integrity: sha512-NloS3IZhdfQr+rfpZJwTGjcazAtyoDbXNIcwdBcKzoLxLfGGdg8JKOx9IlQmXr/opQz8sBOG5Ww/stkybsS/kg==}
+  jws@3.2.3:
+    resolution: {integrity: sha512-byiJ0FLRdLdSVSReO/U4E7RoEyOCKnEnEPMjq3HxWtvzLsV08/i5RQKsFVNkCldrCaPr2vDNAOMsfs8T/Hze7g==}
     engines: {node: '>= 0.6'}
 
   passport-jwt@4.0.1:
@@ -111,11 +111,11 @@ snapshots:
 
   jsonwebtoken@9.0.2:
     dependencies:
-      jws: 3.2.2
+      jws: 3.2.3
       ms: 2.1.1
       semver: 7.5.4
 
-  jws@3.2.2: {}
+  jws@3.2.3: {}
 
   passport-jwt@4.0.1:
     dependencies:

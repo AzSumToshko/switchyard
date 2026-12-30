@@ -51,14 +51,14 @@ jsonwebtoken@^9.0.2, jsonwebtoken@9.0.2:
   resolved "https://registry.yarnpkg.com/jsonwebtoken/-/jsonwebtoken-9.0.2.tgz#2e8babdacdde24b1730425b92193a7f97bfa7c6c"
   integrity sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA==
   dependencies:
-    jws "^3.2.2"
+    jws "^3.2.3"
     ms "^2.1.1"
     semver "^7.5.4"
 
-jws@^3.2.2, jws@3.2.2:
+jws@^3.2.3, jws@3.2.3:
   version "3.2.2"
-  resolved "https://registry.yarnpkg.com/jws/-/jws-3.2.2.tgz#2b327b06b1fcceee47f21a9ce15adb3a6f348a28"
-  integrity sha512-NloS3IZhdfQr+rfpZJwTGjcazAtyoDbXNIcwdBcKzoLxLfGGdg8JKOx9IlQmXr/opQz8sBOG5Ww/stkybsS/kg==
+  resolved "https://registry.yarnpkg.com/jws/-/jws-3.2.3.tgz#5ac0690b460900a27265de24520526853c0b8ca1"
+  integrity sha512-byiJ0FLRdLdSVSReO/U4E7RoEyOCKnEnEPMjq3HxWtvzLsV08/i5RQKsFVNkCldrCaPr2vDNAOMsfs8T/Hze7g==
 
 passport-jwt@^4.0.1, passport-jwt@4.0.1:
   version "4.0.1"

@@ -56,15 +56,15 @@
       "resolved": "https://registry.npmjs.org/jsonwebtoken/-/jsonwebtoken-9.0.2.tgz",
       "integrity": "sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA==",
       "requires": {
-        "jws": "^3.2.2",
+        "jws": "^3.2.3",
         "ms": "^2.1.1",
         "semver": "^7.5.4"
       }
     },
     "jws": {
-      "version": "3.2.2",
-      "resolved": "https://registry.npmjs.org/jws/-/jws-3.2.2.tgz",
-      "integrity": "sha512-NloS3IZhdfQr+rfpZJwTGjcazAtyoDbXNIcwdBcKzoLxLfGGdg8JKOx9IlQmXr/opQz8sBOG5Ww/stkybsS/kg=="
+      "version": "3.2.3",
+      "resolved": "https://registry.npmjs.org/jws/-/jws-3.2.3.tgz",
+      "integrity": "sha512-byiJ0FLRdLdSVSReO/U4E7RoEyOCKnEnEPMjq3HxWtvzLsV08/i5RQKsFVNkCldrCaPr2vDNAOMsfs8T/Hze7g=="
     },
     "passport-jwt": {
       "version": "4.0.1",

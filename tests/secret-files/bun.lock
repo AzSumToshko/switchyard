@@ -32,9 +32,9 @@
 
     "express": ["express@4.21.2", "", { "dependencies": { "cookie": "0.7.1", "cookie-signature": "1.0.6", "set-cookie-parser": "^2.7.1" } }, "sha512-78Rtha5E0q7lqROXa5yK0lFuaAyCNAHyXfKEgfdluSRrKig9V+LQjtW2jsnLo/8EB5ifOukybSlSEXFtVSqxGQ=="],
 
-    "jsonwebtoken": ["jsonwebtoken@9.0.2", "", { "dependencies": { "jws": "^3.2.2", "ms": "^2.1.1", "semver": "^7.5.4" } }, "sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA=="],
+    "jsonwebtoken": ["jsonwebtoken@9.0.2", "", { "dependencies": { "jws": "^3.2.3", "ms": "^2.1.1", "semver": "^7.5.4" } }, "sha512-Nc96N/w6AJuFlaJP4cc+HgLsqaAel4T9zhtZQOlGt4LrlJIy+XwGba8aZ5EguvdtnBNYeEdaSSS6YWO9+5LoFA=="],
 
-    "jws": ["jws@3.2.2", "", {}, "sha512-NloS3IZhdfQr+rfpZJwTGjcazAtyoDbXNIcwdBcKzoLxLfGGdg8JKOx9IlQmXr/opQz8sBOG5Ww/stkybsS/kg=="],
+    "jws": ["jws@3.2.3", "", {}, "sha512-byiJ0FLRdLdSVSReO/U4E7RoEyOCKnEnEPMjq3HxWtvzLsV08/i5RQKsFVNkCldrCaPr2vDNAOMsfs8T/Hze7g=="],
 
     "passport-jwt": ["passport-jwt@4.0.1", "", { "dependencies": { "jsonwebtoken": "^9.0.0", "passport-strategy": "^1.0.0" } }, "sha512-fZWtOWRR5CWpm+zR5YW9KHJwUThFx7/asO5XgkKU9LcxywZyhEq+4iGhokrWjPxmCBkJ5wBvxF3o+5oBVYdp0Q=="],
 
