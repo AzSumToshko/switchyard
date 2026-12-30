@@ -13,8 +13,11 @@ A sixteenth review's fixes for computer control and for agents' search patterns.
 - Typing many cells in Excel brings it to the front once per call, not once per cell: the cell is
   checked between the keys while the agent has the keyboard.
 - In Excel's dialogs, such as a new name or a validation or formatting rule, the formula fields
-  are read before OK and at the end of every call. One that reaches outside the workbook cancels
-  the dialog.
+  are read before OK and at the end of every call. One that reaches outside the workbook, or a
+  text field that cannot be read, cancels the dialog. A name such as `=Age` or `=History` in such a
+  field is taken as written.
+- When you move the mouse or type while an agent works in Excel, its call stops, and once you let
+  go the cell it was editing is checked as at the end of a call.
 - A HYPERLINK whose address is made from cells counts as reaching outside the workbook.
 - In other spreadsheet programs, keys that move the caret inside a cell (f2, home, end, the arrows
   while editing, backspace, delete) can no longer be mixed with typing letters or a formula sign in
@@ -33,6 +36,8 @@ A sixteenth review's fixes for computer control and for agents' search patterns.
   counts as Paste only as the name of a paste command, not inside a longer name.
 
 ### Steadier
+- Checking what an agent types or pastes into a spreadsheet takes time in proportion to its length,
+  however the text is made; long crafted text could hold up Switchyard for minutes.
 - More search patterns that could run for minutes are refused, including ones that use `(?s:…)`
   or `(?i:…)` or characters outside ASCII.
 - Which characters two parts of a search pattern can both match is now worked out exactly, also
