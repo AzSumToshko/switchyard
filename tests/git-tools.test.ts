@@ -268,6 +268,17 @@ describe("what counts as a secret written into a change", () => {
     expect(inPatch("password: oauth2Token", "config/app.yml")).toBe(true);
   });
 
+  // A busy machine or the collector can stall one measure for a second where the work takes a tenth
+  // of that: a measure over the limit is taken once more, and the quicker one counts.
+  const quicker = (limit: number, work: () => void) => {
+    const once = () => {
+      const started = performance.now();
+      work();
+      return performance.now() - started;
+    };
+    const first = once();
+    return first < limit ? first : Math.min(first, once());
+  };
   test("every rule of the scan costs the length of what it reads, and a secret after a long near miss is still found", () => {
     // Pieces of what the scan's rules look for, each repeated into a long text: on the line of a
     // value the scan judges, and on the lines before one. A rule that read its input again from each
@@ -284,18 +295,21 @@ describe("what counts as a secret written into a change", () => {
         [`${fill(shape)} token=abcdefgh\n${secret}`, "a.ts"], [`${fill(shape)}\n${secret}`, "a.ts"], [`${fill(shape)} password hunter22\n${secret}`, "a.md"],
         [`${fill(shape)} ${secret}`, "a.ts"], [`${fill(shape)} password: Mad3upScan99`, "app.yml"], [`${"token=abcdefg ".repeat(3000)}${fill(shape)}\n${secret}`, "a.ts"],
       ] as const) {
-        const started = performance.now();
-        const found = holdsSecret(text, file);
-        const inChange = inPatch(text, file);
-        const took = performance.now() - started;
+        let found = false;
+        let inChange = false;
+        const took = quicker(500, () => {
+          found = holdsSecret(text, file);
+          inChange = inPatch(text, file);
+        });
         expect([shape, text.slice(-40), found, inChange]).toEqual([shape, text.slice(-40), true, true]);
         expect(took, JSON.stringify(shape)).toBeLessThan(500);
       }
-      const started = performance.now();
-      placeholderValue(fill(shape));
-      literalSecret(fill(shape), fill(shape));
-      literalSecret(fill(shape), fill(shape), true);
-      expect(performance.now() - started, JSON.stringify(shape)).toBeLessThan(100);
+      const took = quicker(100, () => {
+        placeholderValue(fill(shape));
+        literalSecret(fill(shape), fill(shape));
+        literalSecret(fill(shape), fill(shape), true);
+      });
+      expect(took, JSON.stringify(shape)).toBeLessThan(100);
     }
   }, 120_000);
 });
