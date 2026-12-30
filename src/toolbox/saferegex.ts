@@ -19,10 +19,13 @@ export const MAX_LINE = 4096;
  * as a power of the line's length.
  */
 export function riskyPattern(source: string, flags = ""): string | undefined {
-  return nestedRepeats(source) ?? repeatsInARow(source, flags);
+  return nestedRepeats(source, flags) ?? repeatsInARow(source, flags);
 }
 
-function nestedRepeats(source: string): string | undefined {
+/** Whether the pattern is read with the u or v flag, which changes what \u, \x, \c and \p mean. */
+const unicodeFlags = (flags: string) => /[uv]/.test(flags);
+
+function nestedRepeats(source: string, flags: string): string | undefined {
   if (source.length > MAX_PATTERN) return `it is longer than ${MAX_PATTERN} characters`;
   // For each open group: whether it holds a repeat or a choice so far.
   const groups: { inner: boolean }[] = [];
@@ -37,6 +40,9 @@ function nestedRepeats(source: string): string | undefined {
       const next = source[i + 1] ?? "";
       if (!inClass && (/[1-9]/.test(next) || next === "k")) return "it refers back to a group (\\1, \\k<name>)";
       i++;
+      // With u or v, \u{1F600} and \p{L} are one character, and their braces no repeat.
+      const close = source.indexOf("}", i);
+      if (unicodeFlags(flags) && /[upP]/.test(next) && source[i + 1] === "{") i = close >= 0 ? close : source.length;
       continue;
     }
     if (inClass) {
@@ -130,7 +136,8 @@ type Piece =
   | { kind: "edge" };
 
 /** The pattern as pieces, in choices of sequences. Undefined when it cannot be read as one. */
-function pieces(source: string): Piece[][] | undefined {
+function pieces(source: string, flags: string): Piece[][] | undefined {
+  const unicode = unicodeFlags(flags);
   let i = 0;
   const alts = (): Piece[][] => {
     const out: Piece[][] = [[]];
@@ -157,16 +164,37 @@ function pieces(source: string): Piece[][] | undefined {
       const next = source[i + 1] ?? "";
       i += 2;
       if (next === "b" || next === "B") return { kind: "edge" };
-      if (next === "u" && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
-      else if (next === "u") i += 4;
-      else if (next === "x") i += 2;
-      else if (next === "c") i += 1;
-      else if ((next === "p" || next === "P") && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
+      if (unicode) {
+        if (next === "u" && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
+        else if (next === "u") i += 4;
+        else if (next === "x") i += 2;
+        else if (next === "c") i += 1;
+        else if ((next === "p" || next === "P") && source[i] === "{") i = source.indexOf("}", i) + 1 || source.length;
+        return { kind: "char", source: source.slice(start, i), min: 1, max: 1 };
+      }
+      // Without u or v, as the agents' patterns run, JavaScript reads these more loosely: \u takes
+      // four hex digits or is the letter u, \x two or is x, \c a letter or is a backslash (the c
+      // after it is a character of its own), \p and \P are letters, and \0 takes up to two more
+      // octal digits. So \u{0,4000} is the letter u repeated, and its repeat counts.
+      if (next === "u" && /^[0-9a-f]{4}/i.test(source.slice(i, i + 4))) i += 4;
+      else if (next === "x" && /^[0-9a-f]{2}/i.test(source.slice(i, i + 2))) i += 2;
+      else if (next === "c" && /^[a-z]/i.test(source[i] ?? "")) i += 1;
+      else if (next === "c") {
+        i -= 1;
+        return { kind: "char", source: "\\\\", min: 1, max: 1 };
+      } else if (next === "0") i += /^[0-7]{0,2}/.exec(source.slice(i, i + 2))![0].length;
       return { kind: "char", source: source.slice(start, i), min: 1, max: 1 };
     }
     if (c === "[") {
       i++;
-      while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
+      // With v, a class may hold classes of its own ([\w--[a-z]]).
+      let depth = 1;
+      while (i < source.length) {
+        if (source[i] === "\\") i += 2;
+        else if (source[i] === "]" && --depth === 0) break;
+        else if (source[i] === "[" && flags.includes("v")) (depth++, i++);
+        else i++;
+      }
       i++;
       return { kind: "char", source: source.slice(start, i), min: 1, max: 1 };
     }
@@ -178,7 +206,8 @@ function pieces(source: string): Piece[][] | undefined {
         if (head.startsWith("?=") || head.startsWith("?!")) (look = true), (i += 2);
         else if (head === "?<=" || head === "?<!") (look = true), (i += 3);
         else if (head.startsWith("?<")) i = source.indexOf(">", i) + 1 || source.length;
-        else i += 2; // (?:
+        // (?: and (?i:, (?-i:, (?im-s: which set flags for the group.
+        else i += /^\?[a-z]*(?:-[a-z]*)?:/i.exec(source.slice(i))?.[0].length ?? 2;
       }
       const inner = alts();
       i++; // )
@@ -211,7 +240,9 @@ function pieces(source: string): Piece[][] | undefined {
  * meet share one of their ends).
  */
 function alphabet(source: string): string[] {
-  const named = [...source].concat([...source.matchAll(/\\u\{([0-9a-f]+)\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi)].map((m) => String.fromCodePoint(parseInt(m[1] ?? m[2] ?? m[3]!, 16))));
+  // \u{...} names a character only with u or v; without, it is a repeat that may be far past U+10FFFF.
+  const codes = [...source.matchAll(/\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi)].map((m) => parseInt(m[1] ?? m[2] ?? m[3]!, 16)).filter((code) => code <= 0x10ffff);
+  const named = [...source].concat(codes.map((code) => String.fromCodePoint(code)));
   const base = Array.from({ length: 128 }, (_, n) => String.fromCharCode(n)).concat(["\u00a0", "\u00e9", "\u00df", "\u0130", "\u017f", "\u212a", "\u0416", "\u4e2d", "\u2028", "\ufeff", "\ud83d"]);
   return [...new Set(base.concat(named))];
 }
@@ -226,8 +257,9 @@ interface Span {
 }
 
 function repeatsInARow(source: string, flags: string): string | undefined {
-  const tree = pieces(source);
-  if (!tree) return undefined;
+  const tree = pieces(source, flags);
+  // What cannot be read cannot be judged, so it is refused (a pattern JavaScript takes always can be).
+  if (!tree) return "it could not be read as a pattern";
   const plain = flags.replace(/[gmy]/g, "");
   const letters = alphabet(source);
   const sets = new Map<string, boolean[]>();
@@ -352,17 +384,31 @@ export const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g,
 /** How long one search may take before the pattern counts as one that never ends. */
 export const MATCH_MS = 1500;
 /**
- * How long a worker is left to finish a search that ran out of time before it is ended. A pattern
- * that passed the shape check ends by itself well before this; ending the worker would not stop
- * the search anyway (memuse.ts), and would cost its memory for good.
+ * How long a worker is left to finish a search that ran out of time before it is ended, while no
+ * other search waits for it. A pattern that passed the shape check ends by itself well before this
+ * (half a second on the worst text on a fast computer, so this covers one twenty times slower);
+ * ending the worker would not stop the search anyway (memuse.ts), and would cost its memory for good.
  */
-export const LATE_MS = 30_000;
+export const LATE_MS = 10_000;
+
+/**
+ * How many workers past their time may be ended early, in any EARLY_WINDOW_MS, because another
+ * search is waiting for one. The balance: ending one costs its memory for the life of the daemon
+ * (measured on Bun 1.3.14: about 22 MB resident, 37 MB private, per ended Worker), but holding it
+ * makes every other agent's term_wait, proc_logs and ready pattern wait too. A worker still busy at
+ * LATE_MS is ended anyway, so ending a search that never ends costs nothing more; only one that
+ * would have finished late is lost. So a waiting search gets a fresh worker at once, up to 3 times
+ * in 10 minutes (at most about 110 MB more in that time), and after that it waits at most LATE_MS.
+ */
+const EARLY_ENDS = 3;
+const EARLY_WINDOW_MS = 10 * 60_000;
 
 /**
  * The searches run in a worker, so the daemon's thread never waits for one. A search that runs
  * longer than MATCH_MS is answered as too slow at once, and its worker is given back to the pool
- * only when it is done, so no more than POOL searches run at any time. The worker's code is a
- * string, which also works inside the one compiled executable.
+ * when it is done, or ended: after LATE_MS, or sooner when another search waits (EARLY_ENDS). A
+ * search in an ended worker may run on, which is why the shape check has to keep every search short.
+ * The worker's code is a string, which also works inside the one compiled executable.
  */
 const WORKER_CODE = `self.onmessage = (event) => {
   const { id, source, flags, texts } = event.data;
@@ -395,20 +441,42 @@ let workerUrl: string | undefined;
  * The workers every lane shares. Bun does not give back a worker's memory when it ends
  * (src/memuse.ts), so there are two for the whole daemon rather than one per agent: two, so that
  * one agent's slow search does not hold up another's. Each runs one search at a time, so a
- * search's time is its own. A worker is ended only when a search in it runs out of time, and the
- * next search starts its replacement. The second is started only when two searches meet.
+ * search's time is its own. A worker is ended only when a search in it runs out of time and is
+ * still at it later (LATE_MS, EARLY_ENDS), and the next search starts its replacement. The second is started only when two searches meet.
  */
 const POOL = 2;
 const idle: KeptWorker[] = Array.from({ length: POOL }, () => new KeptWorker(() => (workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" })))));
 const waitingForWorker: ((worker: KeptWorker) => void)[] = [];
+/** Workers whose search ran out of time and is left to finish, the oldest first. */
+const late: KeptWorker[] = [];
+/** When workers were last ended early, for EARLY_ENDS. */
+const endedEarly: number[] = [];
 
 /** A worker of the pool for one search: a free one, the last used first, or the first one freed. */
 function takeWorker(): Promise<KeptWorker> {
   const free = idle.pop();
-  return free ? Promise.resolve(free) : new Promise((done) => waitingForWorker.push(done));
+  if (free) return Promise.resolve(free);
+  const waiting = new Promise<KeptWorker>((done) => waitingForWorker.push(done));
+  endLate();
+  return waiting;
+}
+
+/**
+ * A search waits for a worker: the oldest one past its time is ended, which settles its search,
+ * and the next search in it starts a fresh one. Not more than EARLY_ENDS in EARLY_WINDOW_MS.
+ */
+function endLate(): void {
+  if (!late.length || !waitingForWorker.length) return;
+  const now = Date.now();
+  while (endedEarly.length && now - endedEarly[0]! > EARLY_WINDOW_MS) endedEarly.shift();
+  if (endedEarly.length >= EARLY_ENDS) return;
+  endedEarly.push(now);
+  late.shift()!.end();
 }
 
 function giveBack(worker: KeptWorker): void {
+  const at = late.indexOf(worker);
+  if (at >= 0) late.splice(at, 1);
   const next = waitingForWorker.shift();
   if (next) next(worker);
   else idle.push(worker);
@@ -449,6 +517,8 @@ class Matcher {
         busy = error.settled;
         if (this.slow.size > 200) this.slow.clear();
         this.slow.add(`${flags}/${source}`);
+        late.push(worker);
+        endLate();
         throw new ToolError(slowSaid(source));
       }
       if (error instanceof WorkerStopped) throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);

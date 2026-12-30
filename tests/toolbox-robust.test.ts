@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "../src/toolbox/outputs";
 import { MAX_LINE, agentPattern, agentRegex, riskyPattern, wildcard } from "../src/toolbox/saferegex";
+import { workerCounts } from "../src/memuse";
 import { ServeService, looseRegex } from "../src/toolbox/serve";
 import { globRule } from "../src/toolbox/system/files";
 
@@ -34,6 +35,27 @@ describe("patterns agents write", () => {
     // Each choice with a repeat costs a search of its own.
     expect(riskyPattern(".*b|.*c")).toMatch(/choices/);
     expect(riskyPattern(".*.*x")).toMatch(/same text/);
+  });
+
+  // Agents' patterns run without the u flag, where \c, \u, \x and \p are read loosely: \u{0,4000}
+  // is the letter u repeated, and \c( is a backslash, a c and a group. These used to be misread,
+  // and a pattern that could not be read was taken; one took 10 s on 500 characters.
+  test("escapes are read as JavaScript reads them without the u flag", () => {
+    const risky = ["\\c(.*.*.*.*x)", "\\u(.*.*.*.*x)", "\\x(.*.*.*.*x)", "\\p{(.*.*.*.*x)}", "\\u{0,4000}\\u{0,4000}\\u{0,4000}x", "\\P{(.*.*x)}", "\\c1(.*.*x)", "\\c_(.*.*x)", "\\u1(.*.*x)", "\\x4(.*.*x)", "\\x{0,4000}\\x{0,4000}x", "\\p{0,4000}\\p{0,4000}x", "\\c{0,40}c{0,40}x", "\\u{2,}u+x", "\\012(.*.*x)", "(?i:\\d*)\\d*x", "\\d*(?-i:\\d*x)"];
+    for (const pattern of risky) {
+      expect([pattern, riskyPattern(pattern, "i")]).toEqual([pattern, expect.stringContaining("same text")]);
+      expect(() => agentRegex(pattern)).toThrow(/refused/);
+    }
+    // The same escapes where they name one character, or stand alone, are taken.
+    for (const fine of ["\\cA.*x", "\\u0041.*x", "\\x41.*x", "\\p.*x", "\\u{3}abc", "\\c+\\c+x", "\\012x", "(?i:ready)|done", "[\\c_]x", "\\u{110000}x"]) {
+      expect([fine, riskyPattern(fine, "i")]).toEqual([fine, undefined]);
+    }
+    // With u, \u{...} and \p{...} are one character each.
+    expect(riskyPattern("\\u{1F600}+x", "u")).toBeUndefined();
+    expect(riskyPattern("(\\p{L}\\d)+", "u")).toBeUndefined();
+    expect(riskyPattern("\\p{L}*\\p{L}*x", "u")).toMatch(/same text/);
+    // What cannot be read as a pattern is refused, not taken.
+    expect(riskyPattern("a)")).toMatch(/could not be read/);
   });
 
   test("repeats that cannot trade characters, or that end the pattern, are taken", () => {
@@ -79,6 +101,18 @@ describe("patterns agents write", () => {
     expect(await going).toMatch(/took too long/);
     // What one lane found slow is refused in every lane.
     expect(await failure(agentPattern(".*y", "", { lane: "session-other" }).test("y"))).toMatch(/took too long/);
+  });
+
+  // A worker whose search ran out of time is not held for the other agents' searches: when one
+  // waits for a worker, the late one is ended and a fresh one started.
+  test("a search waiting for a worker gets a fresh one when the pool's are past their time", async () => {
+    const before = workerCounts().ended;
+    const slowOnes = [agentPattern(".*q", "", { lane: "late-a", ms: 5 }), agentPattern(".*z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
+    await Bun.sleep(1);
+    const waiting = agentPattern("ready", "i", { lane: "late-c" }).test("READY");
+    expect(await waiting).toBe(true);
+    expect(await Promise.all(slowOnes)).toEqual([expect.stringMatching(/took too long/), expect.stringMatching(/took too long/)]);
+    expect(workerCounts().ended).toBeGreaterThan(before);
   });
 
   test("only the end of a long output is searched, and lines are cut", async () => {
