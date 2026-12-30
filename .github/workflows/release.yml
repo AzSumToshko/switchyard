@@ -625,6 +625,12 @@ jobs:
           diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/uploaded.txt" || { echo "::error::The draft's files are not exactly the release's (above: < missing or another size, > extra). Nothing was published. Delete the draft by hand and run this job again."; exit 1; }
           [ "$(releases)" = "$id true" ] || { echo "::error::Another release of $GITHUB_REF_NAME appeared while this one was made. Nothing was published."; exit 1; }
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f "tag_name=$GITHUB_REF_NAME" -f "name=Switchyard $GITHUB_REF_NAME" -F draft=false -f "make_latest=$latest" --silent
+          # GitHub cannot publish "only if the files are these": a file put into the draft in the moment
+          # between the look above and the PATCH is published with it, and the release keeps it for good.
+          # So the published release's files are looked at once more, and anything extra or missing
+          # fails the run loudly, naming it, for the owner to withdraw this version.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | "\(.name) \(.size) \(.state)"' | LC_ALL=C sort > "$RUNNER_TEMP/published.txt"
+          diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/published.txt" || { echo "::error::$GITHUB_REF_NAME was published, but its files are not exactly the release's (above: < missing or another size, > extra). A published release cannot be changed: withdraw this version (delete the release, or mark it a pre-release) and release a new one."; exit 1; }
 
   # The dry run's publish job: the publish job's steps (a YAML alias, so the two cannot drift apart)
   # on what sign-dry-run signed, with only the right to read. It checks the signed files, writes
