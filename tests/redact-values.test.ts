@@ -249,3 +249,29 @@ describe("no input makes the changed rules slow", () => {
     }
   }, 120_000);
 });
+
+// An address without a scheme whose password holds "@", "/" or "(" (14th review): the password is
+// hidden up to the "@" before the host, all of it, and the host stays.
+describe("an address without a scheme, with signs in its password", () => {
+  test("the whole password is hidden, up to the last @ before the host", () => {
+    for (const password of ["p@ssXk9mQ2vL7pRt", "p/ssXk9mQ2vL7pRt", "p(ssXk9mQ2vL7pRt", "a:b@c/d(eXk9mQ2v"]) {
+      for (const line of [`dsn := "admin:${password}@tcp(db:3306)/shop"`, `DATABASE_DSN admin:${password}@tcp(db:3306)/shop`, `db, err := sql.Open("mysql", "admin:${password}@unix(/run/mysqld.sock)/shop")`]) {
+        const shown = redact(line);
+        expect([line, shown.includes("Xk9mQ2v")]).toEqual([line, false]);
+        expect(shown).toContain("admin:");
+        expect(shown).toMatch(/@(?:tcp\(db:3306\)\/shop|unix\(\/run\/mysqld\.sock\)\/shop)/);
+      }
+    }
+    // A word that starts inside brackets is still read from the bracket.
+    expect(redact("Open(admin:Xk9mQ2vL7pRt@tcp(db:3306)/shop)")).not.toContain("Xk9mQ2v");
+    // An address with no password, or one put in, is left as it was.
+    expect(redact('dsn := "root:@tcp(127.0.0.1:3306)/test"')).toBe('dsn := "root:@tcp(127.0.0.1:3306)/test"');
+    expect(redact('dsn := fmt.Sprintf("%s:%s@tcp(%s)/%s", user, pass, host, name)')).toBe('dsn := fmt.Sprintf("%s:%s@tcp(%s)/%s", user, pass, host, name)');
+  });
+  test("a long line of the signs costs its length", () => {
+    const line = `x ${"a:b@c/(".repeat(20_000)}@tcp(db)/x`;
+    const started = performance.now();
+    redact(line);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});

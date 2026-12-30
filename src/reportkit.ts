@@ -1577,25 +1577,34 @@ function redactPiece(text: string): string {
 
 /**
  * Go's and MySQL's addresses without a scheme: user:password@tcp(host:3306)/db. Read back from each
- * "@tcp(" to the start of its word, so a long text costs its length. A value put in (%s, ${x}, {x})
- * is no password written here.
+ * "@tcp(" to the start of its word, so a long text costs its length. The password is hidden up to
+ * that "@", the last before the host, as it may hold "@", "/" or "(" itself; a word that starts
+ * inside brackets (Open(user:password@tcp(...)) is read from the bracket. A value put in (%s,
+ * ${x}, {x}) is no password written here.
  */
 function hideDsnPasswords(text: string): string {
   if (!/@(?:tcp|udp|unix)\(/.test(text)) return text;
-  const stops = " \t\r\n@\"'`/()<>";
+  const word = " \t\r\n\"'`<>";
+  const part = `${word}@/()`;
   let out = "";
   let done = 0;
   for (const found of text.matchAll(/@(?:tcp|udp|unix)\(/g)) {
     const at = found.index;
-    let start = at;
-    while (start > done && at - start < 400 && !stops.includes(text[start - 1]!)) start--;
-    // user:password, the user a plain name, the password anything up to the "@".
-    const colon = text.indexOf(":", start);
-    if (colon < 0 || colon >= at - 1 || !/^[\w.-]{1,100}$/.test(text.slice(start, colon))) continue;
-    const password = text.slice(colon + 1, at);
-    if (/^[%{$]/.test(password) || password.startsWith(HIDDEN)) continue;
-    out += text.slice(done, colon + 1) + HIDDEN;
-    done = at;
+    const back = (stops: string) => {
+      let start = at;
+      while (start > done && at - start < 400 && !stops.includes(text[start - 1]!)) start--;
+      return start;
+    };
+    for (const start of [back(word), back(part)]) {
+      // user:password, the user a plain name, the password anything up to the "@".
+      const colon = text.indexOf(":", start);
+      if (colon < 0 || colon >= at - 1 || !/^[\w.-]{1,100}$/.test(text.slice(start, colon))) continue;
+      const password = text.slice(colon + 1, at);
+      if (/^[%{$]/.test(password) || password.startsWith(HIDDEN)) break;
+      out += text.slice(done, colon + 1) + HIDDEN;
+      done = at;
+      break;
+    }
   }
   return out + text.slice(done);
 }
