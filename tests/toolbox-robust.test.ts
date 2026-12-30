@@ -316,7 +316,9 @@ describe("patterns agents write", () => {
   // it, and the next search starts a new one.
   test("a search that runs out of time stops its helper, and the next search starts a new one", async () => {
     const before = { pool: regexPool(), helpers: processCounts() };
-    const slowOnes = [agentPattern(".*q", "", { lane: "late-a", ms: 5 }), agentPattern(".*z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
+    // Patterns of this test alone: one that ran out of time anywhere in the process (all test files
+    // share one in CI) is refused at once from then on, and not counted as stopped again.
+    const slowOnes = [agentPattern(".*late-a-q", "", { lane: "late-a", ms: 5 }), agentPattern(".*late-b-z", "", { lane: "late-b", ms: 5 })].map((one) => failure(one.find(longest)));
     await Bun.sleep(1);
     const waiting = agentPattern("ready", "i", { lane: "late-c" }).test("READY");
     expect(await waiting).toBe(true);
