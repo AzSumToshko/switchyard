@@ -13,7 +13,7 @@ import { prettyBody } from "./browser";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "./outputs";
 import { VIEWABLE } from "./scopes";
 import { existsSync, which } from "../files";
-import { typedReaches } from "./extras/office";
+import { pastedReaches } from "./extras/office";
 
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
 
@@ -275,13 +275,15 @@ export async function clipboardText(): Promise<string> {
 }
 
 /**
- * Refuses text that, pasted into a spreadsheet, becomes a formula reaching outside the workbook,
- * which the excel tool and typing refuse (typedReaches). The paste may come later, by any button or
- * menu entry, whatever it is named, so the text is refused here, whatever window is in front. It is
- * never quoted back, as it may be a secret's value.
+ * Refuses text that, pasted into a spreadsheet, is a formula reaching outside the workbook, which
+ * the excel tool and typing refuse, or one that autocomplete finishes as such (pastedReaches). The
+ * paste may come later, by any button or menu entry, whatever it is named, so the text is refused
+ * here, whatever window is in front. Code that only calls a function of such a name is taken: it is
+ * no formula when pasted, and an "=" typed in front of it later is judged where it is typed. The
+ * text is never quoted back, as it may be a secret's value.
  */
 export function refuseOnClipboard(text: string): void {
-  if (typedReaches(text)) throw new ToolError("That text holds a spreadsheet formula that reaches outside the workbook (the web, another program, code or a file), or one that autocomplete would finish as such, so it was not put on the clipboard. Formulas like that are written by the user, not by agents.");
+  if (pastedReaches(text)) throw new ToolError("A line of that text would be a spreadsheet formula that reaches outside the workbook (the web, another program, code or a file) when pasted, or one that autocomplete would finish as such, so it was not put on the clipboard. Formulas like that are written by the user, not by agents.");
 }
 
 export async function clipboard(args: { action: "read" | "write"; text?: string }): Promise<ToolResult> {

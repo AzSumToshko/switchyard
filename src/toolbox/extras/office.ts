@@ -346,13 +346,27 @@ const CALLED = new RegExp(`(?:^|[^A-Za-z0-9_.])(?:_xlfn\\.|_xlws\\.)*(?:${REACHI
  * between tabs, is a cell's entry of its own.
  */
 export function typedReaches(text: string): boolean {
-  for (const entry of text.split(/[\r\n\t]/)) {
-    if (reachingFormula(entry) || CALLED.test(entry)) return true;
-    if (!/^\s*[=+\-@]/.test(entry)) continue;
-    const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
-    if (last && REACHING_NAMES.some((name) => name.startsWith(last))) return true;
-  }
-  return false;
+  return text.split(/[\r\n\t]/).some((entry) => CALLED.test(entry) || formulaReaches(entry));
+}
+
+/**
+ * Whether text pasted into a spreadsheet makes a formula that reaches outside the workbook, or one
+ * the user turns into such with one key: an entry (each line, and each stretch between tabs, is a
+ * cell of its own) that starts with =, +, - or @ and reaches out, or that ends in the start of such
+ * a name, which autocomplete finishes with tab. Plain text that only calls a function of that name
+ * (CSS translate(, Python exec(, SQL EXEC() is no formula when pasted; an "=" typed in front of it
+ * afterwards is judged where it is typed (typedReaches, editedReaches).
+ */
+export function pastedReaches(text: string): boolean {
+  return text.split(/[\r\n\t]/).some(formulaReaches);
+}
+
+/** One cell's entry that is a formula reaching outside the workbook, or one that ends in the start of such a name. */
+function formulaReaches(entry: string): boolean {
+  if (reachingFormula(entry)) return true;
+  if (!/^\s*[=+\-@]/.test(entry)) return false;
+  const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+  return Boolean(last && REACHING_NAMES.some((name) => name.startsWith(last)));
 }
 
 /** Whether the letters of a text, in any order, are enough to spell a function of REACHING_NAMES. */
