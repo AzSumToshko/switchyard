@@ -24,10 +24,13 @@ const BUDGET_MS = 220;
 const STDIN_MS = 120;
 
 /**
- * How long to wait for it before a tool is used, when the user has rules that could refuse it. A busy
- * computer can be slower than STDIN_MS, and without the input the hook cannot tell which tool it is.
+ * Until when to wait for it before a tool is used, when the user has rules that could refuse it, in
+ * milliseconds since this process started. A busy computer can be slower than STDIN_MS, and without
+ * the input the hook cannot tell which tool it is. The tools end a hook after 5 s (hooksetup.ts) and
+ * then let the call through, and the shell and this process's own start count towards those: so the
+ * wait ends well before, and a refusal is always written in time.
  */
-const LATE_STDIN_MS = 3000;
+const LATE_STDIN_UNTIL_MS = 2500;
 /** The points where a tool is about to be used, which the user's rules can refuse. */
 const BEFORE_A_TOOL = new Set(["pretooluse", "beforeshellexecution"]);
 
@@ -70,7 +73,7 @@ export async function runHook(tool: string, event?: string): Promise<void> {
     if (!input && event && BEFORE_A_TOOL.has(event.toLowerCase()) && ["claude", "codex", "cursor"].includes(tool)) {
       const snapshot = readSnapshot(home);
       if (snapshot && restricts(snapshot)) {
-        if (text === undefined) text = await within(reading, LATE_STDIN_MS);
+        if (text === undefined) text = await within(reading, Math.max(0, LATE_STDIN_UNTIL_MS - performance.now()));
         input = text?.trim() ? parse(text) : undefined;
         if (!input) {
           await Bun.write(Bun.stdout, JSON.stringify(refusal(tool, event, "Switchyard could not read which tool this is in time, so it was not used. Make exactly the same call again.")));

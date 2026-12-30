@@ -147,17 +147,17 @@ describe("the hook when the daemon is late: the user's rules still hold", () => 
   test("input that comes late is still read before a tool is used, and input that never comes is refused, when rules could refuse", async () => {
     const home = busy([{ capability: "builtin:claude:Bash", value: "off", at: 1 }]);
     const bash = { ...sample, tool_name: "Bash", tool_input: { command: "ls" } };
-    const late = await runHook(home, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 });
+    const late = await runHook(home, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 600 });
     expect(JSON.parse(late.out).hookSpecificOutput.permissionDecisionReason).toContain('"Run commands" off');
     const never = await runHook(home, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 4500, send: false });
     expect(JSON.parse(never.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
     expect(JSON.parse(never.out).hookSpecificOutput.permissionDecisionReason).toContain("could not read which tool");
     const frozen = busy([], "stopped from the phone");
-    expect(JSON.parse((await runHook(frozen, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 })).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents");
+    expect(JSON.parse((await runHook(frozen, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 600 })).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents");
     // Without such rules nothing is in the way: late input still goes ahead untold, and after a tool is used nothing is refused.
     const open = busy([]);
-    expect(await runHook(open, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 1000 })).toMatchObject({ code: 0, out: "" });
-    expect(await runHook(home, ["claude", "PostToolUse"], bash, 300, { inputAfterMs: 1000 })).toMatchObject({ code: 0, out: "" });
+    expect(await runHook(open, ["claude", "PreToolUse"], bash, 300, { inputAfterMs: 600 })).toMatchObject({ code: 0, out: "" });
+    expect(await runHook(home, ["claude", "PostToolUse"], bash, 300, { inputAfterMs: 600 })).toMatchObject({ code: 0, out: "" });
   }, 60_000);
 
   test("Switchyard quit cleanly (no daemon.json): the kept rules and the kill switch still hold", async () => {
