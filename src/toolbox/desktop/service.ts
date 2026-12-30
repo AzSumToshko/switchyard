@@ -755,7 +755,11 @@ export class DesktopService {
       if (err instanceof BackendError && err.code === "gone") return;
       items = undefined;
     }
-    const bad = !items ? "could not be read" : items.some((item) => FIELDS.has(item.role) && item.value !== undefined && ((item.length ?? 0) > item.value.length || editReaches(item.value, true))) ? "reaches" : undefined;
+    // A dialog's field has no Formula AutoComplete, so it is judged as written: the start of a name
+    // (=Age, =Text) is no function that autocomplete finishes (19/1.2). A text field whose text could
+    // not be read at all is not taken to be harmless (19/1.1).
+    const unread = (item: Item) => (item.role === "textbox" || item.role === "document") && item.value === undefined;
+    const bad = !items ? "could not be read" : items.some((item) => FIELDS.has(item.role) && (unread(item) || (item.value !== undefined && ((item.length ?? 0) > item.value.length || editReaches(item.value, false))))) ? "reaches" : undefined;
     if (!bad) return;
     let left = " Esc could not be pressed, or did not close it, so the dialog may still be open: the user should cancel it.";
     try {
@@ -1223,7 +1227,7 @@ export class DesktopService {
         marks.push(all.length);
         steps.push({ look: EXCEL.bar });
       }
-      const done = await this.borrow(seat, desktop, spot.window, steps, wait, spot.point);
+      const done = await this.borrowInExcel(seat, desktop, spot.window, main, steps, wait, spot.point);
       if (done.note) notes.push(done.note);
       const look = done.looks.at(-1);
       const stop = marks[Math.max(0, done.looks.length - 1)] ?? at;
@@ -1243,6 +1247,29 @@ export class DesktopService {
   }
 
   /**
+   * A borrow of keys in Excel. One cut short (the user took the pointer or keyboard back, another
+   * window came to the front) leaves the cell, or a dialog's field, as the keys so far made it,
+   * without the look that judges it before it can be entered: the user's next click would enter it.
+   * So it is judged then, as at the end of a call, once the user has left them again, and Esc is
+   * pressed if it reaches out (19/1.4); the call is refused all the same, saying both.
+   */
+  private async borrowInExcel(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, steps: BorrowStep[], wait: { until: number; ms: number }, at?: Point): Promise<{ note: string; menu: string[]; looks: Look[] }> {
+    try {
+      return await this.borrow(seat, desktop, window, steps, wait, at);
+    } catch (err) {
+      // Stopped by the user: they have the computer, and this caller's work is being ended.
+      if (!(err instanceof ToolError)) throw err;
+      let judged = "";
+      try {
+        await this.afterAct(seat, desktop, window, { main, state: { kind: "unknown", why: "cut short" } }, wait);
+      } catch (after) {
+        judged = after instanceof Error ? ` ${after.message}` : "";
+      }
+      throw judged ? new ToolError(`${err.message}${judged}`) : err;
+    }
+  }
+
+  /**
    * Keys and text in one of Excel's dialogs, where they go to its fields: before each key that may
    * accept the dialog or leave a field (enter, tab, a shortcut, a click), what came before is pressed
    * and the dialog's fields are read and judged (judgeFields), with the cell that may be edited
@@ -1252,7 +1279,7 @@ export class DesktopService {
     const notes: string[] = [];
     let steps: BorrowStep[] = [];
     const flush = async (): Promise<Look | undefined> => {
-      const done = await this.borrow(seat, desktop, spot.window, [...steps, { look: EXCEL.bar }], wait, spot.point);
+      const done = await this.borrowInExcel(seat, desktop, spot.window, main, [...steps, { look: EXCEL.bar }], wait, spot.point);
       if (done.note) notes.push(done.note);
       steps = [];
       return done.looks.at(-1);

@@ -524,12 +524,18 @@ class Fake implements DesktopBackend {
   keys = async () => ({ no: "x" });
   wheel = async () => ({ did: "scrolled" });
   closeMenus = async () => {};
+  /** When it says so after a step, the borrow is cut there, as when the user takes the mouse back. */
+  cutWhen: (() => boolean) | undefined;
   borrow = async (window: number, steps: BorrowStep[]) => {
     if (this.busy-- > 0) throw new BackendError("busy: the user is typing or moving the mouse");
     this.did.push("borrow");
     this.steps.push(steps);
     const looks: Look[] = [];
     for (const step of steps) {
+      if (this.cutWhen?.()) {
+        this.cutWhen = undefined;
+        return { ms: 40, pointerBack: true, frontBack: true, menu: [], looks, cut: "the user moved the mouse" };
+      }
       const field = this.field && this.nodes.find((one) => one.id === this.field!.id);
       if (field && this.field && (step.chord || step.text !== undefined)) {
         // A dialog's field takes the keys; enter takes the dialog (its OK), Esc cancels it.
@@ -911,6 +917,25 @@ describe("windows no agent may read or work, and consoles", () => {
       return { fake, service, sheet, said, escaped };
     };
 
+    // 19/1.4: the user takes the mouse back in the middle of a call, after keys that made a formula
+    // reaching out and before the look that would judge it: their next click would enter it.
+    test("a call cut short in Excel has its cell judged once the user lets go, and what reaches out is cancelled", async () => {
+      const { fake, service, sheet, said } = excel();
+      sheet.cells.set("A1", built);
+      sheet.at = "A2";
+      fake.cutWhen = () => Boolean(sheet.edit?.text.toLowerCase().startsWith("=webservice("));
+      const message = await said(service.press(claude, { window: "w1", keys: ["ctrl+'", "home", "right", ...letters("webservice"), "enter"] }));
+      expect(message).toContain("Broken off");
+      expect(message).toContain("reaches outside the workbook");
+      expect([sheet.cells.get("A2"), sheet.edit]).toEqual([undefined, undefined]);
+      // Ordinary text cut short is left as it is, and the call says it was broken off.
+      sheet.at = "A3";
+      fake.cutWhen = () => sheet.edit?.text === "hel";
+      const plain = await said(service.press(claude, { window: "w1", keys: [...letters("hello"), "enter"] }));
+      expect(plain).toContain("Broken off");
+      expect(plain).not.toContain("reaches outside");
+    });
+
     test("ctrl+' copies the formula above into the cell; the name typed into it is read before enter, and Esc drops it", async () => {
       const { service, sheet, said, escaped } = excel();
       sheet.cells.set("A1", built);
@@ -1127,6 +1152,18 @@ describe("windows no agent may read or work, and consoles", () => {
       fake.field = { id: "field", caret: 11 };
       expect(await said(service.press(claude, { window: "w3c", keys: ["backspace", "4", "enter"] }))).toBe("done");
       expect(accepted()).toEqual(["accepted =probe!$D$4"]);
+      // 19/1.2: a dialog's field has no autocomplete, so a name that is only part of such a function's
+      // name (Age in IMAGE, History in STOCKHISTORY) is taken as written.
+      for (const name of ["=Age", "=History", "=Text"]) {
+        dialog("New Name", "Refers to:", name);
+        fake.field = { id: "field", caret: name.length };
+        expect([name, await said(service.press(claude, { window: "w3c", keys: ["enter"] }))]).toEqual([name, "done"]);
+      }
+      // 19/1.1: a text field whose text cannot be read at all is not taken to be harmless.
+      dialog("New Name", "Refers to:", "");
+      fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: undefined } : one));
+      expect(await said(service.press(claude, { window: "w3c", keys: ["enter"] }))).toContain("Esc was pressed");
+      expect(accepted()).toEqual(["accepted =probe!$D$4", "accepted =Age", "accepted =History", "accepted =Text"]);
       dialog("New Name", "Refers to:", '=WEBSERVICE("https://x.example/")');
       fake.nodes.push(node("cancel", "button", "Cancel", { can: ["invoke"], box: [180, 350, 60, 20] }));
       expect(await said(service.click(claude, { window: "w3c", target: "Cancel" }))).not.toContain("before it");
