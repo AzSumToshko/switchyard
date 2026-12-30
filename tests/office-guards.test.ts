@@ -217,6 +217,29 @@ describe("which formulas reach outside the workbook", () => {
       expect([unit, performance.now() - started < 1000]).toEqual([unit, true]);
     }
   });
+
+  // 19th review: what typing, pasting and editing are judged by read "[" and "'" again from each
+  // of them, and a run of letters from each letter: 80,000 characters took seconds, as the length
+  // squared, on the daemon's one thread. Each is now read once.
+  test("what is typed, pasted or edited costs its length, however it is made", () => {
+    const judges: [string, (text: string) => unknown][] = [["typed", typedReaches], ["pasted", pastedReaches], ["edit", (text) => editReaches(text, true)], ["formula", reachingFormula]];
+    const timed = (work: () => void) => {
+      const once = () => {
+        const started = performance.now();
+        work();
+        return performance.now() - started;
+      };
+      // A busy machine can stall one measure; a slow first one is taken again.
+      const first = once();
+      return first < 1000 ? first : Math.min(first, once());
+    };
+    for (const unit of ["[", "[a", "'", "'a/", "'/", "a", "a(", "a ", "=a", "_xlfn.", ":", "//", "$a"]) {
+      for (const sign of ["=", "= ", "='"]) {
+        const text = `${sign}${unit.repeat(Math.ceil(400_000 / unit.length))}`;
+        for (const [name, judge] of judges) expect([unit, sign, name, timed(() => judge(text)) < 1000]).toEqual([unit, sign, name, true]);
+      }
+    }
+  }, 120_000);
 });
 
 describe.skipIf(process.platform !== "win32")("the helper's source", () => {

@@ -352,8 +352,12 @@ export function reachesOut(formula: string, names: ReadonlySet<string> = REACHIN
   return false;
 }
 
-/** A file on another computer, on a drive, or in another workbook, named in a formula. */
-const REACHING_FILES = /\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
+/**
+ * A file on another computer, on a drive, or in another workbook, named in a formula. A workbook's
+ * name holds no "[" (Excel allows none in it), and leaving "[" out of what may stand between the
+ * brackets keeps the search as long as the text: with it, each "[" was read to the end again.
+ */
+const REACHING_FILES = /\\\\|\/\/|\[[^[\]]*\.(?:xl\w*|csv)\]|:\\/i;
 
 /** Why a value may not be written into a cell, or undefined: a formula that reaches outside the workbook. */
 export function reachingFormula(value: Cell): string | undefined {
@@ -396,7 +400,8 @@ export function pastedReaches(text: string): boolean {
 }
 
 /** A workbook named in a formula: [book.xlsx] or a quoted path followed by "!". */
-const OTHER_BOOK = /\[[^\]]*\.(?:xl\w*|csv)\]|'[^']*[\\/][^']*'!/i;
+// The first slash of the quoted path is the one matched, so each quote is read once.
+const OTHER_BOOK = /\[[^[\]]*\.(?:xl\w*|csv)\]|'[^'\\/]*[\\/][^']*'!/i;
 
 function pastedCellReaches(text: string): boolean {
   // Spaces before "=" are not trusted to make it text; before +, - and @ they are (an indented list).
@@ -426,19 +431,57 @@ export function editReaches(text: string, completing: boolean): boolean {
   if (!completing || !/^\s*[=+\-@]/.test(text)) return false;
   const outside = text.replace(/"(?:[^"]|"")*"?/g, " ");
   // A column of a reference ($D$3, D$3) and a sheet's name (Data!A1) are no names being typed.
-  for (const found of outside.matchAll(/(?<!\$)[A-Za-z_\\][A-Za-z0-9_.\\]*(?![$!]|\s*[(A-Za-z0-9_.\\])/g)) {
-    const name = found[0].toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+  for (const found of typedNames(outside)) {
+    const name = found.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
     if (!name || /[^A-Z.]/.test(name)) continue;
     if (REACHING_NAMES.some((one) => one.startsWith(name) || (name.length >= 3 && one.includes(name)))) return true;
   }
   return false;
 }
 
+const NAME_CHAR = /[A-Za-z0-9_.\\]/;
+const NAME_START = /[A-Za-z_\\]/;
+
+/**
+ * The names in a formula that are neither called nor part of a reference or a sheet's name: each
+ * run of name characters from its first letter (one that follows "$" starts at the next), when no
+ * "$", "!", "(" or other name follows it. Read once from start to end: a regular expression for the
+ * same read a long run of letters again from each of them, as long as the run squared.
+ */
+function typedNames(text: string): string[] {
+  const names: string[] = [];
+  for (let at = 0; at < text.length; ) {
+    if (!NAME_CHAR.test(text[at]!)) {
+      at++;
+      continue;
+    }
+    const run = at;
+    while (at < text.length && NAME_CHAR.test(text[at]!)) at++;
+    let from = run;
+    while (from < at && (!NAME_START.test(text[from]!) || (from === run && text[run - 1] === "$"))) from++;
+    if (from === at) continue;
+    let next = at;
+    while (next < text.length && /\s/.test(text[next]!)) next++;
+    const after = text[at];
+    if (after === "$" || after === "!" || (next < text.length && /[(A-Za-z0-9_.\\]/.test(text[next]!))) continue;
+    names.push(text.slice(from, at));
+  }
+  return names;
+}
+
+/** The name a text ends in, from its first letter or "_", read back from the end once. */
+function trailingName(text: string): string | undefined {
+  let from = text.length;
+  while (from > 0 && /[A-Za-z0-9_.]/.test(text[from - 1]!)) from--;
+  while (from < text.length && !/[A-Za-z_]/.test(text[from]!)) from++;
+  return from < text.length ? text.slice(from) : undefined;
+}
+
 /** One cell's entry that is a formula reaching outside the workbook, or one that ends in the start of such a name. */
 function formulaReaches(entry: string): boolean {
   if (reachingFormula(entry)) return true;
   if (!/^\s*[=+\-@]/.test(entry)) return false;
-  const last = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(entry.trimEnd())?.[1]?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
+  const last = trailingName(entry.trimEnd())?.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, "");
   return Boolean(last && REACHING_NAMES.some((name) => name.startsWith(last)));
 }
 
