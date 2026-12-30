@@ -355,6 +355,40 @@ export function typedReaches(text: string): boolean {
   return false;
 }
 
+/** Whether the letters of a text, in any order, are enough to spell a function of REACHING_NAMES. */
+function spellsReachingName(text: string): boolean {
+  const have = new Map<string, number>();
+  for (const letter of text.toUpperCase().replace(/[^A-Z]/g, "")) have.set(letter, (have.get(letter) ?? 0) + 1);
+  return REACHING_NAMES.some((name) => {
+    const need = new Map<string, number>();
+    for (const letter of name.replace(/[^A-Z]/g, "")) need.set(letter, (need.get(letter) ?? 0) + 1);
+    return [...need].every(([letter, count]) => (have.get(letter) ?? 0) >= count);
+  });
+}
+
+/**
+ * Whether a cell's entry that keys edited inside the cell (spreadsheetEntries: f2, home, end, the
+ * arrows while editing, backspace, delete) may end as a formula that reaches outside the workbook.
+ * There the caret moves, so what was typed may stand in any order and in part, and after f2 next
+ * to the cell's earlier text, which is not known here. So it is judged by what its pieces could
+ * make together, not by how they were typed:
+ * - with the earlier text, any letter (it may finish a name there, or start one autocomplete
+ *   finishes), a formula sign (=, +, -, @, which may turn that text into a formula), "(" (a call),
+ *   or a path's \ / [ may complete a reaching formula;
+ * - without it, the entry is a formula only if a sign was typed, and then any letter or path sign
+ *   may make one (a name, an autocomplete start, //server);
+ * - plain text whose letters can spell a reaching name and which holds "(" is refused as typed
+ *   text is (CALLED), as "=" in front later makes it a formula.
+ * Numbers, spaces and punctuation are still taken, and so is plain text without a sign.
+ */
+export function editedReaches(entry: { text: string; older: boolean }): boolean {
+  const { text, older } = entry;
+  if (typedReaches(text)) return true;
+  if (older && /[=+\-@(\\/[\p{L}]/u.test(text)) return true;
+  if (/[=+\-@]/.test(text) && /[\\/[\p{L}]/u.test(text)) return true;
+  return text.includes("(") && spellsReachingName(text);
+}
+
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
 const cut = (text: string, max: number, from = 0) => {

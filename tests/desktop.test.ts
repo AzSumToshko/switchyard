@@ -8,13 +8,13 @@ import { dirname, join } from "node:path";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { secretsOf } from "../src/toolbox/secrets/index";
-import { chord, chords, isClose, opensCode, opensMenu, pastes, typedText } from "../src/toolbox/desktop/keys";
+import { chord, chords, isClose, opensCode, opensMenu, pastes, spreadsheetEntries, typedText } from "../src/toolbox/desktop/keys";
 import { FILE_DIALOG_TITLES, OFFICE_CODE_WORDS, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { refuseOnClipboard } from "../src/toolbox/misc";
 import INPUT_SOURCE from "../src/toolbox/desktop/helper/input.cs.txt" with { type: "text" };
 import WINDOWS_SOURCE from "../src/toolbox/desktop/helper/windows.cs.txt" with { type: "text" };
 import { BackendError, type BorrowStep, type DesktopBackend, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
-import { DesktopService, PASTE_WORDS, pickApp, pickWindow, placed, windowId } from "../src/toolbox/desktop/service";
+import { DesktopService, PASTE_WORDS, pickApp, pickWindow, placed, refuseReachingKeys, windowId } from "../src/toolbox/desktop/service";
 import { compact, diff, find, marks, parseTarget, resolve, under, write, type Item } from "../src/toolbox/desktop/tree";
 import { isConsole, isSwitchyard, ownFolders, privateWindow } from "../src/toolbox/desktop/sensitive";
 import { clientAgent, type Caller } from "../src/toolbox/outputs";
@@ -158,6 +158,72 @@ test("nothing follows Office's shortcuts to its macros in the same call, and key
   expect(typedText(chords(["ctrl+v"]))).toBe("\n");
   for (const keys of ["alt", "alt+h", "f10", "shift+f10", "apps"]) expect([keys, opensMenu(chord(keys))]).toEqual([keys, true]);
   expect(opensMenu(chord("ctrl+s"))).toBe(false);
+});
+
+// In a cell being edited, f2, home, the arrows, backspace and delete move the caret: "=(B2)", f2,
+// home, right and a name's letters make =name(B2) though no line holds the name and its "(" (16/1.1).
+test("keys that edit inside a cell are read as the cell's entry, and judged by what its pieces could make", () => {
+  const letters = (word: string) => word.split("");
+  expect(spreadsheetEntries(chords(["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", ...letters("webservice"), "enter"]))).toEqual([{ text: "=(b2)webservice", edited: true, older: false }]);
+  expect(spreadsheetEntries(chords(["1", "tab", "a", "down", "f2", "end", "0", "enter", "=", "left", "x"]))).toEqual([
+    { text: "1", edited: false, older: false },
+    { text: "a", edited: false, older: false },
+    { text: "0", edited: true, older: true },
+    { text: "=x", edited: false, older: false },
+  ]);
+  const excel = { process: "EXCEL" };
+  const judged = (keys: string[], clip?: string) => {
+    try {
+      refuseReachingKeys(excel, chords(keys), clip);
+      return "taken";
+    } catch (err) {
+      return (err as Error).message.includes("reaches outside the workbook") ? "refused" : (err as Error).message;
+    }
+  };
+  const refused = [
+    // The review's list, and the same with the cell's own text, other caret keys and names.
+    ["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", ...letters("webservice"), "enter"],
+    ["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", ...letters("webservice")],
+    ["f2", "home", "right", ...letters("webservice"), "enter"],
+    ["f2", "ctrl+left", "right", ...letters("call"), "enter"],
+    ["f2", "home", "=", "enter"],
+    ["f2", "home", "shift+2", "enter"],
+    ["f2", "end", "shift+9", "enter"],
+    ["=", "shift+9", "a", "1", "shift+0", "left", "left", "left", "left", "f2", "r", "t", "d", "enter"],
+    ["shift+9", "a", "1", "shift+0", "home", "=", ...letters("image"), "enter"],
+    ["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", "w", "tab"],
+    ["=", "x", "backspace", "p", "y", "shift+9", "1", "shift+0", "enter"],
+    ["=", "shift+9", "b", "2", "shift+0", "delete", ...letters("exec"), "enter"],
+    ["=", "a", "1", "home", "end", "/", "/", "enter"],
+    // Plain text that can spell a name next to "(", which a later "=" makes a formula.
+    ["shift+9", "b", "2", "shift+0", "home", ...letters("webservice"), "enter"],
+    // A formula that points at a cell with an arrow, or breaks its line, is one entry.
+    ["=", "left", ...letters("webs"), "tab"],
+    ["=", "alt+enter", ...letters("webs"), "tab"],
+    // Insert Function puts a name into the cell.
+    ["=", "shift+f3", ...letters("webservice"), "enter"],
+  ];
+  for (const keys of refused) expect([keys.join(" "), judged(keys)]).toEqual([keys.join(" "), "refused"]);
+  // A paste in the middle of an edit is one of its pieces.
+  expect(judged(["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", "ctrl+v", "enter"], "WEBSERVICE")).toBe("refused");
+  // Ordinary data entry: values, tab and enter between cells, arrows between cells, a formula typed
+  // straight, and edits that type numbers or plain text.
+  const taken = [
+    ["1", "2", "tab", "3", "enter"],
+    [...letters("hello"), "down", ...letters("world"), "enter"],
+    ["down", "down", "5", "right", "6", "up", "7"],
+    ["ctrl+home", ...letters("name"), "tab", ...letters("age"), "enter"],
+    ["=", "s", "u", "m", "shift+9", "a", "1", "shift+;", "a", "3", "shift+0", "enter"],
+    ["=", "left", "shift+=", "left", "left", "enter"],
+    ["f2", "end", "0", "enter"],
+    ["f2", "backspace", "backspace", "4", "2", "enter"],
+    [...letters("total"), "home", "shift+t", "delete", "enter"],
+    ["delete", "down", "delete", "1", "enter"],
+    ["shift+tab", "escape", "home", "end"],
+  ];
+  for (const keys of taken) expect([keys.join(" "), judged(keys)]).toEqual([keys.join(" "), "taken"]);
+  // Only in a spreadsheet.
+  expect(() => refuseReachingKeys({ process: "notepad" }, chords(["f2", "home", "=", ...letters("webservice"), "enter"]))).not.toThrow();
 });
 
 describe("reading a window", () => {
@@ -622,11 +688,15 @@ describe("windows no agent may read or work, and consoles", () => {
     // Key by key, and with autocomplete's tab.
     expect(await refused(service.press(claude, { window: "w1", keys: ["=", "w", "e", "b", "s", "e", "r", "v", "i", "c", "e", "shift+9", "a", "1", "shift+0", "enter"] }))).toContain("reaches outside the workbook");
     expect(await refused(service.press(claude, { window: "w1", keys: ["=", "c", "tab"] }))).toContain("reaches outside the workbook");
+    // With the caret moved inside the cell, in one list (16/1.1).
+    expect(await refused(service.press(claude, { window: "w1", keys: ["=", "shift+9", "b", "2", "shift+0", "f2", "home", "right", "w", "e", "b", "s", "e", "r", "v", "i", "c", "e", "enter"] }))).toContain("reaches outside the workbook");
+    expect(await refused(service.press(claude, { window: "w2", keys: ["f2", "home", "right", "c", "a", "l", "l", "enter"] }))).toContain("reaches outside the workbook");
     // As a control's value.
     expect(await refused(service.action(claude, { window: "w1", action: "set_value", target: "Save", value: "=WEBSERVICE(A1)" }))).toContain("reaches outside the workbook");
     expect(fake.did.filter((one) => !one.startsWith("cursor"))).toEqual([]);
     // Ordinary formulas go in, and the same text is only text in Notepad.
     expect(await refused(service.type(claude, { window: "w1", text: "=SUM(A1:A3)" }))).toBe("typed");
+    expect(await refused(service.press(claude, { window: "w1", keys: ["4", "2", "tab", "f2", "end", "0", "enter", "down", "7"] }))).toBe("typed");
     expect(await refused(service.type(claude, { window: "w3", text: "=WEBSERVICE(A1)" }))).toBe("typed");
   });
 

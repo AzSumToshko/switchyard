@@ -121,13 +121,84 @@ export function opensMenu(codes: number[]): boolean {
 export function typedText(list: number[][], pasted?: string): string {
   return list.map((codes) => {
     if (pasted !== undefined && pastes(codes)) return pasted;
-    const shift = codes.includes(0x10);
-    const rest = codes.filter((key) => key !== 0x10);
-    if (rest.length !== 1) return "\n";
-    const key = rest[0]!;
-    if (key >= 0x41 && key <= 0x5a) return String.fromCharCode(shift ? key : key + 32);
-    return CHARACTERS[key]?.[shift ? 1 : 0] ?? "\n";
+    return typedBy(codes) ?? "\n";
   }).join("");
+}
+
+/** The character one chord types on a US keyboard, or undefined when it types none. */
+function typedBy(codes: number[]): string | undefined {
+  const shift = codes.includes(0x10);
+  const rest = codes.filter((key) => key !== 0x10);
+  if (rest.length !== 1) return undefined;
+  const key = rest[0]!;
+  if (key >= 0x41 && key <= 0x5a) return String.fromCharCode(shift ? key : key + 32);
+  return CHARACTERS[key]?.[shift ? 1 : 0];
+}
+
+/** One cell's entry as a list of keys makes it in a spreadsheet (spreadsheetEntries). */
+export interface CellEntry {
+  /** What was typed or pasted into it, in the order it was typed. */
+  text: string;
+  /** Keys moved the caret or deleted inside the cell, so the pieces may stand in another order. */
+  edited: boolean;
+  /** It was opened with f2 (or Insert Function), so the cell's earlier text is part of it too. */
+  older: boolean;
+}
+
+const [ENTER, TAB, ESC, BACKSPACE, F2, F3] = [0x0d, 0x09, 0x1b, 0x08, 0x71, 0x72];
+const ARROWS = new Set([0x25, 0x26, 0x27, 0x28]);
+
+/**
+ * A list of keys as the entries it makes in a spreadsheet's cells. typedText ends a line at every
+ * key that types nothing, but in a cell being edited, f2, home, end, the arrows, backspace and
+ * delete move the caret or take characters out: "=(B2)", f2, home, right, then "webservice" is
+ * =webservice(B2), though no line holds the name and its "(" together. So the keys are walked as
+ * Excel takes them:
+ * - Typing starts an entry; enter, tab and esc end it (with shift or ctrl too).
+ * - Before anything is typed, arrows, home, end and the page keys move between cells, delete
+ *   empties the cell, and other shortcuts do what they do; none of them is part of an entry.
+ * - f2 opens the cell with its earlier text, which is not known here (`older`). Backspace opens it
+ *   empty. Either way, from then on arrows move the caret (`edited`).
+ * - Once typing started, an arrow ends a plain entry (Excel moves to the next cell), but in a
+ *   formula it points at a cell, whose reference does not count. Home, end, the page keys,
+ *   backspace, delete and every other shortcut with ctrl or alt move or change what is in the cell
+ *   (`edited`); alt+enter is a line break inside it, read as a space, as a formula reads it.
+ * A paste types the clipboard's text, when it is given.
+ */
+export function spreadsheetEntries(list: number[][], pasted?: string): CellEntry[] {
+  const entries: CellEntry[] = [];
+  let entry: CellEntry | undefined;
+  const open = (older = false): CellEntry => (entry ??= { text: "", edited: older, older });
+  const close = () => {
+    if (entry) entries.push(entry);
+    entry = undefined;
+  };
+  for (const codes of list) {
+    const ctrl = codes.includes(0x11);
+    const alt = codes.includes(0x12);
+    const rest = codes.filter((key) => key !== 0x10 && key !== 0x11 && key !== 0x12);
+    const key = rest.length === 1 ? rest[0]! : undefined;
+    const char = ctrl || alt ? undefined : typedBy(codes);
+    if (pasted !== undefined && pastes(codes)) open().text += pasted;
+    else if (char !== undefined) open().text += char;
+    else if (key === ENTER && alt) open().text += " ";
+    else if ((key === ENTER || key === TAB || key === ESC) && !alt && !(key === TAB && ctrl)) close();
+    else if (key === F2 && codes.length === 1) {
+      const now = open(true);
+      now.edited = true;
+    } else if (key === F3 && codes.includes(0x10) && codes.length === 2) {
+      // Insert Function puts a function's name, chosen in a dialog, into the cell.
+      const now = open(true);
+      now.edited = now.older = true;
+    } else if (key === BACKSPACE && !entry) open().edited = true;
+    else if (!entry) continue;
+    else if (key !== undefined && ARROWS.has(key) && !ctrl && !alt && !entry.edited) {
+      // A formula points at cells with the arrows; plain text is entered and the next cell taken.
+      if (!/^\s*[=+\-@]/.test(entry.text)) close();
+    } else entry.edited = true;
+  }
+  close();
+  return entries;
 }
 
 /** alt+f4: asking a window to close has a message of its own, which needs no keyboard. */

@@ -8,8 +8,8 @@ import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from ".
 import { judged } from "../tooldef";
 import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
-import { typedReaches } from "../extras/office";
-import { chords as readChords, isClose, opensMenu, pastes, typedText } from "./keys";
+import { editedReaches, typedReaches } from "../extras/office";
+import { chords as readChords, isClose, opensMenu, pastes, spreadsheetEntries } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
@@ -28,6 +28,19 @@ const SPREADSHEETS = new Set(["excel", "scalc", "soffice", "soffice.bin", "et"])
 export function refuseReachingFormula(window: Pick<WindowInfo, "process">, text: string | undefined): void {
   if (text === undefined || !isSpreadsheet(window)) return;
   if (typedReaches(text)) throw new ToolError(`That would put a formula into ${window.process} that reaches outside the workbook (the web, another program, code or a file), or start one that autocomplete finishes as such. Formulas like that are written by the user, not by agents.`);
+}
+
+/**
+ * Refuses a list of keys that would make such a formula in a spreadsheet, read cell by cell as
+ * Excel takes the keys (spreadsheetEntries). An entry typed straight is judged as typed text; one
+ * edited inside the cell is judged by what its pieces could make in any order (editedReaches).
+ */
+export function refuseReachingKeys(window: Pick<WindowInfo, "process">, list: number[][], pasted?: string): void {
+  if (!isSpreadsheet(window)) return;
+  for (const entry of spreadsheetEntries(list, pasted)) {
+    if (!entry.edited) refuseReachingFormula(window, entry.text);
+    else if (editedReaches(entry)) throw new ToolError(`In ${window.process}, keys that move the caret or delete inside a cell (f2, home, end, arrows while editing, backspace, delete) were mixed with typing letters, a formula sign or a path in the same cell: the pieces could make a formula that reaches outside the workbook (the web, another program, code or a file). Type the cell's whole new content instead: select the cell and type it, or use desktop_type.`);
+  }
 }
 
 const isSpreadsheet = (window: Pick<WindowInfo, "process">) => SPREADSHEETS.has(window.process.toLowerCase().replace(/\.exe$/, ""));
@@ -895,7 +908,7 @@ export class DesktopService {
       // with one of them what is on the clipboard is judged as well.
       const pasting = list.some(pastes);
       const clip = pasting || list.some(opensMenu) ? await this.pasted(desktop, spot.window, pasting) : undefined;
-      refuseReachingFormula(spot.window, typedText(list, clip));
+      refuseReachingKeys(spot.window, list, clip);
       if (!pasting) refuseReachingFormula(spot.window, clip);
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });
