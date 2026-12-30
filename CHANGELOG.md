@@ -39,6 +39,19 @@ the Android app goes to 0.22.5.
 - The app's service is built with Bun 1.3.14. The version before could stop the service without
   warning while matching some kinds of text.
 
+### Memory use
+- The service no longer grows by tens of megabytes each time it looks for tool updates, or each time
+  an agent waits for a pattern in a program's output: the helper threads for these are kept and
+  shared.
+- Short pieces kept from long outputs, prompts and log lines no longer keep the whole text in memory.
+- The agent's browser keeps only the type and size of pictures given inline, not the pictures.
+- A phone that stops reading its live connection (an app Android has frozen) is let go after about
+  a megabyte; the app connects again by itself and catches up.
+- Reports of sessions outside Switchyard keep a limited number of turns in memory.
+- Once an hour the service's log says how much memory it uses and how much it keeps, in numbers only.
+- Closing a browser nobody used no longer writes an error to the log when Windows still holds its
+  folder; the folder is removed later.
+
 ### Reports and the terminal
 - A secret that wraps onto the next row of a terminal is hidden as a whole.
 - More kinds of keys and addresses are hidden: database addresses without a scheme, npm tokens,
