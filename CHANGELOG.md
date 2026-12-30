@@ -5,10 +5,17 @@
 A sixteenth review's fixes for computer control and for agents' search patterns.
 
 ### Computer control
-- In Excel, the text of the cell being edited is read just before a key, a click or the end of a
-  call could enter it. A formula that reaches the internet, another program or a file is cancelled
-  with Esc, and the agent is told. When the text cannot be read, Esc is pressed as well. Ordinary
-  editing works again: F2 to fix a typo, backspace in a formula, text such as "Totals (draft)".
+- In Excel, the text of the cell being edited is read from the formula bar just before a key, a
+  click, a ribbon button or the end of a call could enter it. A formula that reaches the internet,
+  another program or a file is cancelled with Esc, and the agent is told. When the text cannot be
+  read, Esc is pressed as well. Ordinary editing works: typing values, F2 to fix a typo, backspace
+  in a formula, text such as "Totals (draft)".
+- Typing many cells in Excel brings it to the front once per call, not once per cell: the cell is
+  checked between the keys while the agent has the keyboard.
+- In Excel's dialogs, such as a new name or a validation or formatting rule, the formula fields
+  are read before OK and at the end of every call. One that reaches outside the workbook cancels
+  the dialog.
+- A HYPERLINK whose address is made from cells counts as reaching outside the workbook.
 - In other spreadsheet programs, keys that move the caret inside a cell (f2, home, end, the arrows
   while editing, backspace, delete) can no longer be mixed with typing letters or a formula sign in
   the same cell. Typing values and moving between cells work as before.
@@ -32,7 +39,8 @@ A sixteenth review's fixes for computer control and for agents' search patterns.
   for letters that match without regard to case, instead of being tried on a sample. Checking a
   pattern takes a few milliseconds, even when it nests groups deeply.
 - Searches run in two small helper programs. One that runs too long is stopped at once, which frees
-  its processor and memory, and other agents' waits go on working meanwhile.
+  its processor and memory, and other agents' waits go on working meanwhile. Its pattern is refused
+  to that agent for ten minutes, and to every agent once it ran too long for two of them.
 - A program's name longer than any file name is refused before it is looked up, and so is a
   program path that is too long together with the folder it starts in.
 
