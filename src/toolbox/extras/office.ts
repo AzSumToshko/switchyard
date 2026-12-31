@@ -278,7 +278,7 @@ function builtLink(tokens: FormulaToken[], open: number): boolean {
  * handed on to be called (MAP(A1:A3,WEBSERVICE), LET(f,RTD,f(...))), except inside one of `plain`
  * (=SUM(PY)). A name next to "!" or ":" is a sheet or a range (Call!A1, PY:PY), and one with "$"
  * in it a cell (PY$1). A "|" outside a string is the "program|topic" form. A HYPERLINK whose link
- * is made from the workbook counts too (builtLink). A string, quote or bracket that never closes
+ * is made from the workbook counts too (builtLink), and so does one handed on as a function. A string, quote or bracket that never closes
  * leaves the rest read as it is.
  */
 export function reachesOut(formula: string, names: ReadonlySet<string> = REACHING_SET, plain: ReadonlySet<string> = PLAIN_SET): boolean {
@@ -337,9 +337,14 @@ export function reachesOut(formula: string, names: ReadonlySet<string> = REACHIN
     if (mark(token) === ")") { calls.pop(); continue; }
     const name = nameOf(token);
     if (name === "HYPERLINK" && mark(tokens[index + 1]) === "(" && builtLink(tokens, index + 1)) return true;
-    if (!names.has(name)) continue;
+    // HYPERLINK handed on as a function (MAP(A1:A3,HYPERLINK)) makes its links from cells (19/1.5).
+    const handed = name === "HYPERLINK";
+    if (!names.has(name) && !handed) continue;
     const next = mark(tokens[index + 1]);
-    if (next === "(") return true;
+    if (next === "(") {
+      if (handed) continue;
+      return true;
+    }
     // "@" before a name only asks for one value of it: the name is still the argument.
     let back = index - 1;
     while (back >= 0 && mark(tokens[back]) === "@") back--;

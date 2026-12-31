@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "../src/toolbox/outputs";
-import { MAX_LINE, agentPattern, agentRegex, regexPool, riskyPattern, wildcard } from "../src/toolbox/saferegex";
+import { MAX_LINE, Outage, agentPattern, agentRegex, plainSearch, regexPool, riskyPattern, wildcard } from "../src/toolbox/saferegex";
 import { processCounts } from "../src/memuse";
 import { charsOf, rangesOf } from "../src/toolbox/regexchars";
 import { ServeService, looseRegex } from "../src/toolbox/serve";
@@ -416,5 +416,27 @@ describe("a call that was given up", () => {
     const caller: Caller = { key: "task-robust2", label: "t", taskId: "robust2", cwd: dir, roots: [dir] };
     expect(await failure(serve.start(caller, { command: "echo hi", ready_log: "(a+)+$" }))).toMatch(/refused.*Nothing was started/s);
     expect(serve.list().some((one) => one.owner === "task-robust2")).toBe(false);
+  });
+});
+
+// 19/2.2: a search helper that cannot be started made every search wait for it, up to 15 s each.
+describe("when the search helper cannot be started", () => {
+  test("after two failures in a row the helpers are left alone for a while, and one that works ends that", () => {
+    const outage = new Outage(1000);
+    outage.failed(0);
+    expect(outage.now(10)).toBe(false);
+    outage.failed(20);
+    expect([outage.now(30), outage.now(1019), outage.now(1021)]).toEqual([true, true, false]);
+    outage.worked();
+    outage.failed(2000);
+    expect(outage.now(2001)).toBe(false);
+  });
+
+  test("a plain word or phrase is still searched, as the helper would; a real pattern is not", () => {
+    expect(plainSearch("Ready", "i", ["starting", "server is ready now"])).toEqual({ index: 1, at: 10, text: "ready" });
+    expect(plainSearch("Ready", "", ["server is ready"])).toBeNull();
+    expect(plainSearch(new RegExp("a/b").source, "", ["x a/b"])).toEqual({ index: 0, at: 2, text: "a/b" });
+    expect(plainSearch("listening on port", "i", ["Listening on port 3000"])?.at).toBe(0);
+    for (const pattern of ["ready|up", "a.*b", "^x", "x+", "(a)", "[ab]", "a{2}", "a\\d", "end$", "a?"]) expect([pattern, plainSearch(pattern, "", ["a"])]).toEqual([pattern, undefined]);
   });
 });

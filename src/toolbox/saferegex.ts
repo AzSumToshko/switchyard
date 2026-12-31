@@ -499,6 +499,48 @@ function giveBack(helper: KeptProcess): void {
   else idle.push(helper);
 }
 
+/**
+ * When the helpers cannot be started (or keep dying), every search would wait for a start that
+ * fails, up to START_MS each, and start one again (19/2.2). After two such failures in a row, for
+ * OUTAGE_MS: a plain word or phrase is searched here, which takes time in proportion to the text;
+ * any other pattern is refused at once and the agent told why. Then the helpers are tried again.
+ */
+export class Outage {
+  private failures = 0;
+  private at = 0;
+  constructor(private readonly ms = 2 * 60_000) {}
+  failed(now = Date.now()): void {
+    this.failures++;
+    this.at = now;
+  }
+  worked(): void {
+    this.failures = 0;
+  }
+  /** Whether the helpers are left alone now. */
+  now(now = Date.now()): boolean {
+    return this.failures >= 2 && now - this.at < this.ms;
+  }
+}
+const outage = new Outage();
+
+/**
+ * A pattern with no special characters, searched without a helper: undefined when the pattern is
+ * not plain, null when it is and nothing matched. A plain pattern cannot take long however it is
+ * searched (RegExp.source writes "/" as "\/", which is plain too).
+ */
+export function plainSearch(source: string, flags: string, texts: string[]): Found | null | undefined {
+  const text = source.replace(/\\\//g, "/");
+  if (/[\\^$.*+?()[\]{}|]/.test(text)) return undefined;
+  const regex = new RegExp(text, flags.replace(/[gy]/g, ""));
+  for (const [index, one] of texts.entries()) {
+    const match = regex.exec(one);
+    if (match) return { index, at: match.index, text: match[0] };
+  }
+  return null;
+}
+
+const outageSaid = "Pattern searches are not working right now: the search helper could not be started twice in a row. A plain word or phrase still works; try the pattern again in a few minutes.";
+
 /** How many searches were stopped at their deadline, how many wait for a helper, and how many helpers run, for tests and the record. */
 export function regexPool(): { stopped: number; waiting: number; running: number } {
   return { stopped, waiting: waitingForHelper.length, running: helpers.filter((one) => one.running).length };
@@ -516,23 +558,33 @@ class Matcher {
 
   constructor(private readonly lane: string) {}
 
-  /** The first of `texts` the pattern matches, one search at a time. */
-  find(source: string, flags: string, texts: string[], ms = MATCH_MS): Promise<Found | undefined> {
+  /**
+   * The first of `texts` the pattern matches, one search at a time. `caller` is the lane of whoever
+   * asks: when too many lanes are busy it shares this queue, and a pattern that runs out of time is
+   * then noted against its own lane, not this queue's owner (19/2.3).
+   */
+  find(source: string, flags: string, texts: string[], ms = MATCH_MS, caller = this.lane): Promise<Found | undefined> {
     this.used = Date.now();
     this.busy++;
-    const run = this.queue.then(() => this.once(source, flags, texts, ms)).finally(() => this.busy--);
+    const run = this.queue.then(() => this.once(source, flags, texts, ms, caller)).finally(() => this.busy--);
     this.queue = run.catch(() => {});
     return run;
   }
 
-  private async once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
-    if (isSlow(`${flags}/${source}`, this.lane)) throw new ToolError(slowSaid(source));
+  private async once(source: string, flags: string, texts: string[], ms: number, caller: string): Promise<Found | undefined> {
+    if (isSlow(`${flags}/${source}`, caller)) throw new ToolError(slowSaid(source));
     if (!texts.length) return undefined;
+    if (outage.now()) {
+      const found = plainSearch(source, flags, texts);
+      if (found === undefined) throw new ToolError(outageSaid);
+      return found ?? undefined;
+    }
     const helper = await takeHelper(Date.now() - this.lateAt < LATE_LANE_MS);
     try {
       // It may have been found slow (here, or in two other lanes) while this one waited for a helper.
-      if (isSlow(`${flags}/${source}`, this.lane)) throw new ToolError(slowSaid(source));
+      if (isSlow(`${flags}/${source}`, caller)) throw new ToolError(slowSaid(source));
       const answer = await helper.send<{ index?: number; at?: number; text?: string; error?: string }>({ source, flags, texts }, ms);
+      outage.worked();
       if (answer.error) throw new ToolError(`The pattern could not be used: ${answer.error}.`);
       return answer.index! >= 0 ? { index: answer.index!, at: answer.at!, text: answer.text! } : undefined;
     } catch (error) {
@@ -540,10 +592,13 @@ class Matcher {
         // Its helper was stopped, and the pattern is refused for a while (isSlow).
         stopped++;
         this.lateAt = Date.now();
-        noteSlow(`${flags}/${source}`, this.lane);
+        noteSlow(`${flags}/${source}`, caller);
         throw new ToolError(slowSaid(source));
       }
-      if (error instanceof WorkerStopped) throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);
+      if (error instanceof WorkerStopped) {
+        outage.failed();
+        throw new ToolError(`The pattern could not be used: ${error.message || "the search failed"}.`);
+      }
       throw error;
     } finally {
       // One stopped at a deadline is started again at once: the next search, often another agent's
@@ -603,7 +658,7 @@ export function agentPattern(source: string, flags = "i", options: { loose?: boo
     }
     kept.reverse();
     const skipped = texts.length - kept.length;
-    return matcher.find(regex.source, cleanFlags, kept, options.ms).then((found) => (found ? { ...found, index: found.index + skipped } : undefined));
+    return matcher.find(regex.source, cleanFlags, kept, options.ms, options.lane ?? "").then((found) => (found ? { ...found, index: found.index + skipped } : undefined));
   };
   return {
     source: regex.source,

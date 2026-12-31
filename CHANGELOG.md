@@ -2,11 +2,18 @@
 
 ## 0.24.2
 
+### Computer control
+- In a spreadsheet, a HYPERLINK handed on as a function, as in `=MAP(A1:A3,HYPERLINK)`, counts as
+  reaching outside the workbook, as one whose address is made from cells already did.
+
 ### Steadier
 - With a long PATH, Switchyard no longer pauses for up to a second or two again and again: where
   each agent's program is found is remembered for a minute instead of searched for on every update.
 - A schedule's trigger that watches a project's top folder no longer leaves the Code page without
   news of changes in that project's subfolders.
+- When the helper that runs agents' search patterns cannot be started twice in a row, searches no
+  longer wait up to 15 seconds each: for two minutes a plain word or phrase is searched without it,
+  and any other pattern is refused at once with the reason.
 - The wake relay (tools/wake-relay) says that it closes each connection after its answer, so a
   check of it from Settings does not fail now and then on a connection being closed.
 
