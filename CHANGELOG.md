@@ -5,6 +5,8 @@
 ### Steadier
 - With a long PATH, Switchyard no longer pauses for up to a second or two again and again: where
   each agent's program is found is remembered for a minute instead of searched for on every update.
+- A schedule's trigger that watches a project's top folder no longer leaves the Code page without
+  news of changes in that project's subfolders.
 - The wake relay (tools/wake-relay) says that it closes each connection after its answer, so a
   check of it from Settings does not fail now and then on a connection being closed.
 

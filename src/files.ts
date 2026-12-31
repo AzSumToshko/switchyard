@@ -16,7 +16,7 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { delimiter, isAbsolute } from "node:path";
+import { delimiter, isAbsolute, sep } from "node:path";
 
 /**
  * The longest path that is handed to the file system. Windows names no file past 32,767
@@ -181,6 +181,12 @@ export const spawnSync = ((command: string, ...rest: unknown[]) => {
  * event, or an error, closes the watcher and calls `ended` once (with the error, if there was one);
  * `changed` hears every other event, with the file's name relative to the folder ("" when none is
  * given). Throws as fs.watch does when the folder cannot be watched.
+ *
+ * Bun 1.3.14 gives two fs.watch calls on the same path in one process one watcher, and the first
+ * decides for both whether subfolders count: a trigger's watch of a project's top folder made the
+ * Code page's recursive watch of it deaf to every subfolder. A watch without subfolders is given
+ * the path with a separator at its end, which Bun takes as another path; the names it then reports
+ * begin with a separator, which is taken off.
  */
 export function watchFolder(
   folder: string,
@@ -188,7 +194,9 @@ export function watchFolder(
   changed: (event: string, file: string) => void,
   ended: (error?: Error) => void,
 ): fs.FSWatcher {
-  if (tooLong(folder)) throw nameTooLong("watch");
+  const flat = !options.recursive && process.platform === "win32" && !folder.endsWith(sep);
+  const path = flat ? folder + sep : folder;
+  if (tooLong(path)) throw nameTooLong("watch");
   let over = false;
   const end = (error?: Error) => {
     if (over) return;
@@ -196,9 +204,10 @@ export function watchFolder(
     watcher.close();
     ended(error);
   };
-  const watcher = fs.watch(folder, options, (event, file) => {
+  const watcher = fs.watch(path, options, (event, file) => {
     if (over) return;
-    const name = file == null ? "" : String(file);
+    const given = file == null ? "" : String(file);
+    const name = flat && given.startsWith(sep) ? given.slice(1) : given;
     if (name && isAbsolute(name)) return end();
     changed(event, name);
   });

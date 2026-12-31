@@ -344,6 +344,29 @@ describe("watching a folder that is deleted", () => {
     }, 10_000);
   }
 
+  // Bun 1.3.14 gave two watches of one path one watcher, set up by the first: a trigger's watch of
+  // a project's top folder left the Code page's watch of the same folder deaf to its subfolders.
+  test("a watch without subfolders does not make a later one of the same folder deaf to them", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "sy-watch-"));
+    mkdirSync(join(folder, "sub"));
+    const flat: string[] = [], deep: string[] = [];
+    const first = watchFolder(folder, { recursive: false }, (_event, file) => flat.push(file), () => {});
+    const second = watchFolder(folder, { recursive: true }, (_event, file) => deep.push(file), () => {});
+    try {
+      await Bun.sleep(100);
+      writeFileSync(join(folder, "top.log"), "x");
+      writeFileSync(join(folder, "sub", "a.txt"), "x");
+      await until(() => deep.includes(join("sub", "a.txt")) && flat.includes("top.log"), 3000);
+      expect(deep).toContain(join("sub", "a.txt"));
+      expect(flat).toContain("top.log");
+      expect(flat).not.toContain(join("sub", "a.txt"));
+    } finally {
+      first.close();
+      second.close();
+      removeSync(folder, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   test("the editor is told to look at a deleted folder again, and stops watching it", async () => {
     const base = mkdtempSync(join(tmpdir(), "sy-watch-"));
     const root = join(base, "project");
