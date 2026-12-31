@@ -56,6 +56,11 @@ onWindows("a real window", () => {
     expect(text).not.toContain("hunter2");
     expect((await service.snapshot(caller, { find: "city 2" })).text).toContain('listitem "City 2"');
     expect((await service.snapshot(caller, { scope: "Notes" })).text).toContain("First line");
+    // Text fields that were read, the password's too (it is not read out on purpose), are not said
+    // to be unreadable: that flag makes an Excel dialog be cancelled.
+    const fields = (await helper.snapshot(form.hwnd)).items.filter((one) => one.role === "textbox" || one.role === "document");
+    expect(fields.length).toBeGreaterThan(1);
+    expect(fields.filter((one) => one.unread).map((one) => one.name)).toEqual([]);
   }, slow);
 
   test("typing, pressing and choosing work in the background, and each answer says what changed", async () => {

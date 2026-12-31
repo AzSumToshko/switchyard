@@ -494,16 +494,23 @@ class Fake implements DesktopBackend {
   sheet: Sheet | undefined;
   /** Its looks read nothing, as a helper that cannot read the program's keyboard. */
   blind = false;
-  /** In a dialog of Excel's: the field that has the keyboard, by its node, and where its caret is. */
-  field: { id: string; caret: number } | undefined;
+  /**
+   * In a dialog of Excel's: the field that has the keyboard, by its node, and where its caret is.
+   * With a window, the field is among that window's nodes and takes keys only while its dialog is open.
+   */
+  field: { id: string; caret: number; hwnd?: number } | undefined;
+  /** Nodes of a window of their own, where a test needs two dialogs' fields apart. */
+  nodesOf = new Map<number, Node[]>();
+  /** Windows the list leaves out (no title, cloaked), which can still be read by their handle. */
+  unlisted: WindowInfo[] = [];
   screens = async () => [];
   windows = async () => this.windowList;
   user = async () => this.state;
   snapshot = async (window: number) => {
-    const found = this.windowList.find((entry) => entry.hwnd === window);
+    const found = this.windowList.find((entry) => entry.hwnd === window) ?? this.unlisted.find((entry) => entry.hwnd === window);
     if (!found) throw new BackendError("gone");
     // As the helper does, an empty value is left out.
-    return { window: found, items: structuredClone(this.nodes).map((one) => (one.value === "" ? { ...one, value: undefined } : one)), truncated: false, ms: 1 };
+    return { window: found, items: structuredClone(this.nodesOf.get(window) ?? this.nodes).map((one) => (one.value === "" ? { ...one, value: undefined } : one)), truncated: false, ms: 1 };
   };
   act = async (_window: number, element: string, doing: string, options: { value?: string } = {}) => {
     if (element === "canvas") return { no: "no pattern for it" };
@@ -537,7 +544,8 @@ class Fake implements DesktopBackend {
         this.cutWhen = undefined;
         return { ms: 40, pointerBack: true, frontBack: true, menu: [], looks, cut: "the user moved the mouse" };
       }
-      const field = this.field && this.nodes.find((one) => one.id === this.field!.id);
+      const own = this.field?.hwnd;
+      const field = this.field && (own === undefined || this.sheet?.dialog?.hwnd === own) ? (own === undefined ? this.nodes : (this.nodesOf.get(own) ?? [])).find((one) => one.id === this.field!.id) : undefined;
       if (field && this.field && (step.chord || step.text !== undefined)) {
         // A dialog's field takes the keys; enter takes the dialog (its OK), Esc cancels it.
         if (step.chord?.length === 1 && (step.chord[0] === 0x0d || step.chord[0] === 0x1b)) {
@@ -1062,6 +1070,30 @@ describe("windows no agent may read or work, and consoles", () => {
       expect(await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }))).toBe("done");
     });
 
+    // A dialog opened from another one (Name Manager's New): its fields are judged before the key
+    // that may accept it, not only the fields of the dialog the call was given.
+    test("a dialog opened from a dialog is judged before the key that may accept it", async () => {
+      const { fake, service, sheet, said } = excel();
+      fake.windowList.push(win(60, "Name Manager", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 }), win(61, "New Name", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 }));
+      fake.nodesOf.set(60, [node("new", "button", "New...", { can: ["invoke"], box: [110, 320, 60, 20] })]);
+      fake.nodesOf.set(61, [node("refers", "textbox", "Refers to:", { can: ["value"], value: "=webservice(B2)", box: [110, 320, 60, 20] })]);
+      sheet.dialog = { hwnd: 60, modal: true };
+      sheet.opens = { codes: [0x12, 0x4e], hwnd: 61, modal: true };
+      fake.field = { id: "refers", caret: 15, hwnd: 61 };
+      expect(await said(service.press(claude, { window: "w3c", keys: ["alt+n", "enter"] }))).toContain("reaches outside the workbook");
+      expect(fake.did.filter((one) => one.startsWith("accepted"))).toEqual([]);
+    });
+
+    // A dialog the window list leaves out (no title, cloaked) is read by its handle all the same.
+    test("a dialog the window list leaves out is still judged at the end of the call", async () => {
+      const { fake, service, sheet, said } = excel();
+      sheet.opens = { codes: [0x11, 0x72], hwnd: 62, modal: true };
+      fake.unlisted = [win(62, "", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 })];
+      fake.nodesOf.set(62, [node("refers", "textbox", "Refers to:", { can: ["value"], value: '=WEBSERVICE("https://x.example/")', box: [110, 320, 60, 20] })]);
+      expect(await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }))).toContain("reaches outside the workbook");
+      expect(fake.steps.at(-1)).toEqual([{ chord: [0x1b] }]);
+    });
+
     // Round 19: real Excel shows the text being edited only in the formula bar's child (18/1.1), and
     // a key list is one borrow in which the helper checks the text before each key that may enter
     // it (18/1.4).
@@ -1188,6 +1220,10 @@ describe("windows no agent may read or work, and consoles", () => {
       // 19/1.1: a text field whose text cannot be read at all is not taken to be harmless.
       dialog("New Name", "Refers to:", "");
       fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: undefined, can: [] } : one));
+      expect(await said(service.press(claude, { window: "w3c", keys: ["enter"] }))).toContain("Esc was pressed");
+      // One that offers its text, but whose reading failed: the helper says so, and it is not taken to be empty.
+      dialog("Data Validation", "Source:", "");
+      fake.nodes = fake.nodes.map((one) => (one.id === "field" ? { ...one, value: undefined, can: ["value"], unread: true } : one));
       expect(await said(service.press(claude, { window: "w3c", keys: ["enter"] }))).toContain("Esc was pressed");
       expect(accepted()).toEqual(["accepted =probe!$D$4", "accepted =Age", "accepted =History", "accepted =Text", "accepted =probe!$D$3"]);
       dialog("New Name", "Refers to:", '=WEBSERVICE("https://x.example/")');

@@ -141,18 +141,32 @@ namespace SwitchyardDesktop {
       if (Yes(e, HasScrollItem)) can.Add("into_view");
       bool secret = Yes(e, Password); if (secret) states.Add("password");
       if (Yes(e, HasRange)) { can.Add("range"); object v = Prop(e, Range); if (v is double) o.Set("value", ((double)v).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)); }
+      // A text field's text is read, or it is said that it could not be: an empty one has no value
+      // and no flag, so the two are told apart.
+      bool field = role == "document" || role == "textbox", read = secret;
       if (Yes(e, HasValue)) {
-        bool ro = Yes(e, ReadOnly); if (!ro) can.Add("value"); else if (role == "textbox" || role == "document") states.Add("readonly");
+        bool ro = Yes(e, ReadOnly); if (!ro) can.Add("value"); else if (field) states.Add("readonly");
         // A password is never read out, not even its length.
-        string v = secret ? "" : Text(e, Value);
+        string v = secret ? "" : Prop(e, Value) as string;
+        if (v != null) read = true; else v = "";
         if (v.Length > 0) { o.Set("value", Cut(v, 4000)); if (v.Length > 4000) o.Set("length", v.Length); }
       }
       if (Yes(e, HasText)) {
         can.Add("text");
-        if (!secret && !o.ContainsKey("value") && (role == "document" || role == "textbox")) {
-          try { IUIAutomationTextPattern t = e.GetCurrentPattern(10014) as IUIAutomationTextPattern; string v = t == null ? "" : t.DocumentRange.GetText(4000); if (!string.IsNullOrEmpty(v)) o.Set("value", v.Replace('\r', '\n')); } catch { }
+        if (!secret && !o.ContainsKey("value") && field) {
+          try {
+            IUIAutomationTextPattern t = e.GetCurrentPattern(10014) as IUIAutomationTextPattern;
+            string v = t == null ? null : t.DocumentRange.GetText(4001);
+            if (v != null) {
+              read = true;
+              // Longer than shown: its full length is not known, only that it is more.
+              if (v.Length > 4000) { v = v.Substring(0, 4000); o.Set("length", 4001); }
+              if (v.Length > 0) o.Set("value", v.Replace('\r', '\n'));
+            }
+          } catch { }
         }
       }
+      if (field && !read && (Yes(e, HasValue) || Yes(e, HasText))) o.Set("unread", true);
       string action = Text(e, LegacyAction); if (action.Length > 0) o.Set("action", Cut(action, 40));
       if (states.Count > 0) o.Set("states", states);
       if (can.Count > 0) o.Set("can", can);

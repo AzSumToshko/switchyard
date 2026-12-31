@@ -58,8 +58,10 @@ export interface Node {
   /** The shortcut it shows. */
   keys?: string;
   value?: string;
-  /** The value's full length, when it was cut. */
+  /** The value's full length, when it was cut (at least this long, when the full length is not known). */
   length?: number;
+  /** A text field whose text could not be read (not an empty one: that has no value and no flag). */
+  unread?: boolean;
   states?: string[];
   /** What it can do without the pointer: invoke, toggle, select, expand, scroll, into_view, value, range, text. */
   can?: string[];

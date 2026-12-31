@@ -746,8 +746,10 @@ export class DesktopService {
    */
   private async judgeOpened(seat: Seat, desktop: DesktopBackend, window: WindowInfo, main: WindowInfo, state: CellState, where: string, wait: { until: number; ms: number }): Promise<void> {
     if (state.kind !== "dialog" || state.hwnd === window.hwnd) return;
-    const opened = (await desktop.windows()).find((one) => one.hwnd === state.hwnd);
-    if (opened) await this.judgeFields(seat, desktop, opened, main, where, wait);
+    // A window the list leaves out (no title, a popup's class, cloaked) is still read by its handle:
+    // one that cannot be read is cancelled, not let through.
+    const opened = (await desktop.windows()).find((one) => one.hwnd === state.hwnd) ?? { ...main, hwnd: state.hwnd, title: "", owner: main.hwnd, foreground: true, minimized: false, maximized: false };
+    await this.judgeFields(seat, desktop, opened, main, where, wait);
   }
 
   /**
@@ -771,8 +773,8 @@ export class DesktopService {
     // (=Age, =Text) is no function that autocomplete finishes (19/1.2). A text field whose text could
     // not be read at all is not taken to be harmless (19/1.1). The helper leaves an empty field's value
     // out, so one with no value is empty when its text can be read (it can take a value or text, or is
-    // read-only), and unread only when it cannot.
-    const unread = (item: Item) => (item.role === "textbox" || item.role === "document") && item.value === undefined && !item.can?.some((one) => one === "value" || one === "text") && !item.states?.includes("readonly");
+    // read-only), and unread when it cannot, or when the helper says reading it failed.
+    const unread = (item: Item) => (item.role === "textbox" || item.role === "document") && item.value === undefined && !item.states?.includes("readonly") && (item.unread === true || !item.can?.some((one) => one === "value" || one === "text"));
     const bad = !items ? "could not be read" : items.some((item) => FIELDS.has(item.role) && (unread(item) || (item.value !== undefined && ((item.length ?? 0) > item.value.length || editReaches(item.value, false))))) ? "reaches" : undefined;
     if (!bad) return;
     let left = " Esc could not be pressed, or did not close it, so the dialog may still be open: the user should cancel it.";
@@ -1305,6 +1307,8 @@ export class DesktopService {
         const state = this.noted(main, cellState(await flush()));
         await this.judgeCell(seat, desktop, spot.window, main, state, Boolean(unit.codes && completes(unit.codes)), where, wait);
         await this.judgeFields(seat, desktop, spot.window, main, where, wait);
+        // A dialog its keys opened in turn (Name Manager's New): judged before the key that may accept it.
+        await this.judgeOpened(seat, desktop, spot.window, main, state, where, wait);
       }
       if (unit.codes && steps.length) steps.push({ sleep: 25 });
       steps.push(...unit.steps);

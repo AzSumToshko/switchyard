@@ -15,9 +15,10 @@ Fixes from four more reviews of computer control and of agents' search patterns.
 - In Excel's dialogs, such as a new name or a validation or formatting rule, the formula fields
   are read before OK and at the end of every call. One that reaches outside the workbook, or a
   text field that cannot be read, cancels the dialog. A name such as `=Age` or `=History` in such a
-  field is taken as written. An empty field passes.
-- A dialog that the agent's keys open from the sheet, such as Ctrl+F3 for names, is checked the
-  same way at the end of the call: it is not left holding a formula that reaches outside.
+  field is taken as written. An empty field passes; one whose text could not be read does not.
+- A dialog that the agent's keys open, from the sheet (Ctrl+F3 for names) or from another dialog
+  (Name Manager's New), is checked the same way before a key that may accept it and at the end of
+  the call: it is not left holding a formula that reaches outside.
 - When you move the mouse or type while an agent works in Excel, its call stops, and once you let
   go the cell it was editing is checked as at the end of a call.
 - A HYPERLINK whose address is made from cells counts as reaching outside the workbook.
