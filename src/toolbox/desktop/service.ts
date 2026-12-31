@@ -782,7 +782,10 @@ export class DesktopService {
       // A dropdown open in the dialog takes the first Esc.
       for (let tries = 0; tries < 2 && left; tries++) {
         await this.borrow(seat, desktop, window, [{ chord: [0x1b] }], wait);
-        if (!(await desktop.windows()).some((one) => one.hwnd === window.hwnd)) left = "";
+        // Closed when it is out of the list and its handle is gone: a dialog the list leaves out is
+        // never in it, open or not.
+        const listed = (await desktop.windows()).some((one) => one.hwnd === window.hwnd);
+        if (!listed && (await desktop.snapshot(window.hwnd, { max: 1 }).then(() => false, (err) => err instanceof BackendError && err.code === "gone"))) left = "";
       }
     } catch {
       // said in `left`

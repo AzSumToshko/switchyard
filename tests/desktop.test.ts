@@ -1090,8 +1090,11 @@ describe("windows no agent may read or work, and consoles", () => {
       sheet.opens = { codes: [0x11, 0x72], hwnd: 62, modal: true };
       fake.unlisted = [win(62, "", "EXCEL", { cls: "bosa_sdm_XL9", owner: 1, pid: 10 })];
       fake.nodesOf.set(62, [node("refers", "textbox", "Refers to:", { can: ["value"], value: '=WEBSERVICE("https://x.example/")', box: [110, 320, 60, 20] })]);
-      expect(await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }))).toContain("reaches outside the workbook");
-      expect(fake.steps.at(-1)).toEqual([{ chord: [0x1b] }]);
+      const message = await said(service.press(claude, { window: "w1", keys: ["ctrl+f3"] }));
+      expect(message).toContain("reaches outside the workbook");
+      // Out of the list is not closed: this one stays open, so Esc is pressed twice and the user told.
+      expect(fake.steps.slice(-2)).toEqual([[{ chord: [0x1b] }], [{ chord: [0x1b] }]]);
+      expect(message).toContain("may still be open");
     });
 
     // Round 19: real Excel shows the text being edited only in the formula bar's child (18/1.1), and
