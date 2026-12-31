@@ -231,9 +231,11 @@ describe.skipIf(!PYTHON)("the wake relay (tools/wake-relay)", () => {
         text += new TextDecoder().decode(value);
       }
       const base = `http://127.0.0.1:${text.match(/PORT (\d+)/)![1]}`;
-      const post = (path: string, key?: string) => fetch(`${base}${path}`, { method: "POST", headers: key ? { authorization: `Bearer ${key}` } : {} });
+      // A new connection each time: the relay closes each after one answer, and a pooled one could
+      // be reused just as it closes (ECONNRESET on CI).
+      const post = (path: string, key?: string) => fetch(`${base}${path}`, { method: "POST", headers: key ? { authorization: `Bearer ${key}` } : {}, keepalive: false });
 
-      expect((await fetch(`${base}/health`)).status).toBe(200);
+      expect((await fetch(`${base}/health`, { keepalive: false })).status).toBe(200);
       expect((await post("/wake")).status).toBe(401);
       expect((await post("/wake", "test-secret-012345678X")).status).toBe(401);
       expect(received).toHaveLength(0);

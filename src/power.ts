@@ -458,7 +458,7 @@ export class Power {
     if (!(await relayNameOk(url))) throw new PowerError("The relay's name does not lead to an address on your Tailscale network right now, so its secret is not sent there. Is Tailscale on on this computer?");
     let response: Response;
     try {
-      response = await fetch(`${url}/check`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, redirect: "error", signal: AbortSignal.timeout(8000) });
+      response = await fetch(`${url}/check`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, redirect: "error", keepalive: false, signal: AbortSignal.timeout(8000) });
     } catch {
       throw new PowerError(`The relay at ${url} did not answer. Check that the machine it runs on is on, and that this computer reaches it over Tailscale.`);
     }
