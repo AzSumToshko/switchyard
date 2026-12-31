@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_NAME, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which } from "../src/files";
+import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_NAME, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which, whichSoon } from "../src/files";
 import { Watcher } from "../src/ide/watch";
 import { PathError, projectPath, saveCopy } from "../src/toolbox/outputs";
 import { commit } from "../src/gitops";
@@ -428,4 +428,27 @@ test("the lint sees a program started from child_process, and a deep readdir", (
   expect(startsAndDeepReads(`readdirSync(dir, {\n  withFileTypes: true,\n  recursive: true,\n})`)).toEqual(["readdir with both recursive and withFileTypes"]);
   expect(startsAndDeepReads(`await readdir(join(a, b), { recursive: true, withFileTypes: true })`)).toHaveLength(1);
   expect(startsAndDeepReads(`readdirSync(dir, { recursive: true }); readdirSync(join(dir, "x"), { withFileTypes: true })`)).toEqual([]);
+});
+
+// The daemon finds each agent's program every time it lists the agents; a search of a long PATH
+// took milliseconds each, so what was found is remembered for a minute, and for no longer than PATH.
+test("a program found in PATH is remembered, but a changed PATH is searched again", () => {
+  const saved = process.env.PATH;
+  const first = mkdtempSync(join(tmpdir(), "switchyard-which-a-")), second = mkdtempSync(join(tmpdir(), "switchyard-which-b-"));
+  const name = `sy-which-${process.pid}`;
+  const program = join(first, `${name}.cmd`);
+  writeFileSync(program, "@echo off\r\n");
+  try {
+    process.env.PATH = first;
+    expect(whichSoon(name)?.toLowerCase()).toBe(program.toLowerCase());
+    // Removed: remembered all the same, within the minute.
+    removeSync(program);
+    expect(whichSoon(name)?.toLowerCase()).toBe(program.toLowerCase());
+    process.env.PATH = second;
+    expect(whichSoon(name)).toBeNull();
+  } finally {
+    process.env.PATH = saved;
+    removeSync(first, { recursive: true, force: true });
+    removeSync(second, { recursive: true, force: true });
+  }
 });

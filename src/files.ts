@@ -104,6 +104,25 @@ export function which(command: string, options?: { PATH?: string; cwd?: string }
   return options ? Bun.which(command, options) : Bun.which(command);
 }
 
+const found = new Map<string, { at: number; path: string | null }>();
+/**
+ * which() for a bare name in the process's own PATH, remembered for a minute. The daemon asks for
+ * every agent's launch each time it lists the agents (every state it sends), and with a long PATH
+ * each search takes milliseconds, which added up to pauses of a second or more on a busy computer.
+ * A program installed or removed is seen within a minute, and at once when PATH changes.
+ */
+export function whichSoon(command: string): string | null {
+  // The PATH searched is the one it is remembered by (Bun.which alone may read the PATH the process started with).
+  const PATH = process.env.PATH ?? "";
+  const key = `${command}\0${PATH}`;
+  const hit = found.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.path;
+  const path = which(command, { PATH });
+  if (found.size >= 64) found.clear();
+  found.set(key, { at: Date.now(), path });
+  return path;
+}
+
 /**
  * Whether a program's name or path may be handed to Bun.spawn: one longer than any file can have
  * ends Bun, and so does a bare name longer than any file's name, looked up in PATH's folders.

@@ -10,7 +10,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { existsSync, spawnSync, which } from "./files";
+import { existsSync, spawnSync, whichSoon } from "./files";
 
 // ---------------- versions ----------------
 
@@ -210,7 +210,7 @@ export function pickAdapter(copies: AdapterCopy[], prefs: AdapterPrefs = {}, nod
 let nodeCache: { version?: string; path?: string } | undefined;
 /** The version of the node on PATH, asked once per process. */
 export function nodeVersion(): string | undefined {
-  const path = which("node") ?? undefined;
+  const path = whichSoon("node") ?? undefined;
   if (nodeCache && nodeCache.path === path) return nodeCache.version;
   let version: string | undefined;
   if (path) {

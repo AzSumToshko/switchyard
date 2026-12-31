@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.2
+
+### Steadier
+- With a long PATH, Switchyard no longer pauses for up to a second or two again and again: where
+  each agent's program is found is remembered for a minute instead of searched for on every update.
+
 ## 0.24.1
 
 Fixes from four more reviews of computer control and of agents' search patterns.
