@@ -14,6 +14,9 @@
 - When the helper that runs agents' search patterns cannot be started twice in a row, searches no
   longer wait up to 15 seconds each: for two minutes a plain word or phrase is searched without it,
   and any other pattern is refused at once with the reason.
+- A page in an agent's browser that logs or sends requests without pause no longer holds up
+  Switchyard: its messages are handled a few milliseconds at a time, and past 20,000 waiting its
+  logging and network news are left out.
 - The wake relay (tools/wake-relay) says that it closes each connection after its answer, so a
   check of it from Settings does not fail now and then on a connection being closed.
 

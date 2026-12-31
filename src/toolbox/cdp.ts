@@ -25,6 +25,13 @@ export interface CdpConnection {
   close(): void;
 }
 
+/** How long messages are handled before the daemon gets a turn, in milliseconds. */
+const TURN_MS = 8;
+/** Messages that may wait at once before a page's logging and network news are left out. */
+const MAX_INBOX = 20_000;
+/** How those events begin, as the browser writes them (the method first). */
+const NOISY = ['{"method":"Runtime.consoleAPICalled"', '{"method":"Network.', '{"method":"Log.entryAdded"', '{"method":"Runtime.exceptionThrown"'];
+
 /** One connection to a browser. Commands for a tab carry that tab's session id. */
 export class Cdp implements CdpConnection {
   private next = 1;
@@ -33,34 +40,33 @@ export class Cdp implements CdpConnection {
   closed = false;
   onClose: () => void = () => {};
 
+  /** Messages come in, not yet handled, in the order they came. */
+  private inbox: string[] = [];
+  private draining = false;
+  /** Events left out because too many waited, counted for the record. */
+  dropped = 0;
+
   private constructor(private socket: WebSocket) {
+    // A page that logs or sends requests without pause sends thousands of messages; handled all at
+    // once they kept the daemon from anything else for up to about 2 s on a busy computer. They are
+    // handled in order, a few milliseconds at a time, and the daemon takes its turn in between.
     socket.addEventListener("message", (event) => {
-      let message: any;
-      try {
-        message = JSON.parse(typeof event.data === "string" ? event.data : Buffer.from(event.data as ArrayBuffer).toString("utf8"));
-      } catch {
+      const text = typeof event.data === "string" ? event.data : Buffer.from(event.data as ArrayBuffer).toString("utf8");
+      // Too many waiting: a page's logging and network news are left out; answers and every other event are kept.
+      if (this.inbox.length >= MAX_INBOX && NOISY.some((start) => text.startsWith(start))) {
+        this.dropped++;
         return;
       }
-      if (message.id !== undefined) {
-        const pending = this.waiting.get(message.id);
-        if (!pending) return;
-        this.waiting.delete(message.id);
-        clearTimeout(pending.timer);
-        if (message.error) pending.reject(new CdpError(message.error.message ?? "the browser refused the command"));
-        else pending.resolve(message.result);
-        return;
-      }
-      for (const handler of this.handlers) {
-        try {
-          handler(message.method, message.params ?? {}, message.sessionId);
-        } catch (err) {
-          console.error("a browser event could not be handled:", err);
-        }
+      this.inbox.push(text);
+      if (!this.draining) {
+        this.draining = true;
+        setImmediate(() => this.drain());
       }
     });
     const ended = () => {
       if (this.closed) return;
       this.closed = true;
+      this.inbox = [];
       for (const pending of this.waiting.values()) {
         clearTimeout(pending.timer);
         pending.reject(new CdpError("The browser closed."));
@@ -70,6 +76,40 @@ export class Cdp implements CdpConnection {
     };
     socket.addEventListener("close", ended);
     socket.addEventListener("error", ended);
+  }
+
+  private drain(): void {
+    const until = performance.now() + TURN_MS;
+    let at = 0;
+    while (at < this.inbox.length && performance.now() < until) this.handle(this.inbox[at++]!);
+    this.inbox.splice(0, at);
+    if (this.inbox.length && !this.closed) setImmediate(() => this.drain());
+    else this.draining = false;
+  }
+
+  private handle(text: string): void {
+    let message: any;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (message.id !== undefined) {
+      const pending = this.waiting.get(message.id);
+      if (!pending) return;
+      this.waiting.delete(message.id);
+      clearTimeout(pending.timer);
+      if (message.error) pending.reject(new CdpError(message.error.message ?? "the browser refused the command"));
+      else pending.resolve(message.result);
+      return;
+    }
+    for (const handler of this.handlers) {
+      try {
+        handler(message.method, message.params ?? {}, message.sessionId);
+      } catch (err) {
+        console.error("a browser event could not be handled:", err);
+      }
+    }
   }
 
   static connect(url: string, timeoutMs = 10_000): Promise<Cdp> {
