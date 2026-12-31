@@ -1,7 +1,8 @@
 // What changes in the open folders, told to the editor as it happens: an agent writes a file,
 // git moves to another branch, a build makes a folder. The editor asks "what is new since
 // number N" and is answered at once, or as soon as something is.
-import type { FSWatcher } from "node:fs";
+import { lstatSync, readdirSync, type FSWatcher } from "node:fs";
+import { join } from "node:path";
 import { watchFolder } from "../files";
 import { EXCLUDED, SAVE_TEMP } from "./files";
 
@@ -39,6 +40,10 @@ const SHOW_WAITS_MS = 10 * 60_000;
 const MAX_SHOWS = 20;
 const MAX_PATHS = 300;
 const SETTLE_MS = 120;
+/** A folder's files written this recently count as written when only the folder was named. */
+const FRESH_MS = 3_000;
+/** The most entries of one folder looked at for that. */
+const MAX_LOOKED = 2_000;
 
 export class Watcher {
   private watchers = new Map<string, FSWatcher>();
@@ -101,11 +106,37 @@ export class Watcher {
     const batch = this.pending.get(root);
     if (!batch) return;
     this.pending.delete(root);
+    // Bun 1.3.14 on Windows often names only the folder when a file in it is written for the first
+    // time in a while ("css", never "css/a.css"; 9 of 20 measured): the editor then neither read the
+    // open file again nor showed a new one. A folder named with nothing in it named is looked into.
+    for (const rel of [...batch.paths]) {
+      if (batch.paths.size > MAX_PATHS) break;
+      if ([...batch.paths].some((one) => one.startsWith(`${rel}/`))) continue;
+      for (const file of this.written(root, rel)) batch.paths.add(file);
+    }
     if (batch.paths.size) {
       this.push({ type: "fs", root, ...(batch.paths.size > MAX_PATHS ? {} : { paths: [...batch.paths] }) });
       this.onChange(root);
     }
     if (batch.git) this.push({ type: "git", root });
+  }
+
+  /** The files directly in folder `rel` written in the last FRESH_MS; none when `rel` is not a folder (a link is not followed). */
+  private written(root: string, rel: string): string[] {
+    const folder = join(root, ...rel.split("/"));
+    try {
+      if (!lstatSync(folder).isDirectory()) return [];
+      const since = Date.now() - FRESH_MS;
+      const found: string[] = [];
+      for (const entry of readdirSync(folder, { withFileTypes: true }).slice(0, MAX_LOOKED)) {
+        if (!entry.isFile() || EXCLUDED.has(entry.name) || SAVE_TEMP.test(entry.name)) continue;
+        const stat = lstatSync(join(folder, entry.name), { throwIfNoEntry: false });
+        if (stat && stat.mtimeMs >= since) found.push(`${rel}/${entry.name}`);
+      }
+      return found;
+    } catch {
+      return [];
+    }
   }
 
   /** When the editor last asked for news. An editor that is open asks again within seconds. */

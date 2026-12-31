@@ -9,6 +9,9 @@
 ### Steadier
 - With a long PATH, Switchyard no longer pauses for up to a second or two again and again: where
   each agent's program is found is remembered for a minute instead of searched for on every update.
+- The Code page shows a file an agent wrote in a subfolder at once, also when Windows names only
+  the folder for its first write: an open file showed the old text, and a new one was missing from
+  the tree, until something else changed there.
 - A schedule's trigger that watches a project's top folder no longer leaves the Code page without
   news of changes in that project's subfolders.
 - When the helper that runs agents' search patterns cannot be started twice in a row, searches no

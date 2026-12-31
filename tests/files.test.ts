@@ -6,7 +6,7 @@
 // resolves, so no computer is contacted even if a check were missing.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync as removeSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { access, accessSync, copyFile, copyFileSync, cp, cpSync, exists, existsSync, LONGEST_NAME, LONGEST_PATH, mkdir, mkdirSync as guardedMkdirSync, programName, rm, rmdir, rmdirSync, rmSync, searchPathFits, spawn, spawnSync, watchFolder, which, whichSoon } from "../src/files";
@@ -364,6 +364,33 @@ describe("watching a folder that is deleted", () => {
       first.close();
       second.close();
       removeSync(folder, { recursive: true, force: true });
+    }
+  }, 10_000);
+
+  // Bun 1.3.14 on Windows often names only the folder when a file in it is first written ("css",
+  // never "css\\a.css"); the editor then showed the old text. Told as Bun tells it here.
+  test("a folder named alone brings the files just written in it, and only those", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sy-watch-"));
+    mkdirSync(join(root, "css"));
+    writeFileSync(join(root, "css", "old.css"), "a");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(root, "css", "old.css"), old, old);
+    const watcher = new Watcher();
+    try {
+      const start = (await watcher.since(0, 0)).next;
+      writeFileSync(join(root, "css", "a.css"), "b");
+      (watcher as unknown as { saw(root: string, file: string): void }).saw(root, "css");
+      const news = await watcher.since(start, 2000);
+      expect(news.events.flatMap((event) => event.paths ?? []).sort()).toEqual(["css", "css/a.css"]);
+      // With the file named as well, the folder is not looked into.
+      const next = news.next;
+      writeFileSync(join(root, "css", "b.css"), "c");
+      (watcher as unknown as { saw(root: string, file: string): void }).saw(root, "css");
+      (watcher as unknown as { saw(root: string, file: string): void }).saw(root, "css\\b.css");
+      expect((await watcher.since(next, 2000)).events.flatMap((event) => event.paths ?? []).sort()).toEqual(["css", "css/b.css"]);
+    } finally {
+      watcher.stop();
+      removeSync(root, { recursive: true, force: true });
     }
   }, 10_000);
 
